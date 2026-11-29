@@ -26,7 +26,10 @@ describe('Use with SillyTavern / other apps', () => {
   it('sagt, dass der Schluessel Pflicht ist und LU-Engine-Modelle beim ersten Aufruf laden', () => {
     expect(text).toMatch(/key is required/i)
     expect(text).toMatch(/lu\//)
+    expect(text).toMatch(/mlx\//)
     expect(text).toMatch(/loaded by the first request/)
+    expect(text).toMatch(/\/v1\/images\/generations/)
+    expect(text).toMatch(/\/v1\/videos\/generations/)
   })
 
   it('der Start ohne Schluessel nennt ihn API key, wie jede App ihn nennt', () => {

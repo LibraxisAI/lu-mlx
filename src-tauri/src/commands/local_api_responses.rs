@@ -136,7 +136,16 @@ fn inhalt_fuer_chat(content: &Value, role: &str) -> Result<Value, String> {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
-                            _ => String::new(),
+                            _ => p
+                                .get("image_base64")
+                                .or_else(|| p.get("b64_json"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|b64| {
+                                    let b64 = super::local_api_mlx::strip_data_url_prefix(b64);
+                                    format!("data:image/png;base64,{b64}")
+                                })
+                                .unwrap_or_default(),
                         };
                         if url.is_empty() {
                             return Err("An input_image part needs an image_url (an http(s) or a data: URL). File ids are not supported by the LU local API.".to_string());
@@ -146,6 +155,42 @@ fn inhalt_fuer_chat(content: &Value, role: &str) -> Result<Value, String> {
                             image["detail"] = json!(detail);
                         }
                         chat_parts.push(json!({"type": "image_url", "image_url": image}));
+                        nur_text = false;
+                    }
+                    "input_audio" | "audio" => {
+                        let (data, fmt) = match p.get("input_audio") {
+                            Some(Value::Object(o)) => {
+                                let d = o
+                                    .get("data")
+                                    .or_else(|| o.get("b64_json"))
+                                    .or_else(|| o.get("url"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                let f = o.get("format").and_then(Value::as_str).unwrap_or("wav");
+                                (d.to_string(), f.to_string())
+                            }
+                            Some(Value::String(s)) => (s.clone(), "wav".to_string()),
+                            _ => {
+                                let d = p
+                                    .get("data")
+                                    .or_else(|| p.get("audio_url"))
+                                    .or_else(|| p.get("b64_json"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                let f = str_of(p, "format").unwrap_or("wav");
+                                (d.to_string(), f.to_string())
+                            }
+                        };
+                        if data.trim().is_empty() {
+                            return Err("An input_audio part needs audio data (base64 or data: URL).".to_string());
+                        }
+                        chat_parts.push(json!({
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": super::local_api_mlx::strip_data_url_prefix(&data),
+                                "format": fmt,
+                            }
+                        }));
                         nur_text = false;
                     }
                     other => {
@@ -946,6 +991,7 @@ pub(crate) struct Vorbereitet {
     id: String,
     qualifiziert: String,
     lane: Lane,
+    upstream_id: String,
     ziel_url: String,
     chat: Map<String, Value>,
     conversation: Vec<Value>,
@@ -1041,6 +1087,7 @@ pub(crate) async fn vorbereiten(
         id: neue_id("resp"),
         qualifiziert: qualified_id(ziel.lane, &ziel.upstream_id),
         lane: ziel.lane,
+        upstream_id: ziel.upstream_id,
         ziel_url: format!("{}/chat/completions", ziel.base),
         chat,
         conversation,
@@ -1144,6 +1191,52 @@ async fn strom_zug(
     waechter: Laufend,
 ) {
     let _waechter = waechter;
+    if v.lane == Lane::Mlx {
+        let messages = v
+            .chat
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        match super::local_api_mlx::ausfuehren_mlx_modell(&state, &v.upstream_id, &messages, &v.echo).await {
+            Ok(ergebnis) => {
+                let (events, _completed, assistant_msg) = super::local_api_mlx::baue_responses_mlx_events(
+                    &v.id,
+                    &v.qualifiziert,
+                    &v.echo,
+                    &ergebnis,
+                );
+                state.nutzung.zahlen(None);
+                if v.store {
+                    let mut conv = v.conversation.clone();
+                    conv.push(assistant_msg);
+                    state.response_store.write().await.put(StoredResponse {
+                        id: v.id.clone(),
+                        model: v.qualifiziert.clone(),
+                        conversation: conv,
+                        instructions: v.instructions.clone(),
+                    });
+                }
+                for ev in events {
+                    if tx.send(ev).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                state.nutzung.fehler();
+                super::local_api_mlx::sende_mlx_fehler_events(
+                    &v.id,
+                    &v.qualifiziert,
+                    &v.echo,
+                    &err,
+                    &tx,
+                )
+                .await;
+            }
+        }
+        return;
+    }
     let mut tr = ResponsesStreamTranslator::new(&v.id, &v.qualifiziert, v.echo.clone());
     for ev in tr.start() {
         if tx.send(ev).await.is_err() {
@@ -1269,6 +1362,48 @@ async fn json_zug(
     kopf: BTreeMap<String, String>,
     waechter: Laufend,
 ) -> Response {
+    if v.lane == Lane::Mlx {
+        let messages = v
+            .chat
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        match super::local_api_mlx::ausfuehren_mlx_modell(&state, &v.upstream_id, &messages, &v.echo).await {
+            Ok(ergebnis) => {
+                let (_events, completed, assistant_msg) = super::local_api_mlx::baue_responses_mlx_events(
+                    &v.id,
+                    &v.qualifiziert,
+                    &v.echo,
+                    &ergebnis,
+                );
+                state.nutzung.zahlen(None);
+                if v.store {
+                    let mut conv = v.conversation.clone();
+                    conv.push(assistant_msg);
+                    state.response_store.write().await.put(StoredResponse {
+                        id: v.id.clone(),
+                        model: v.qualifiziert.clone(),
+                        conversation: conv,
+                        instructions: v.instructions.clone(),
+                    });
+                }
+                drop(waechter);
+                return Json(completed).into_response();
+            }
+            Err(err) => {
+                state.nutzung.fehler();
+                drop(waechter);
+                return fehler_mit(
+                    StatusCode::BAD_REQUEST,
+                    "api_error",
+                    &err,
+                    None,
+                    Some("upstream_error"),
+                );
+            }
+        }
+    }
     let label = v.lane.label();
     let antwort = match upstream_anfrage(&state, &v, &kopf, false).send().await {
         Ok(r) => r,
@@ -1647,6 +1782,7 @@ mod tests {
             nutzung: Arc::new(Nutzung::neu()),
             live: None,
             engine: None,
+            mlx: None,
             lade_schloss: Default::default(),
             response_store: Default::default(),
         };

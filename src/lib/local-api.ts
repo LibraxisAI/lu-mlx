@@ -119,15 +119,16 @@ export function clientAnleitung(base: string): AnleitungsAbschnitt[] {
         'API Connections: API "Chat Completion", source "Custom (OpenAI-compatible)".',
         `Custom Endpoint (Base URL): ${base}`,
         'Custom API Key: the API Key above (copy button).',
-        'Press Connect, then pick a model. lu/… are LU Engine models, ollama/… and lmstudio/… the other apps.',
+        'Press Connect, then pick a model. lu/… are LU Engine models, mlx/… are LU MLX generative and multimodal models, ollama/… and lmstudio/… the other apps.',
       ],
     },
     {
       titel: 'Any other OpenAI-compatible app',
       schritte: [
         'Set the Base URL and the API Key from above. The key is required, also on this machine.',
-        'Model: an id from GET /v1/models, for example lu/<model name>.',
+        'Model: an id from GET /v1/models, for example lu/<model name> or mlx/<model name>.',
         'An LU Engine model that is not loaded is loaded by the first request, so the first answer takes longer.',
+        'Image, video, audio, and 3D models under mlx/… work through /v1/images/generations, /v1/images/edits, /v1/videos/generations, /v1/audio/speech, /v1/audio/generations, /v1/3d/generations, /v1/responses, and /v1/chat/completions.',
       ],
     },
   ]

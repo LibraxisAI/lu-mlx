@@ -64,6 +64,7 @@ pub mod self_migrate;
 pub mod self_migrate_cmd;
 pub mod local_api;
 pub mod local_api_engine;
+pub mod local_api_mlx;
 // POST/GET /v1/responses of the local API server, see local_api_responses.rs.
 pub mod local_api_responses;
 pub mod logging;
