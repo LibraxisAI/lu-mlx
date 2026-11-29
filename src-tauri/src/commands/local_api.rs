@@ -1046,14 +1046,23 @@ pub(crate) async fn upstream_ziel(state: &LocalApiState, gewuenscht: &str, pfad:
     if let Some(neu) = alte_engine_id_lesen(&gewuenscht) {
         gewuenscht = neu;
     } else {
-        let kanon = super::local_api_mlx::kanonische_mlx_id(&gewuenscht);
-        let nackt = gewuenscht.strip_prefix("mlx/").unwrap_or(&gewuenscht);
-        if kanon != nackt {
+        let mlx_liste = super::local_api_mlx::mlx_modelle(state).await;
+        if let Some(m) = super::local_api_mlx::mlx_modell_finden(&mlx_liste, &gewuenscht) {
             gewuenscht = if gewuenscht.starts_with("mlx/") {
-                format!("mlx/{kanon}")
+                format!("mlx/{}", m.id)
             } else {
-                kanon.to_string()
+                m.id.clone()
             };
+        } else {
+            let kanon = super::local_api_mlx::kanonische_mlx_id(&gewuenscht);
+            let nackt = gewuenscht.strip_prefix("mlx/").unwrap_or(&gewuenscht);
+            if kanon != nackt {
+                gewuenscht = if gewuenscht.starts_with("mlx/") {
+                    format!("mlx/{kanon}")
+                } else {
+                    kanon.to_string()
+                };
+            }
         }
     }
     let k = katalog(state).await;
@@ -1508,6 +1517,7 @@ fn lu_doku() -> serde_json::Value {
             { "method": "POST", "path": "/v1/3d/generations",      "note": "Local 3D mesh generation (`mlx/triposr`, `mlx/sf3d`). Requires `image`; returns base64 `.glb` (`model/gltf-binary`)." },
             { "method": "POST", "path": "/v1/models/load",         "note": "Warm or verify readiness of a local model (`model`, `task`)." },
             { "method": "POST", "path": "/v1/models/unload",       "note": "Release idle local generative model residency (`task`)." },
+            { "method": "GET",  "path": "/health",                 "note": "Health and per-lane residency status." },
             { "method": "GET",  "path": "/v1/health",              "note": "Health and per-lane residency status." },
             { "method": "GET",  "path": "/lu/v1/health",           "note": "Per-lane state: address, reachable, model count." },
             { "method": "GET",  "path": "/lu/v1/tools",            "note": "Catalogue of LU agent tools. Not callable over HTTP yet." },
@@ -1651,6 +1661,7 @@ pub fn build_local_api_router(state: LocalApiState) -> Router {
         .route("/v1/audio/speech", post(super::local_api_mlx::handle_audio_speech))
         .route("/v1/audio/generations", post(super::local_api_mlx::handle_audio_generations))
         .route("/v1/3d/generations", post(super::local_api_mlx::handle_mesh3d_generations))
+        .route("/health", get(handle_health))
         .route("/v1/health", get(handle_health))
         .route("/lu/v1/health", get(handle_health))
         .route("/lu/v1/tools", get(handle_tools))

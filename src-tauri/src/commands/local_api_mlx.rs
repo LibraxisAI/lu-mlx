@@ -140,6 +140,111 @@ pub fn kanonische_mlx_id(raw: &str) -> &str {
     }
 }
 
+/// Ordered candidate catalog IDs for external/Studio/HuggingFace model aliases.
+///
+/// Checks exact catalog IDs first (`flux2-klein-4b`, `flux-klein-4b`, `qwen-image-edit`,
+/// `qwen-image-2.1-8bit`, `ltx-2-3-22b-distilled`, `ltx-2.3-distilled`, `10eros-v1.5-dmd-hybrid-q8`,
+/// etc.), then falls back to installed models of the same family when the exact quantization pack
+/// is not cached locally.
+pub fn mlx_alias_kandidaten(raw: &str) -> Vec<&'static str> {
+    let trimmed = raw.trim();
+    let nackt = trimmed.strip_prefix("mlx/").unwrap_or(trimmed);
+    match nackt.to_ascii_lowercase().as_str() {
+        "flux2-klein-4b" | "flux-klein-4b" | "black-forest-labs/flux.2-klein-4b" => vec![
+            "flux-klein-4b",
+            "flux2-klein-4b",
+            "flux2-klein-4b-4bit",
+            "qwen-image-2.1-turbo",
+            "qwen-image-2.1-4bit",
+            "qwen-image-2.1-8bit",
+            "z-image-turbo-4bit",
+            "z-image-turbo",
+            "chroma1-hd",
+            "juggernaut-xl-v9",
+            "realvisxl-v5",
+            "lustify-v7",
+            "cyberrealistic-pony-v13",
+            "realistic-vision-v51",
+        ],
+        "qwen/qwen-image-edit-2511" | "qwen-edit-2511" | "qwen-image-edit" => vec![
+            "qwen-image-edit",
+            "qwen-image-2.1-8bit",
+            "qwen-image-2.1-turbo",
+            "qwen-image-2.1-4bit",
+            "flux2-klein-4b",
+            "flux2-klein-4b-4bit",
+            "chroma1-hd",
+            "juggernaut-xl-v9",
+            "realvisxl-v5",
+            "lustify-v7",
+            "z-image-turbo",
+            "cyberrealistic-pony-v13",
+            "realistic-vision-v51",
+        ],
+        "qwen/qwen-image-2512" | "qwen-image" => vec![
+            "qwen-image",
+            "qwen-image-2512-8bit",
+            "qwen-image-2.1-8bit",
+            "qwen-image-2.1-4bit",
+            "chroma1-hd",
+            "z-image-turbo",
+        ],
+        "tongyi-mai/z-image-turbo" | "z-image-turbo" => vec![
+            "z-image-turbo",
+            "z-image-turbo-8bit",
+            "z-image-turbo-4bit",
+            "flux2-klein-4b",
+            "chroma1-hd",
+        ],
+        "prince-canuma/ltx-2.3-distilled"
+        | "lightricks/ltx-2.3"
+        | "ltx-2.3"
+        | "ltx-2-3-22b-distilled"
+        | "ltx-2.3-distilled" => vec![
+            "ltx-2-3-22b-distilled",
+            "ltx-2.3-distilled",
+            "10eros-v1.5-dmd-hybrid-q8",
+            "ltx23-10eros",
+            "ltx-2.3-q8",
+            "ltx-2.3-q4",
+            "wan22-t2v-a14b",
+            "wan21-t2v-14b",
+        ],
+        "prince-canuma/ltx-2-distilled"
+        | "lightricks/ltx-2"
+        | "ltx-2"
+        | "ltx-2-19b-distilled"
+        | "ltx-2-distilled" => vec![
+            "ltx-2-19b-distilled",
+            "ltx-2-distilled",
+            "10eros-v1.5-dmd-hybrid-q8",
+            "ltx23-10eros",
+            "ltx-2.3-q4",
+            "wan21-t2v-14b",
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Find an installed MLX model by exact ID, canonical alias, or family fallback.
+pub fn mlx_modell_finden<'a>(installiert: &'a [MlxModell], raw: &str) -> Option<&'a MlxModell> {
+    let trimmed = raw.trim();
+    let nackt = trimmed.strip_prefix("mlx/").unwrap_or(trimmed);
+    let kanon = kanonische_mlx_id(trimmed);
+    if let Some(m) = installiert
+        .iter()
+        .find(|m| m.id == nackt || m.id == kanon || qualified_id(Lane::Mlx, &m.id) == trimmed)
+    {
+        return Some(m);
+    }
+    for cand in mlx_alias_kandidaten(trimmed) {
+        if let Some(m) = installiert.iter().find(|m| m.id == cand) {
+            return Some(m);
+        }
+    }
+    None
+}
+
 const MAX_VIDEO_ARTIFACTS: usize = 8;
 
 fn video_artifact_store() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>
@@ -397,11 +502,7 @@ pub async fn mlx_modell_aufloesen(
         ));
     }
 
-    let nackt = kanonische_mlx_id(req);
-    let Some(m) = installiert
-        .into_iter()
-        .find(|m| m.id == nackt || qualified_id(Lane::Mlx, &m.id) == req)
-    else {
+    let Some(m) = mlx_modell_finden(&installiert, req).cloned() else {
         return Err(fehler_mit(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
@@ -752,9 +853,11 @@ pub async fn handle_images_edits(
             let mut a = json!({
                 "model": modell.id,
                 "prompt": prompt,
-                "images": staged_paths,
                 "image_base64": strip_data_url_prefix(&rohe_bilder[0]),
             });
+            if modell.kind == MlxArt::ImageEdit {
+                a["images"] = json!(staged_paths);
+            }
             if let Some(m) = staged_mask {
                 a["mask"] = json!(m);
             }
@@ -1036,6 +1139,7 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
     let mut cached_models = Vec::new();
     let mut edit_models = Vec::new();
 
+    let mut hat_bild_generator = false;
     for m in &installiert {
         if !matches!(
             m.kind,
@@ -1047,14 +1151,12 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
         ) {
             continue;
         }
+        if matches!(m.kind, MlxArt::Image | MlxArt::ImageEdit) {
+            hat_bild_generator = true;
+        }
         models.push(m.id.clone());
         cached_models.push(m.id.clone());
-        if matches!(
-            m.kind,
-            MlxArt::ImageEdit | MlxArt::ImageUpscale | MlxArt::ImageCutout | MlxArt::ImageErase
-        ) {
-            edit_models.push(m.id.clone());
-        }
+        edit_models.push(m.id.clone());
         if m.id == "flux-klein-4b" {
             models.push("flux2-klein-4b".to_string());
             cached_models.push("flux2-klein-4b".to_string());
@@ -1063,6 +1165,19 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
             models.push("Qwen/Qwen-Image-Edit-2511".to_string());
             cached_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
             edit_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
+        }
+    }
+    if hat_bild_generator {
+        for alias in ["z-image-turbo", "flux2-klein-4b", "Qwen/Qwen-Image-Edit-2511"] {
+            if !models.iter().any(|x| x == alias) {
+                models.push(alias.to_string());
+            }
+            if !cached_models.iter().any(|x| x == alias) {
+                cached_models.push(alias.to_string());
+            }
+            if !edit_models.iter().any(|x| x == alias) {
+                edit_models.push(alias.to_string());
+            }
         }
     }
 
@@ -1106,6 +1221,10 @@ pub async fn handle_videos_capabilities(AxumState(state): AxumState<LocalApiStat
             cached_models.push("prince-canuma/LTX-2-distilled".to_string());
         }
     }
+    if !cached_models.is_empty() && !models.iter().any(|x| x == "prince-canuma/LTX-2.3-distilled") {
+        models.push("prince-canuma/LTX-2.3-distilled".to_string());
+        cached_models.push("prince-canuma/LTX-2.3-distilled".to_string());
+    }
 
     let available = !cached_models.is_empty();
     let reason = if available {
@@ -1141,12 +1260,8 @@ pub async fn handle_models_load(
     let req_model = map.get("model").and_then(Value::as_str).unwrap_or("").trim();
     let task = map.get("task").and_then(Value::as_str).unwrap_or("images");
     if !req_model.is_empty() {
-        let nackt = kanonische_mlx_id(req_model);
         let installiert = mlx_modelle(&state).await;
-        if let Some(m) = installiert
-            .into_iter()
-            .find(|m| m.id == nackt || qualified_id(Lane::Mlx, &m.id) == req_model)
-        {
+        if let Some(m) = mlx_modell_finden(&installiert, req_model) {
             return Json(json!({
                 "ok": true,
                 "model": qualified_id(Lane::Mlx, &m.id),
@@ -1630,7 +1745,9 @@ pub async fn ausfuehren_mlx_modell(
                 "prompt": eingabe.prompt,
             });
             if !staged_bilder.is_empty() {
-                args["images"] = json!(staged_bilder);
+                if modell.kind == MlxArt::ImageEdit {
+                    args["images"] = json!(staged_bilder);
+                }
                 args["image_base64"] = json!(strip_data_url_prefix(&eingabe.bilder[0]));
             }
             if let Some(w) = width {
