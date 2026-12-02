@@ -24,6 +24,7 @@ import { isQwenEnhancerFile } from '../lib/render/qwen-enhancer'
 import { pickQwenEncoder, qwenEncoderFile, type QwenEncoderChoice } from '../lib/render/qwen-text-encoder'
 import { COMPONENT_REGISTRY, type ComponentSpec } from './component-registry'
 import { RETIRED_MODEL_LINE, isRetiredModelName } from '../lib/retired-models'
+import type { ImageRef } from '../lib/image-ref'
 
 // ─── Control-plane fetch timeouts ───
 //
@@ -327,6 +328,15 @@ const KNOWN_MODELS: Record<string, ModelType> = {
   absolutereality: 'sd15',
 }
 
+/**
+ * LTX-2 / 2.3 (Lightricks' audio+video line, Gemma 3 text encoder) as opposed
+ * to LTX-Video 0.9.x and LTX 2.5. Matches "ltx-2.3-22b-…", "ltx2_…",
+ * "…_LTX23.gguf"; excludes LTX 2.5 and "ltx-video-2b-v0.9" / "ltxv-13b-0.9.7".
+ */
+export function isLtx2Model(name: string | null | undefined): boolean {
+  return !!name && !isLtx25File(name) && /ltx[-_ ]?2(?![0-9]*b)|ltxav/i.test(name)
+}
+
 /** C78: a file name of MiniMax H3 Image (minimax_h3_image_pruned_w4a8,
  *  MiniMax-H3-Image-Q8_0.gguf, minimaxh3image_*). */
 export function isMinimaxH3ImageName(name: string): boolean {
@@ -445,10 +455,8 @@ export function classifyModel(name: string | null | undefined): ModelType {
   //
   // Version-bound on purpose. The older Qwen-Image (2508) and Qwen-Image-Edit
   // (2509/2511) files carry the same `qwen_image` stem but need a different
-  // text-encode node, so a bare stem match would route them onto the 2.1
-  // pipeline and ComfyUI would reject the graph. They keep falling through to
-  // 'unknown', which refuses honestly with "LU could not determine this
-  // model's architecture" instead of guessing.
+  // text-encode node (`qwenimage1` below), so a bare stem match would route them onto the 2.1
+  // pipeline and ComfyUI would reject the graph.
   //
   // Deliberately NOT caught here: the 2.1 text encoder itself
   // (qwen3vl_8b_int8_convrot) and Z-Image's qwen_3_4b carry no `qwen_image`
@@ -1024,6 +1032,25 @@ export async function getComfyHeldVramBytes(): Promise<number | null> {
  * different one", see lib/comfy-cors-notice.ts. Not cached: a restart under
  * LU's management, or a user update, is exactly the change worth noticing.
  */
+/**
+ * The torch device the running ComfyUI computes on ("cuda", "mps", "cpu", …),
+ * from /system_stats devices[0].type, or null when it does not answer. A graph
+ * builder asks this when one device needs a different recipe than the rest
+ * (buildLtx2Workflow: LTX-2 image-to-video above cfg 1 comes out as NaN on
+ * MPS). Not cached, for the same reason getComfyVersion is not.
+ */
+export async function getComfyDeviceType(): Promise<string | null> {
+  try {
+    const res = await localFetch(comfyuiUrl('/system_stats'), { timeoutMs: COMFY_STATS_TIMEOUT_MS })
+    if (!res?.ok) return null
+    const data = await res.json()
+    const t = Array.isArray(data?.devices) ? data.devices[0]?.type : null
+    return typeof t === 'string' && t ? t.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
 export async function getComfyVersion(): Promise<string | null> {
   try {
     const res = await localFetch(comfyuiUrl('/system_stats'), { timeoutMs: COMFY_STATS_TIMEOUT_MS })
@@ -1998,6 +2025,11 @@ export async function findMatchingVAE(modelType: ModelType): Promise<string> {
   if (vaes.length === 0) throw nothingInstalled('VAE', [COMPONENT_REGISTRY[modelType]?.vae])
   const lower = (s: string) => s.toLowerCase()
 
+  if (modelType === 'qwenimage1') {
+    const match = vaes.find(v => lower(v).includes('qwen_image') && !isQwenImage21Vae(v))
+    if (match) return match
+    throw new Error(`No Qwen Image VAE found. Put "qwen_image_vae.safetensors" in ComfyUI's vae folder.`)
+  }
   if (modelType === 'zimage') {
     // Z-Image uses ae.safetensors (same as FLUX but prefer exact match)
     const match = vaes.find(v => lower(v) === 'ae.safetensors')
@@ -2076,8 +2108,11 @@ export async function findMatchingVAE(modelType: ModelType): Promise<string> {
     throw new Error(`No Wan 2.2 VAE found. Download "wan2.2_vae.safetensors" from the Model Manager.`)
   }
   if (modelType === 'ltx') {
-    const match = vaes.find(v => lower(v).includes('ltx') && !isLtx25File(v))
-      || vaes.find(v => lower(v).includes('ltx'))
+    // An LTX-2 install carries an AUDIO VAE and a tiny preview VAE next to the
+    // video one (LTX23_audio_vae, taeltx2_3); exclude LTX 2.5 files too so a
+    // 2.3 graph never loads a 2.5 / audio / preview VAE.
+    const match = vaes.find(v => lower(v).includes('ltx') && !isLtx25File(v) && !lower(v).includes('audio') && !lower(v).startsWith('tae'))
+      || vaes.find(v => lower(v).includes('ltx') && !lower(v).includes('audio') && !lower(v).startsWith('tae'))
     if (match) return match
     return vaes[0]
   }
@@ -2224,6 +2259,13 @@ export async function findMatchingCLIP(modelType: ModelType, activeModelName?: s
   const modelLc = activeModelName ? lower(activeModelName) : ''
   const modelIsFp4 = /fp4|nf4/.test(modelLc)
 
+  if (modelType === 'qwenimage1') {
+    // Qwen-Image-Edit's text tower is Qwen2.5-VL, not the Z-Image qwen_3_4b.
+    const match = clips.find(c => lower(c).includes('qwen_2.5_vl') || lower(c).includes('qwen2.5-vl') || lower(c).includes('qwen2.5_vl'))
+      || clips.find(c => lower(c).includes('qwen') && lower(c).includes('vl') && !isQwen3vl8b(c))
+    if (match) return match
+    throw new Error(`No Qwen Image text encoder found. Put "qwen_2.5_vl_7b_fp8_scaled.safetensors" in ComfyUI's text_encoders folder.`)
+  }
   if (modelType === 'zimage') {
     // Z-Image uses qwen_3_4b.safetensors (NOT the fp4_flux2 variant — different embedding dimensions!)
     const match = clips.find(c => lower(c) === 'qwen_3_4b.safetensors')
@@ -2753,6 +2795,28 @@ export function ensureImageFilename(name: string | undefined, mime: string | und
   const stem = (base ? base.replace(/\.[^.]*$/, '') : 'lu_input') || 'lu_input'
   const safeStem = stem.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 64) || 'lu_input'
   return `${safeStem}.${ext}`
+}
+
+/** True when `filename` is a host filesystem path staged on disk for MLX
+ *  (`stageStartImage`) rather than a relative filename inside ComfyUI's input dir. */
+export function isLocalStagedPath(filename: string | undefined): boolean {
+  if (!filename) return false
+  return filename.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filename)
+}
+
+/** Resolve an `ImageRef` to a filename inside ComfyUI's input folder.
+ *  Relative names already returned by `/upload/image` are kept as-is; empty
+ *  handles (cloud-picked refs) or local filesystem paths staged on macOS for MLX
+ *  are uploaded via `/upload/image` before ComfyUI LoadImage runs. */
+export async function ensureComfyInputFilename(ref: ImageRef | null | undefined, fallbackName: string): Promise<string | undefined> {
+  if (!ref) return undefined
+  if (ref.filename && !isLocalStagedPath(ref.filename)) return ref.filename
+  const blob = await blobFromUrl(ref.url)
+  const stagedBase = isLocalStagedPath(ref.filename)
+    ? ref.filename!.replace(/^.*[\\/]/, '').trim()
+    : ''
+  const uploadName = stagedBase || ref.name || fallbackName
+  return uploadImage(new File([blob], uploadName, { type: blob.type || 'image/png' }))
 }
 
 /** Upload a NON-image media file (speech audio, driving video) into ComfyUI's

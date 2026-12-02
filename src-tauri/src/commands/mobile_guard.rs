@@ -54,6 +54,8 @@ pub const BLOCKED: &[&str] = &[
     "runtime_folder_status",
     "set_runtime_folder",
     "move_runtime_folder",
+    "get_models_root",
+    "set_models_root",
     "character_photos",
     "verify_model_files",
     "verify_model_files_status",
@@ -318,6 +320,12 @@ pub const ALLOWED: &[&str] = &[
     "register_openai_host",
     "pull_model_stream",
     "cancel_model_pull",
+    // The Responses API transport talks to the providers the phone already
+    // reaches through the proxy, under the same allow-list (https/wss only
+    // past the home network). It starts nothing on the device.
+    "responses_stream",
+    "responses_cancel",
+    "responses_close_session",
 ];
 
 #[cfg_attr(not(mobile), allow(dead_code))]

@@ -11,6 +11,8 @@
  */
 import { hasMlx } from '../lib/capabilities'
 import { invokeMedia } from './mlx-invoke'
+import { blobFromUrl } from '../lib/render/data-url'
+import { MLX_MODEL_PREFIX, isMlxImageModel } from '../lib/mlx-model-name'
 import { siGbToBytes } from '../lib/formatters'
 import type { ClassifiedModel } from './comfyui'
 import { MFLUX_FAMILY, imageModelBringsItsEngine, isMlxEnhancer } from '../lib/image-engines'
@@ -100,6 +102,8 @@ export interface MlxGenerateArgs {
   width?: number
   height?: number
   negativePrompt?: string
+  /** Source still for img2img / expand. Omit for text-to-image. */
+  imageBase64?: string
   /** Create's CFG scale. Reaches the models that take it (Qwen-Image 2.1). */
   guidance?: number
   /** The images of an edit as staged paths (loadImageRef), the edited one first. */
@@ -109,7 +113,8 @@ export interface MlxGenerateArgs {
   /** An edit's mask as a staged path, painted over the first image: white
    *  is painted from the prompt, black stays. Grey keeps a share of both. */
   mask?: string
-  /** How far an edit starts from noise, in (0, 1]. 1 or absent: from noise. */
+  /** How far an edit starts from noise, in (0, 1]. 1 or absent: from noise.
+   *  For diffusers img2img fallback (`imageBase64`), defaults to 0.7. */
   strength?: number
   /** The name of this run. Cancel carries the same one and ends this run
    *  and no other. `generateMlxImageDataUrl` gives every run its own. */
@@ -160,11 +165,16 @@ export async function mlxGenerate(args: MlxGenerateArgs): Promise<MlxGenerateRes
   if (args.width != null) body.width = args.width
   if (args.height != null) body.height = args.height
   if (args.negativePrompt) body.negative_prompt = args.negativePrompt
+  if (args.imageBase64) {
+    body.image_base64 = args.imageBase64
+    body.strength = args.strength ?? 0.7
+  } else if (args.strength != null && args.strength < 1) {
+    body.strength = args.strength
+  }
   if (args.guidance != null) body.guidance = args.guidance
   if (args.images?.length) body.images = args.images
   if (args.resolution != null) body.resolution = args.resolution
   if (args.mask) body.mask = args.mask
-  if (args.strength != null && args.strength < 1) body.strength = args.strength
   if (args.run) body.run = args.run
   if (args.loras?.length) body.loras = args.loras.map((l) => ({ name: l.name, strength: l.strength }))
   if (args.cast?.length) body.cast = args.cast.map((c) => ({ name: c.name, strength: c.strength, prompt: c.prompt, x0: c.x0, x1: c.x1 }))
@@ -314,6 +324,25 @@ export const MAC_CUTOUT_TOOL = 'macOS Vision'
  *  the user, such as when the picture holds no subject. */
 export async function cutOutOnMac(imagePath: string): Promise<MlxImage> {
   const made = await invokeMedia<MlxGenerateResult>('mlx_cutout', { image: imagePath })
+  return {
+    dataUrl: `data:image/png;base64,${made.image_base64}`,
+    width: made.width,
+    height: made.height,
+    localPath: made.output,
+  }
+}
+
+/** The name the gallery gives the local object-removal tool on a Mac. */
+export const MAC_ERASE_TOOL = 'LaMa'
+
+/** Erase Object on a Mac: LaMa removes the masked area of the staged image
+ *  at `imagePath` using the staged mask at `maskPath` (commands/mlx_erase.rs). */
+export async function eraseOnMac(imagePath: string, maskPath: string, featherPx?: number): Promise<MlxImage> {
+  const made = await invokeMedia<MlxGenerateResult>('mlx_erase', {
+    image: imagePath,
+    mask: maskPath,
+    ...(featherPx != null ? { featherPx } : {}),
+  })
   return {
     dataUrl: `data:image/png;base64,${made.image_base64}`,
     width: made.width,
@@ -478,7 +507,7 @@ export function isMlxImageHost(): boolean {
   return hasMlx()
 }
 
-export const MLX_MODEL_PREFIX = 'MLX '
+export { MLX_MODEL_PREFIX, isMlxImageModel }
 export const MLX_IMAGE_MODEL_NAME = 'MLX SD-Turbo'
 
 export function mlxDisplayName(m: Pick<MlxImageModel, 'name'>): string {
@@ -550,9 +579,51 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
     })
 }
 
-/** True when the given model name is a synthetic MLX image model. */
-export function isMlxImageModel(name: string | null | undefined): boolean {
-  return !!name && name.startsWith(MLX_MODEL_PREFIX)
+export type LocalImageDispatch =
+  | { lane: 'mlx'; model: string }
+  | { lane: 'comfy'; model: string }
+  | { lane: 'blocked'; reason: string }
+
+/**
+ * Where a local image run goes. The model name that comes back is the name
+ * that went in — an MLX id is never rewritten to a Comfy checkpoint, and a
+ * Comfy checkpoint is never rewritten to an MLX id.
+ *
+ * Text-to-image and img2img/expand (the Edit intent, including a prompt whose
+ * filename prefix is "expand") of an MLX model stay on the MLX lane. Other
+ * Comfy-only intents cannot use that id; that is a refusal, not a silent
+ * substitution of the first real checkpoint.
+ */
+export function routeLocalImageRun(opts: {
+  isMlxHost: boolean
+  intent: string
+  model: string
+}): LocalImageDispatch {
+  if (isMlxImageModel(opts.model)) {
+    if (opts.isMlxHost && (opts.intent === 'image' || opts.intent === 'edit')) {
+      return { lane: 'mlx', model: opts.model }
+    }
+    return {
+      lane: 'blocked',
+      reason: `"${opts.model}" runs on Apple MLX. It is not a ComfyUI checkpoint.`,
+    }
+  }
+  return { lane: 'comfy', model: opts.model }
+}
+
+/** Raw base64 (no data: prefix) of a blob: or data: image the stage is holding. */
+export async function imageUrlToBase64(url: string): Promise<string> {
+  if (url.startsWith('data:')) {
+    const comma = url.indexOf(',')
+    return comma >= 0 ? url.slice(comma + 1) : ''
+  }
+  const bytes = new Uint8Array(await (await blobFromUrl(url)).arrayBuffer())
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
 }
 
 /** Merge synthetic MLX models into ComfyUI image models — MLX first, dedup by name. */

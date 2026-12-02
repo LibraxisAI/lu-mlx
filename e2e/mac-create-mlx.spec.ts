@@ -781,11 +781,11 @@ test('fresh mac: Local Media sets the engine up, and the model is installed in t
   await page.getByRole('button', { name: /^Settings$/ }).click()
   await page.getByRole('button', { name: /AI Backends/i }).click()
 
-  // The Mac gets the MLX panel where other platforms get the ComfyUI panel.
+  // The Mac gets the MLX installer; ComfyUI install is never offered here.
   const section = page.getByRole('button', { name: /Local Media \(Apple MLX\)/i })
   await expect(section).toBeVisible({ timeout: 15_000 })
   await section.click()
-  await expect(page.getByRole('button', { name: /ComfyUI/i })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Install ComfyUI/i })).toHaveCount(0)
 
   // The engine is a setting: it is set up here.
   const panel = page.getByTestId('mlx-media-settings')

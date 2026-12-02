@@ -45,11 +45,11 @@ import { Modal } from '../../ui/Modal'
 const PresetWorkshop = lazy(() =>
   import('./PresetWorkshop').then((m) => ({ default: m.PresetWorkshop })),
 )
-import { INTENT_MAP, intentNeedsSource, isIntentAvailable } from './intents'
+import { INTENT_MAP, intentNeedsComfyGraph, intentNeedsSource, isIntentAvailable, mlxOnlyCreateHost } from './intents'
 import { studioIntentOf, studioPickFor } from '../../../lib/render/create-studio'
 import { modelForOp, useCloudCatalogStore } from '../../../stores/cloudCatalogStore'
 import { stageShowsSetupCard, laneModelCount } from './stageGate'
-import { isMlxImageHost } from '../../../api/mlx-image'
+import { isMlxImageHost, isMlxImageModel } from '../../../api/mlx-image'
 import { mlxTakesStartImage } from '../../../api/mlx-video'
 import { editGalleryPicture } from './galleryEdit'
 import { mlxTakesEditImage } from '../../../lib/image-engines'
@@ -84,6 +84,7 @@ function CreateExperimentalInner() {
   const audioModelList = useCreateStore((s) => s.audioModelList)
   const lipsyncModelList = useCreateStore((s) => s.lipsyncModelList)
   const motionModelList = useCreateStore((s) => s.motionModelList)
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
   const upscaleModelList = useCreateStore((s) => s.upscaleModelList)
   const { modelLoadError, connected, modelsLoaded, mlxMissing, comfyOnCpu, comfyCpuBanner, comfyCpuFitLine, comfyCpuFit } = useCreateExp()
 
@@ -280,6 +281,12 @@ function CreateExperimentalInner() {
   // `error` ist davon ausgenommen: das sind Laufzeitfehler eines konkreten
   // Laufs, die die Karte nicht erklaert — und nur sie tragen das
   // Schliesskreuz.
+  const imageForLane = intentNeedsComfyGraph(intent) && intent !== 'edit'
+    ? imageModelList.filter((m) => !isMlxImageModel(m.name))
+    : imageModelList
+  const videoForLane = intentNeedsComfyGraph(intent)
+    ? videoModelList.filter((m) => !isMlxImageModel(m.name))
+    : videoModelList
   const comfyStarting = comfyLooked ? idleNotice === IDLE_STARTING : null
   // ComfyUI down, and nobody has looked yet whether it is on its way up: the
   // bar holds back as well, the stage is waiting for the same answer.
@@ -291,8 +298,10 @@ function CreateExperimentalInner() {
     connected,
     comfyStarting,
     modelsLoaded,
+    comfyRunning,
+    mlxHost: isMlxImageHost(),
     laneModelCount: laneModelCount(intent, INTENT_MAP[intent].requiresModels, {
-      image: imageModelList, video: videoModelList, audio: audioModelList,
+      image: imageForLane, video: videoForLane, audio: audioModelList,
       lipsync: lipsyncModelList, motion: motionModelList, upscale: upscaleModelList,
     }),
   })
@@ -313,14 +322,11 @@ function CreateExperimentalInner() {
   const ownEngine = threeDOwnEngine || intent === 'sound'
   const banner = error ?? (backend === 'cloud' ? null : setupCardOwnsStage || comfyStarting || ownEngine ? null : modelLoadError)
 
-  // "Edit with mask" on a finished image force-sets the 'edit' intent and
-  // opens the mask editor. On the MLX Mac that is Qwen-Image 2.1 on the
-  // second engine, which paints under a mask (mflux `--mask-image`), so the
-  // action is there while such a model is installed, as the Edit tab is.
+  const mlxOnly = mlxOnlyCreateHost(isMlxImageHost(), comfyRunning)
   const mlxEdit = useCreateStore((s) => mlxTakesEditImage(s.imageModelList))
-  const editAvailable = isIntentAvailable('edit', backend, isMlxImageHost(), false, mlxEdit)
+  const editAvailable = isIntentAvailable('edit', backend, mlxOnly, false, mlxEdit)
   const mlxAnimate = useCreateStore((s) => mlxTakesStartImage(s.videoModelList))
-  const animateAvailable = isIntentAvailable('animate', backend, isMlxImageHost(), mlxAnimate)
+  const animateAvailable = isIntentAvailable('animate', backend, mlxOnly, mlxAnimate)
 
   // Pull a finished result back in as the working source (ImageRef). Needed
   // because a text-to-image run leaves `source` empty — without this, "Edit

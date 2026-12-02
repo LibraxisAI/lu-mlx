@@ -2789,13 +2789,13 @@ async function evictBody(options: EvictOptions = {}): Promise<RenderEviction> {
     result.bundled = { ...bundled, slotSaved: saved?.ok === true }
   }
 
-  // The actual eviction, through the app's one way to make room (3.1.4,
-  // lib/vram-room): Ollama's residents, both managed sidecars and LM Studio's
-  // models go, ComfyUI keeps its checkpoint. The call answers once the freed
-  // memory has landed, so ComfyUI does not start loading into a card the
-  // chat model is still leaving. Best effort, a failed call never blocks a
-  // render.
-  await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
+ // The actual eviction, through the app's one way to make room (3.1.4,
+ // lib/vram-room): Ollama's residents, both managed sidecars and LM Studio's
+ // models go, ComfyUI keeps its checkpoint. The call answers once the freed
+ // memory has landed, so ComfyUI does not start loading into a card the
+ // chat model is still leaving. Best effort, a failed call never blocks a
+ // render.
+ await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
 
   // Merge an inherited haul: it describes models that are STILL evicted from
   // an earlier render whose restore never ran. Fresh captures win on
@@ -2929,7 +2929,9 @@ async function restoreParked(): Promise<void> {
     }
     if (todo.ollamaModel) {
       try {
-        await loadModel(todo.ollamaModel)
+        const numCtx = useSettingsStore.getState().settings.contextWindowOverride
+        if (numCtx > 0) await loadModel(todo.ollamaModel, numCtx)
+        else await loadModel(todo.ollamaModel)
       } catch (e) {
         // No ComfyUI-restart recovery here on purpose: on the Create tab the
         // user's next step is usually another render, so stopping ComfyUI to

@@ -27,7 +27,9 @@ import { localModelLabel } from '../../../lib/local-model-name'
 import { isMlxImageHost, mlxPickerFamily } from '../../../api/mlx-image'
 import { TRAIN_BASES, isTrainBaseId, trainBaseBlock, trainBaseBlockShort } from '../../../lib/train-bases'
 import { useGraphicsCardGb, useMacMemoryGb } from '../../../hooks/useGraphicsMemory'
+import { isMlxImageModel } from '../../../lib/mlx-model-name'
 import { ref2vRefusal, ref2vRowNote } from '../../../api/comfyui'
+import { intentNeedsComfyGraph } from './intents'
 
 // Portplan P7: lipsync/music/extend/motion reach the Studio track through the
 // SAME picker as their classic op-specialized twins, one list, matching what
@@ -350,17 +352,14 @@ function LocalModelPicker() {
     return fit === 'tight' || fit === 'big' ? [{ label: vramFitLabel(fit, cardGb) }] : []
   }
 
-  // Beste oben mit der Marke "Best", Aeltere gesammelt unten unter "Older
-  // models", der Rest in gewohnter Reihenfolge; nichts verschwindet. Die
-  // lokalen Modelle bleiben in dieser Ordnung, nach Familie gruppiert werden
-  // nur die Cloud-Listen oben. `value` oben haelt sich an die ungeordnete Liste, denn die
-  // zeigt, welches Modell ein Lauf wirklich nimmt.
-  // On the Mac a model's family is the one its catalogue id says, for the tag
-  // and for the tier: the type alone called SD Turbo "SD 1.5" and sorted it
-  // under "Older models" (api/mlx-image mlxPickerFamily).
+  // Comfy graphs cannot load an "MLX …" row. Hide those names on every intent
+  // that submits a checkpoint (aside from edit, which stays on MLX/Comfy).
+  const displayList = intentNeedsComfyGraph(intent) && intent !== 'edit'
+    ? list.filter((m) => !isMlxImageModel(m.name))
+    : list
   const mac = isMlxImageHost()
   const family = (m: { name: string }) => (mac && !isVideo && !laneList ? mlxPickerFamily(m.name) : null)
-  const options: SelectOption[] = sortByTier(list.map((m) => ({ m, tier: localTier({ name: m.name, type: family(m)?.type ?? m.type }) }))).map(({ m, tier }) => ({
+  const options: SelectOption[] = sortByTier(displayList.map((m) => ({ m, tier: localTier({ name: m.name, type: family(m)?.type ?? m.type }) }))).map(({ m, tier }) => ({
     value: m.name,
     // The catalogue's name for a file it knows (lib/local-model-name); any
     // other file as before.

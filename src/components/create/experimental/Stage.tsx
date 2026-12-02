@@ -6,7 +6,7 @@ import { useModelStore } from '../../../stores/modelStore'
 import { createRunModel } from '../../../lib/render/create-studio'
 import { musicText } from '../../../lib/render/music-ui'
 import { useCreateExp } from './CreateContext'
-import { INTENT_MAP, intentNeedsSource } from './intents'
+import { INTENT_MAP, intentNeedsComfyGraph, intentNeedsSource } from './intents'
 import { ThreeDSetupCard, ThreeDVideoHint, useThreeDLocal } from './ThreeDStage'
 import { THREE_D_TEXT } from '../../../lib/three/three-d-text'
 import { SwapStage } from './SwapStage'
@@ -32,9 +32,11 @@ import { mediaRefFrom } from './mediaRef'
 import {
   subscribeInstallRuns, getInstallRun, startInstallRun, cancelInstallRun, clearInstallRun,
 } from '../../../lib/model-install-runs'
-import { GALLERY_DRAG_TYPE, galleryItemUrl, fetchGalleryItemBlob, recoverGalleryUrl } from './galleryUrl'
+import { GALLERY_DRAG_TYPE, fetchGalleryItemBlob } from './galleryUrl'
+import { useComfyMedia } from './useComfyMedia'
 import { InstallCancelled } from '../../../lib/bundle-install'
 import { isMlxImageHost } from '../../../api/mlx-image'
+import { isMlxImageModel } from '../../../lib/mlx-model-name'
 import { bundleForVideoIntent } from '../../../api/comfyui'
 import { getVideoBundles, checkBundlesOnDisk } from '../../../api/discover'
 import { starterBundleFor, type StarterKind } from '../../../lib/starter-bundle'
@@ -126,6 +128,13 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
   const motionModelList = useCreateStore((s) => s.motionModelList)
   const upscaleModelList = useCreateStore((s) => s.upscaleModelList)
   const { connected, modelsLoaded, modelLoadError, capsPending, mlxMissing } = useCreateExp()
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
+  const imageForLane = intentNeedsComfyGraph(intent) && intent !== 'edit'
+    ? imageModelList.filter((m) => !isMlxImageModel(m.name))
+    : imageModelList
+  const videoForLane = intentNeedsComfyGraph(intent)
+    ? videoModelList.filter((m) => !isMlxImageModel(m.name))
+    : videoModelList
   // On the cloud backend the utility ops (background removal, …) run on
   // the render service's hosted endpoints — there's no local ComfyUI node to install,
   // so the capability is always ready. Only the local backend gates on the
@@ -136,13 +145,13 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
   const capReady = !meta.capability || backend === 'cloud' || !!caps[meta.capability] || isMlxImageHost()
   // Local model files missing for this intent (fresh PC): gate the stage on a
   // one-click starter-bundle card. connected === false also gates — the same
-  // button installs ComfyUI itself first. connected === null (still probing)
-  // gates nothing, so the card never flashes during startup.
+  // button installs ComfyUI itself first (Windows/Linux) or asks the user to
+  // connect the user's instance (Mac, connect-only). connected === null
+  // (still probing) gates nothing, so the card never flashes during startup.
   //
-  // macOS answers this from MLX, not from ComfyUI: `connected` is deliberately
-  // pinned to null there (there is nothing to connect to), so the rule would
-  // never fire and a Mac with no model installed got an empty stage and no way
-  // to fix it — the setup lived in Settings, where nothing pointed.
+  // macOS still answers image/video missing from MLX when ComfyUI is not
+  // connected. Once it answers, this host is a Comfy host too — see stageGate
+  // `comfyRunning`.
   //
   // Die Regel selbst steht in ./stageGate, weil die Kopfzeile in
   // CreateExperimental dieselbe Antwort braucht: sie haelt ihren roten Balken
@@ -156,8 +165,9 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
     connected,
     comfyStarting,
     modelsLoaded,
+    comfyRunning,
     laneModelCount: laneModelCount(intent, meta.requiresModels, {
-      image: imageModelList, video: videoModelList, audio: audioModelList,
+      image: imageForLane, video: videoForLane, audio: audioModelList,
       lipsync: lipsyncModelList, motion: motionModelList, upscale: upscaleModelList,
     }),
   })
@@ -617,7 +627,7 @@ function InputSlot() {
                   title="Use this image as the source"
                   aria-label="Use this gallery image as the source"
                 >
-                  <img src={galleryItemUrl(g)} alt="" className="w-full h-full object-cover" onError={() => recoverGalleryUrl(g)} />
+                  <GalleryPickThumb item={g} />
                 </button>
               ))}
             </div>
@@ -935,6 +945,14 @@ const MAC_CANCEL_TITLE = {
   motion: 'Stops showing progress here. The download itself keeps running.',
 } as const
 
+/** Gallery strip thumb. Must not put a cross-origin `/view` on the img —
+ *  ComfyUI 0.19 answers that with 403 and the webview logs it. */
+function GalleryPickThumb({ item }: { item: GalleryItem }) {
+  const { src, onError, onLoad } = useComfyMedia(item)
+  if (!src) return <span className="block w-full h-full bg-white/[0.04]" />
+  return <img src={src} alt="" className="w-full h-full object-cover" onError={onError} onLoad={onLoad} />
+}
+
 function CapabilityCard({ cap }: { cap: CreateCapability }) {
   const { installCapability } = useCreateExp()
   // The run lives outside the card, like a bundle install: a failure must
@@ -1137,9 +1155,7 @@ function ModelInstallCard({ kind, startOnly }: { kind: 'image' | 'video' | 'audi
   const runState = useSyncExternalStore(subscribeInstallRuns, () => getInstallRun(kind))
   const { status, err, running: installing } = runState
   const mac = isMlxImageHost()
-  // The two lanes a Mac sets up itself. Every other lane is a cloud teaser
-  // there and never renders this card.
-  // Motion Control too (3.0.8): its LoRA, for the LTX-2.3 pack it runs on.
+  // The MLX lanes a Mac sets up itself; connected ComfyUI handles any other lane.
   const macKind = mac && (kind === 'image' || kind === 'video' || kind === 'motion') ? kind : null
   // Scene to Video installs the same VACE bundle as Motion Control, and says
   // what it is for there.
@@ -1153,7 +1169,7 @@ function ModelInstallCard({ kind, startOnly }: { kind: 'image' | 'video' | 'audi
   // the plan of the setup. Null everywhere else.
   const macVideo = macVideoSetupCopy(MAC_BUNDLE_COPY.video, useMacVideoSetupPlan(macKind === 'video', installing))
   const title = macKind === 'video' ? macVideo.title : copy.title
-  const description = (kind === 'video' && !mac)
+  const description = (kind === 'video' && !macKind)
     ? copy.description + videoBundleLine(intent)
     : kind === 'lipsync' ? copy.description + lipsyncFitLine(cardGb)
     : macKind === 'video' ? macVideo.description : copy.description
@@ -1217,6 +1233,7 @@ export function useStageSetupCard(comfyStarting?: boolean | null): boolean {
   const motion = useCreateStore((s) => s.motionModelList)
   const upscale = useCreateStore((s) => s.upscaleModelList)
   const { connected, modelsLoaded, modelLoadError, capsPending, mlxMissing } = useCreateExp()
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
   const installRun = useSyncExternalStore(subscribeInstallRuns, () => (meta.requiresModels ? getInstallRun(meta.requiresModels).running : false))
   const capReady = !meta.capability || backend === 'cloud' || !!caps[meta.capability] || isMlxImageHost()
   const live = laneFace(stageSetupAnswer({
@@ -1224,7 +1241,7 @@ export function useStageSetupCard(comfyStarting?: boolean | null): boolean {
     mlxHost: isMlxImageHost(),
     modelsFailed: !!modelLoadError?.startsWith('Failed to load models'),
     requiresModels: meta.requiresModels,
-    mlxMissing, connected, comfyStarting, modelsLoaded,
+    mlxMissing, connected, comfyStarting, modelsLoaded, comfyRunning,
     laneModelCount: laneModelCount(intent, meta.requiresModels, { image, video, audio, lipsync, motion, upscale }),
   }), capabilityAnswer({
     needed: !!meta.capability && backend !== 'cloud' && !isMlxImageHost(),

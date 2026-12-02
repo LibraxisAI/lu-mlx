@@ -70,6 +70,8 @@ pub async fn install_custom_node(
         ));
     }
     let comfy_path = { state.comfy_path.lock().unwrap().clone() };
+    let path_slot = state.comfy_path.clone();
+    let comfy_port = *state.comfy_port.lock().unwrap();
     let fallback_python = { state.python_bin.lock().unwrap().clone() };
     // Freeze fix (2026-07-04): the git clone + pip below are blocking. As
     // a plain sync #[command] they ran on the Tauri main thread and froze the
@@ -90,7 +92,17 @@ pub async fn install_custom_node(
                 }
             },
         };
-        let result = install_custom_node_blocking(repoUrl, nodeName, commit, freshOnly.unwrap_or(false), comfy_path, &fallback_python, &pause);
+        let result = install_custom_node_blocking(
+            repoUrl,
+            nodeName,
+            commit,
+            freshOnly.unwrap_or(false),
+            comfy_path,
+            &fallback_python,
+            path_slot,
+            comfy_port,
+            &pause,
+        );
         if let Err(e) = &result {
             node_log(e);
         }
@@ -111,6 +123,8 @@ fn install_custom_node_blocking(
     fresh_only: bool,
     comfy_path: Option<String>,
     fallback_python: &str,
+    path_slot: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    comfy_port: u16,
     pause: &ComfyPause<'_>,
 ) -> Result<serde_json::Value, String> {
     let node_name = nodeName;
@@ -157,17 +171,33 @@ fn install_custom_node_blocking(
     // step and how much has arrived so far.
     let row_id = format!("node:{node_name}");
 
-    let comfy_dir = match comfy_path {
-        Some(p) => PathBuf::from(p),
-        None => {
-            // Try to find it
-            match crate::commands::process::find_comfyui_path() {
-                Some(p) => PathBuf::from(p),
-                None => {
-                    error!(node = %node_name, "custom node install failed: comfyui not found");
-                    return Err("ComfyUI not found. Install ComfyUI first.".to_string());
+    // A remembered path that no longer contains main.py is not an install.
+    // On macOS the disk walk is off, so the usual miss is a ComfyUI that is
+    // already serving the configured port whose folder was never
+    // written down. Ask that process before concluding it is absent.
+    let remembered = comfy_path.filter(|p| {
+        std::path::Path::new(p).join("main.py").is_file()
+    });
+    let discovered = remembered.or_else(|| {
+        crate::commands::process::find_comfyui_path().filter(|p| {
+            std::path::Path::new(p).join("main.py").is_file()
+        })
+    }).or_else(|| crate::commands::process::comfy_install_from_listener(comfy_port));
+    let comfy_dir = match discovered {
+        Some(p) => {
+            if path_slot.lock().ok().and_then(|g| g.clone()).as_deref() != Some(p.as_str()) {
+                if let Ok(mut slot) = path_slot.lock() {
+                    *slot = Some(p.clone());
+                }
+                if let Err(e) = crate::commands::process::persist_comfyui_path(&p) {
+                    println!("[Install] Could not persist ComfyUI path: {e}");
                 }
             }
+            PathBuf::from(p)
+        }
+        None => {
+            error!(node = %node_name, port = comfy_port, "custom node install failed: comfyui not found");
+            return Err("ComfyUI not found. Install ComfyUI first.".to_string());
         }
     };
 
@@ -1112,6 +1142,7 @@ mod tests {
         let comfy = tmp.path().join("ComfyUI");
         let python = comfy.join("venv/bin/python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(comfy.join("main.py"), "# stub for unit test\n").unwrap();
         std::fs::write(&python, "#!/bin/sh\necho 'Collecting gguf'\necho 'Successfully installed gguf-0.1'\n").unwrap();
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1140,9 +1171,11 @@ mod tests {
         let (_tmp, comfy, pack) = comfy_with_a_pack_behind();
         let (stop, start) = no_pause();
         let mark = super::super::custom_node_packs::tests_log_mark();
+        let comfy_str = comfy.to_string_lossy().into_owned();
+        let path_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(comfy_str.clone())));
         let result = install_custom_node_blocking(
             "https://github.com/someone/Pack".into(), "Pack".into(), None, false,
-            Some(comfy.to_string_lossy().into_owned()), "", &ComfyPause { stop: &stop, start: &start },
+            Some(comfy_str), "", path_slot, 0, &ComfyPause { stop: &stop, start: &start },
         )
         .unwrap();
         assert_eq!(result["status"], "updated");
@@ -1159,9 +1192,11 @@ mod tests {
     fn a_pasted_link_never_updates_a_folder_that_is_already_there() {
         let (_tmp, comfy, pack) = comfy_with_a_pack_behind();
         let (stop, start) = no_pause();
+        let comfy_str = comfy.to_string_lossy().into_owned();
+        let path_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(comfy_str.clone())));
         let err = install_custom_node_blocking(
             "https://github.com/someone-else/Pack".into(), "Pack".into(), None, true,
-            Some(comfy.to_string_lossy().into_owned()), "", &ComfyPause { stop: &stop, start: &start },
+            Some(comfy_str), "", path_slot, 0, &ComfyPause { stop: &stop, start: &start },
         )
         .unwrap_err();
         assert!(err.contains("already in the custom_nodes folder"), "{err}");
@@ -1175,7 +1210,7 @@ mod tests {
         for url in ["https://example.com/a/Pack", "http://github.com/a/Pack", "https://github.com/a/Pack/tree/main"] {
             let err = install_custom_node_blocking(
                 url.into(), "Pack".into(), None, true,
-                Some(tmp.path().to_string_lossy().into_owned()), "", &ComfyPause { stop: &stop, start: &start },
+                Some(tmp.path().to_string_lossy().into_owned()), "", Default::default(), 0, &ComfyPause { stop: &stop, start: &start },
             )
             .unwrap_err();
             assert!(err.starts_with("Refusing to install:"), "{url}: {err}");

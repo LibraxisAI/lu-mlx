@@ -1088,9 +1088,12 @@ export function tauriMockInit(opts: TauriMockOptions) {
             : lmStudioLoading.has(args?.model) ? 'loading'
             : 'not-loaded',
         })
-      case 'comfyui_status':
-        // Recorded, not just refused: a Mac spec asserts this stays at zero.
+      case 'start_comfyui':
+        // Recorded, not just refused: a Mac spec asserts this stays at zero
+        // (Mac is connect-only; LU refuses to spawn ComfyUI on macOS).
         record('__E2E_COMFY_CALLS__', { cmd })
+        return Promise.reject('ComfyUI is not supported on this platform')
+      case 'comfyui_status':
         return Promise.reject('not running (e2e)')
       case 'lmstudio_server_status':
         if (lmStudioLoaded) {

@@ -96,14 +96,9 @@ export type CreateBackend = 'local' | 'cloud'
 
 
 /** Single-purpose tools (2.5.7): super-resolution and masked object removal.
- *  Eraser is hosted only. Upscale also runs on the local ComfyUI backend
- *  since 3.0.7 (LOCAL_UTILITY_OPS), not on a Mac, which has no ComfyUI. */
+ *  Upscale also runs on the local ComfyUI backend since 3.0.7 and on Apple
+ *  Silicon via SeedVR2; Eraser runs locally only when ComfyUI is connected. */
 export type UtilityOp = 'upscale' | 'eraser'
-
-/** The utility tools with a local ComfyUI lane (core upscale nodes, see
- *  lib/local-upscale.ts). The backend flip below keeps these selected on
- *  Windows and Linux, the way LOCAL_LANE_OPS keeps the specialized lanes. */
-export const LOCAL_UTILITY_OPS: ReadonlySet<UtilityOp> = new Set(['upscale'])
 
 
 // The three ways and the Detail step of the 3D tab (3.1.0) live in
@@ -194,6 +189,11 @@ const ONE_FIGURE: SwapFigure[] = [{ image: null, role: '' }]
 // Scene to Video joined in 3.1.3: Wan 2.1 VACE with a depth video of the scene.
 // Sound joined in 3.1.4: speech through the voice loop, on every computer.
 export const LOCAL_LANE_OPS: ReadonlySet<CloudOp> = new Set(['music', 'lipsync', 'extend', 'motion', 'character', '3d', 'scene', 'sound'])
+
+/** The utility tools with a local ComfyUI lane (core upscale nodes, see
+ *  lib/local-upscale.ts). Kept off the CloudOp set so the specialized-lane
+ *  picker is unchanged; IntentBar unlocks upscale via `hasLocalLane`. */
+export const LOCAL_UTILITY_OPS: ReadonlySet<UtilityOp> = new Set(['upscale'])
 
 /** An audio/video file (or training image) staged in the composer before
  *  upload. `blob` carries the bytes for the cloud upload; `url` is a local
@@ -1641,14 +1641,14 @@ export const useCreateStore = create<CreateState>()(
       // Studio-Optionen weg (withOwnStudioOptions): ein Feld wie `resolution` hat
       // je Endpunkt eine andere Auswahl.
       setIntent: (asked) => {
-        // Local mode has no Erase (3.1.3). A way in from anywhere lands in
-        // Edit, which keeps the source and the mask; on a Mac without a model
-        // that edits there is no Edit either, and it lands on Image.
-        // A Sound tab with nothing in it does not exist (local-speech
-        // soundWays): a way in from anywhere lands on Image.
-        const intent: CreateIntent = asked === 'eraser' && get().backend === 'local'
-          ? (isMlxImageHost() && !mlxTakesEditImage(get().imageModelList) ? 'image' : 'edit')
-          : asked === 'sound' && soundWays(isMlxImageHost()).length === 0 ? 'image'
+ // Local mode has no Erase on Windows/Linux (3.1.3): a way in from
+ // anywhere lands in Edit. On macOS, Erase runs locally via LaMa
+ // (commands/mlx_erase.rs), so macOS keeps `'eraser'`.
+ // A Sound tab with nothing in it does not exist (local-speech
+ // soundWays): a way in from anywhere lands on Image.
+ const intent: CreateIntent = asked === 'eraser' && get().backend === 'local' && !isMlxImageHost()
+ ? 'edit'
+ : asked === 'sound' && soundWays(isMlxImageHost()).length === 0 ? 'image'
           : asked
         const changed = get().intent() !== intent
         // Any tab picked by name leaves Image with a photo character.
@@ -2079,83 +2079,49 @@ export const useCreateStore = create<CreateState>()(
       setBatchOriginal: (batchOriginal) => set({ batchOriginal }),
       setMask: (mask) => set({ mask }),
       // Flipping to local closes the intents that have no local lane (upscale
-      // on a Mac, which has no ComfyUI) so the surface never strands on a dead
-      // op the IntentBar no longer shows. Erase becomes Edit with its source
-      // and mask, the way local mode removes an object (3.1.3). Edit
+      // on a Mac without ComfyUI or upscaler) so the surface never strands on
+      // a dead op the IntentBar no longer shows. Erase becomes Edit with its
+      // source and mask, the way local mode removes an object (3.1.3). Edit
       // keeps its state since 2.5.7 (checkpoint mask inpaint), removebg keeps
-      // its RMBG lane, and animate keeps its i2v state since 2026-07-17 — the
-      // local I2V lane is back (buildDynamicWorkflow wires the family's
+      // its Vision/RMBG lane, and animate keeps its i2v state since 2026-07-17 —
+      // the local I2V lane is back (buildDynamicWorkflow wires the family's
       // image-to-video node).
       setBackend: (backend) => {
-        // The lanes of LOCAL_LANE_OPS are ComfyUI graphs, and a Mac runs MLX.
-        // There the bar shows them as locked cloud teasers, so a flip from
-        // Cloud while Music (or Lipsync, Extend, Motion, Character) was open
-        // left the local composer of a lane this Mac cannot run, with no tab
-        // selected in the bar and an empty model picker (persona walk,
-        // 09.10.2026). The flip below keeps the lane as it does everywhere,
-        // and then the Mac leaves it the way a click on Image or Video does
-        // (setIntent), so the lane's own steps and inputs do not travel along:
-        // dropping the op alone sent the 50 steps of Music to SD Turbo.
-        // Extend Video stays where a video model of this Mac takes a start
-        // image (intents.ts runsOnMlx), and Music while the Mac's music
-        // engine is installed (commands/music.rs): then the lane stays as it
-        // does on Windows.
         const keepsExtend = get().cloudOp === 'extend' && mlxTakesStartImage(get().videoModelList)
-        // Motion Control likewise, while an installed model follows a motion
-        // video (an LTX-2.3 pack of the second engine).
         const macRunsOp = (get().cloudOp === 'music' && mlxMakesMusic(get().audioModelList))
           || (get().cloudOp === 'motion' && mlxFollowsMotion(get().videoModelList))
-          // Talking Character while an installed model talks (the same rule
-          // the bar uses, mlxTalking), and Character Studio always: the Mac
-          // uses a character through mflux and trains one with mflux-train.
           || (get().cloudOp === 'lipsync' && mlxTalking(get().videoModelList).tab)
           || get().cloudOp === 'character'
-          // 3D (3.1.0) is always a local tab on a Mac: its Stage offers the
-          // engine's one-time setup when it is not there.
           || get().cloudOp === '3d'
-        const strandsOnMac = backend === 'local' && isMlxImageHost() && !!get().cloudOp && !keepsExtend && !macRunsOp
+        const mlxOnly = isMlxImageHost() && !get().comfyRunning
+        const strandsOnMac = backend === 'local' && mlxOnly && !!get().cloudOp && !keepsExtend && !macRunsOp
         const heldMode = get().mode
         set((s) => withOwnStudioOptions(s, ((): Partial<CreateState> => {
-          // An error belongs to the mode it came from: "Use locally failed"
-          // from the Cloud shelf stood on in red after the flip to Local
-          // (how-to recording, 15.10.2026).
           const cleared: Partial<CreateState> = s.backend !== backend ? { error: null } : {}
-          // On a phone the axis has one end. A caller that asks for the local
-          // track (a shared component, a restored habit) gets the cloud.
           if (isMobile()) return { backend: 'cloud', ...cleared }
           if (backend !== 'local') return { backend, ...cleared }
           const patch: Partial<CreateState> = { backend, ...cleared }
           // Enhance keeps its tab on Windows and Linux (local ComfyUI upscale,
-          // 3.0.7), and on a Mac with an upscaler: SeedVR2 runs it there
-          // (commands/mlx.rs mlx_upscale). Erase always closes into Edit, and
-          // Enhance closes on a Mac without an upscaler.
+          // 3.0.7), and on a Mac with an upscaler or connected ComfyUI.
+          // Erase always closes into Edit, and Enhance closes on an MLX-only
+          // Mac without an upscaler.
           const mac = isMlxImageHost()
           const toolStays = mac
-            ? s.utilityOp === 'upscale' && s.mlxUpscale
+            ? s.utilityOp === 'eraser' || (s.utilityOp === 'upscale' && (s.mlxUpscale || s.comfyRunning))
             : !!s.utilityOp && LOCAL_UTILITY_OPS.has(s.utilityOp)
           if (s.utilityOp && !toolStays) Object.assign(patch, { utilityOp: null, error: null, ...(s.utilityOp === 'eraser' ? {} : { mask: null }) })
           // music/lipsync/extend/motion (2.5.8) and character (2.6.0, local
           // musubi trainer) run locally, so a backend flip keeps them
-          // selected; only the genuinely hosted-only ops (upscale/eraser)
-          // drop. LOCAL_LANE_OPS is the single source of truth.
+          // selected; only the genuinely hosted-only ops drop.
+          // LOCAL_LANE_OPS is the single source of truth for CloudOp.
           if (s.cloudOp && !LOCAL_LANE_OPS.has(s.cloudOp)) {
             Object.assign(patch, { cloudOp: null, error: null })
           }
-          // Und auf einem Mac laeuft lokal MLX, nicht ComfyUI. Edit gibt es
-          // dort nur, solange ein installiertes Bildmodell ein Bild nimmt, und
-          // Animate nur, solange ein installiertes Videomodell ein Startbild
-          // nimmt; `visibleIntents` blendet sie sonst aus. Bleibt eine davon gewaehlt, findet die
-          // Werkzeugleiste ihren eigenen Eintrag nicht mehr und steht ohne
-          // Auswahl da. Gemessen am 04.09.2026: erreichbar ohne einen einzigen
-          // Klick in der Leiste, allein ueber den Backend-Schalter.
-          //
-          // Nur wenn wirklich das Grundwerkzeug zu sehen ist: haelt der Nutzer
-          // eine der lokalen Bahnen (Music, Lipsync, Extend, Motion,
-          // Character), bleibt seine Wahl fuer img2img und i2v unangetastet,
-          // damit sie beim Zurueckschalten noch da ist.
+          // On a Mac with no ComfyUI connected, close Edit/Animate if no MLX
+          // model supports them so the tab bar never strands without a selection.
           const opBleibt = ('cloudOp' in patch ? patch.cloudOp : s.cloudOp)
             || ('utilityOp' in patch ? patch.utilityOp : s.utilityOp)
-          if (isMlxImageHost() && !opBleibt) {
+          if (mlxOnly && !opBleibt) {
             // Remove Background stays: every Mac cuts out through Vision
             // (commands/mlx_cutout.rs), with no model and no ComfyUI node.
             // Edit bleibt, solange ein installiertes Bildmodell ein Bild
@@ -2589,9 +2555,9 @@ export const useCreateStore = create<CreateState>()(
           safe.mode = 'image'
           safe.imageSubMode = 'img2img'
         }
-        // 3.1.3: local mode has no Erase. An older or foreign blob that holds
-        // it opens on Edit. The cloud track (a phone) keeps its tab.
-        if (safe.utilityOp === 'eraser' && current.backend === 'local') {
+        // 3.1.3: local mode has no Erase on Windows/Linux. An older or foreign
+        // blob that holds it opens on Edit there; macOS keeps local LaMa Erase.
+        if (safe.utilityOp === 'eraser' && current.backend === 'local' && !isMlxImageHost()) {
           safe.utilityOp = null
           safe.mode = 'image'
           safe.imageSubMode = 'img2img'

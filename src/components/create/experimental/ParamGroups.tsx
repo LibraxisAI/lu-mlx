@@ -14,7 +14,7 @@ import { MAC_EDIT_DEAD_SIDE, editCanvas, laneImageModel, macEditSide, runsAtOwnS
 import { qwenEditResolution } from '../../../api/dynamic-workflow'
 import { openMlxLoraFolder, mlxLoraAlphaNote, mlxLoraRefusal } from '../../../api/mlx-loras'
 import { MLX_VIDEO_MIN_FRAMES, mlxFramesOnGrid, mlxVideoLaneEntry, mlxVideoMaxFrames, mlxVideoRunSize } from '../../../api/mlx-video'
-import { INTENT_MAP } from './intents'
+import { INTENT_MAP, mlxOnlyCreateHost } from './intents'
 import { SAMPLERS as SAMPLERS_FALLBACK, SCHEDULERS as SCHEDULERS_FALLBACK } from './badges'
 import { samplerOptions, schedulerOptions } from '../../../lib/sampler-names'
 import { Section } from '../ui/Section'
@@ -69,8 +69,8 @@ export function ParamGroups() {
   // Expert knob (sampler, scheduler, VAE, clip-skip; LoRA has no list without
   // ComfyUI, and denoise/mask belong to intents that aren't local there) is
   // silently dropped, so the whole Expert section is dead on the local Mac.
-  // Keep it on Mac-cloud and on the ComfyUI hosts (Windows/Linux).
-  const isMlxLocal = !isCloud && isMlxImageHost()
+  // Keep it on Mac-cloud and on the ComfyUI hosts (Windows/Linux or Mac with ComfyUI connected).
+  const isMlxLocal = !isCloud && mlxOnlyCreateHost(isMlxImageHost(), s.comfyRunning)
   // R2-28, Entscheid vom 12.09.2026: auf der LOKALEN Musikbahn waren fuenf
   // Expert-Regler sichtbar und alle fuenf tot. `dynamic-workflow.ts` nagelt
   // sampler_name, scheduler und denoise fuer Audio fest, `LocalOpParams`

@@ -76,6 +76,15 @@ const CORE_NODES = new Set([
   'EmptyLatentImage', 'EmptyLTXVLatentVideo', 'Wan22ImageToVideoLatent', 'TrimVideoLatent',
   'WanSoundImageToVideo', 'WanAnimateToVideo', 'WanVaceToVideo',
   // sampling
+  // LTX-2 / 2.3 lane (buildLtx2Workflow): all core. Read off /object_info of a
+  // ComfyUI v0.37.0-15-gb5cc883 on 2026-09-24, python_module per node:
+  // comfy_extras.nodes_lt (LTXVConditioning, LTXVConcatAVLatent,
+  // LTXVSeparateAVLatent, LTXVImgToVideoInplace, LTXVPreprocess, LTXVScheduler),
+  // comfy_extras.nodes_lt_audio (LTXVEmptyLatentAudio, LTXVAudioVAEDecode,
+  // LTXVAudioVAELoader, LTXAVTextEncoderLoader), comfy_extras.nodes_custom_sampler
+  // (RandomNoise, KSamplerSelect, CFGGuider, ManualSigmas, SamplerCustomAdvanced).
+  // The same nodes make up Comfy-Org's own video_ltx2_3_i2v template.
+  'LTXVScheduler', 'LTXVAudioVAELoader', 'LTXAVTextEncoderLoader',
   // BasicGuider, BasicScheduler, KSamplerSelect, RandomNoise and
   // SamplerCustomAdvanced: comfy_extras/nodes_custom_sampler.py; the two
   // MiniMax H3 encode nodes: comfy_extras/nodes_minimax_h3.py, listed in

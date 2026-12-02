@@ -14,7 +14,7 @@ import { useUIStore, type CloudTeaserTarget } from '../../stores/uiStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { cloudModelById } from '../../stores/cloudCatalogStore'
 import { useCreateStore, type CreateIntent } from '../../stores/createStore'
-import { isIntentAvailable } from '../create/experimental/intents'
+import { isIntentAvailable, mlxOnlyCreateHost } from '../create/experimental/intents'
 import { isMlxImageHost } from '../../api/mlx-image'
 import { mlxMakesMusic } from '../../lib/mac-music'
 import { mlxFollowsMotion, mlxTalking } from '../../api/mlx-video'
@@ -90,6 +90,7 @@ export function CloudTeaserModal() {
   const setCloudTeaser = useUIStore((s) => s.setCloudTeaser)
   const setCloudHiddenNotice = useUIStore((s) => s.setCloudHiddenNotice)
   const setIntent = useCreateStore((s) => s.setIntent)
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
   // Enhance Image runs on a Mac with an upscaler installed (SeedVR2).
   const mlxUpscale = useCreateStore((s) => s.mlxUpscale)
   // The one lane of these a Mac runs itself, while its music engine is there.
@@ -148,7 +149,7 @@ export function CloudTeaserModal() {
   // "Try local" button for lanes the bar doesn't even show (MAC-2).
   const localLane =
     target?.surface === 'intent' &&
-    isIntentAvailable(target.intent as CreateIntent, 'local', isMlxImageHost(), false, false, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
+    isIntentAvailable(target.intent as CreateIntent, 'local', mlxOnlyCreateHost(isMlxImageHost(), comfyRunning), false, false, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, isMlxImageHost())
       ? target.intent
       : null
   const copy: TeaserCopy | null =

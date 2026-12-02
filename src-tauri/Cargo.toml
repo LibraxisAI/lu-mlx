@@ -107,7 +107,7 @@ urlencoding = "2"
 url = "2"
 # Remote Access
 axum = { version = "0.8", features = ["ws"] }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 # The sealed remote channel runs an inner request through the router in this
 # process (commands/remote.rs, `dispatch_sealed`). tower 0.5 with "util" is
@@ -208,9 +208,13 @@ rfd = "0.15"
 # Gallery delete moves the render to the Recycle Bin / Trash instead of
 # erasing it (Discord 2026-09-25: deleted renders stayed in ComfyUI/output).
 trash = "5"
-# Exactly the line every platform had before the split: reqwest's defaults,
-# which means the system TLS stack.
-reqwest = { version = "0.12", features = ["stream", "blocking", "json", "multipart"] }
+# `gzip`: the proxy asks for and unpacks compressed bodies. ComfyUI's full
+# /object_info is ~2.8 MB of JSON; from a ComfyUI on another machine (tailnet,
+# SSH tunnel) it arrived uncompressed at ~250 KB/s, blew the 30 s cap mid-body
+# ("error decoding response body") and every node list came back empty. With
+# ComfyUI's --enable-compress-response-body it is ~10x smaller on the wire.
+# The resumable model download opts out (download.rs, download_client).
+reqwest = { version = "0.12", features = ["stream", "blocking", "json", "multipart", "gzip"] }
 # Astra computer use (commands/computer). enigo (MIT) simulates mouse and
 # keyboard on all three systems; on Linux only its pure Rust X11 backend, so
 # the build needs no libxdo and no Wayland libraries. It does link

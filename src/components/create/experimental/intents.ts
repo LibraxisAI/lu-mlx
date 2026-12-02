@@ -32,6 +32,11 @@ export interface IntentMeta {
    *  IntentBar unlocks these in local mode; the cloud glyph becomes a
    *  "Try cloud" affordance. */
   hasLocalLane?: true
+  /** The local lane exists only in the Mac fork (a ComfyUI the user already
+   *  runs, connected on its port). Windows/Linux keep the LU Cloud teaser: their
+   *  local version is a plain resize / checkpoint inpaint, weaker than the
+   *  hosted tool, so it must not replace it there. */
+  localLaneMacOnly?: true
   /** Local model files this intent needs (gates the Download & install card). */
   requiresModels?: 'image' | 'video' | 'audio' | 'lipsync' | 'motion' | 'upscale'
   /** New in this release: the bar marks the pill. */
@@ -95,7 +100,7 @@ export const INTENTS: IntentMeta[] = [
     id: 'eraser', label: 'Erase Object', short: 'Erase', icon: Eraser,
     placeholder: '',
     needsSource: true, needsPrompt: false, allowsMask: true, isVideo: false,
-    cloudOnly: true,
+    cloudOnly: true, localLaneMacOnly: true,
     examples: [],
   },
   {
@@ -269,73 +274,40 @@ export function intentTakesOptionalPrompt(intent: CreateIntent, backend: CreateB
 
 /**
  * The intents that have a REAL local pipeline on an MLX host (Apple Silicon
- * Mac). Every local lane above is a ComfyUI graph, and the Mac has no ComfyUI
- * at all — its local media is the in-process MLX path (api/mlx-image.ts,
- * api/mlx-video.ts). MLX generate accepts prompt / steps / seed / size /
- * negative and nothing else, and there is no ComfyUI /upload/image to stage a
- * source through, so plain text-to-image and text-to-video always run.
+ * Mac without a connected ComfyUI). Every other local lane is a ComfyUI
+ * graph, and on macOS ComfyUI is connect-only (never spawned).
  *
- * Animate Image is the one lane with a source that MLX serves too: some video
- * models start from an image (the catalogue in commands/video.rs says which),
- * and the image is staged on disk instead of in ComfyUI (loadImageRef). It is
- * a local tab only while such a model is installed, which is what the
- * `mlxAnimate` argument below carries (api/mlx-video mlxTakesStartImage).
- *
- * Extend Video rides on the same models (14.10.2026): as on Windows, the last
- * frame of the picked clip becomes the start image of an image to video run
- * (LocalExtendControls, lib/video-frames lastFrame). So it is a local tab
- * exactly while Animate is one. The engine's own `extend` mode, which carries
- * the clip on in latent space, is a beta of ltx-2-mlx and needs the dev
- * transformer the distilled packs leave out; it is not used.
- *
- * Remove Background runs on every Mac: the subject mask comes from the Vision
- * framework of macOS (commands/mlx_cutout.rs), with no model to install and
- * no ComfyUI node, so the tab needs neither.
- *
- * Everything else must NOT look like a working local tab — see visibleIntents
- * / isIntentLocked below.
+ * Text-to-image and text-to-video always run. Remove Background runs on Vision
+ * in macOS. Character Studio runs "Use character" via mflux LoRA and trains via
+ * musubi/mflux. 3D runs via TripoSR. Edit / Animate / Extend / Enhance /
+ * Music / Motion / Talking run natively when their MLX/second-engine model is
+ * installed. Everything else stays locked as a cloud teaser until the user's
+ * own ComfyUI answers (connect-only).
  */
 // Remove Background runs on Vision in macOS (commands/mlx_cutout.rs).
 // Character Studio: "Use character" runs a character's LoRA from the Mac's
 // LoRA folder on the second image engine (mflux `--lora`), the way Windows
-// runs it in ComfyUI. Training stays off on the Mac (LocalTrainControls is a
-// ComfyUI/CUDA trainer); the tab says where to train instead.
+// runs it in ComfyUI.
 // 3D (3.1.0) is a local tab on every Mac: without the engine the Stage shows
 // its one-time setup card (commands/mesh3d.rs, TripoSR).
-const MLX_LOCAL_INTENTS: ReadonlySet<CreateIntent> = new Set<CreateIntent>(['image', 'video', 'removebg', 'character', '3d', 'sound'])
+const MLX_LOCAL_INTENTS: ReadonlySet<CreateIntent> = new Set<CreateIntent>(['image', 'video', 'removebg', 'eraser', 'character', '3d', 'sound'])
 
 /**
- * Edit is the second lane with a source that the Mac serves: Qwen-Image 2.1
- * on the second image engine edits one image or several from a prompt, as it
- * does on Windows (commands/image_mflux.rs). It is a local tab only while such
- * a model is installed, which is what `mlxEdit` carries (lib/image-engines
- * mlxTakesEditImage). A mask painted over the first image limits the edit to
- * that area (mflux 0.22.0 `--mask-image`); without one the prompt edits the
- * whole image.
- *
- * Enhance Image is a local tab on the Mac while an upscaler is installed:
- * SeedVR2 on the second engine makes the picture on the Stage two or four
- * times larger (commands/mlx.rs mlx_upscale). That is what `mlxUpscale`
- * carries (api/mlx-image mlxUpscalerInstalled). Without one it stays locked,
- * as it is everywhere else in local mode.
- *
- * Music too: ACE-Step 1.5 runs as a process of its own on the Mac
- * (commands/music.rs), and the Music tab is a local tab while its engine and
- * model are installed, which is what `mlxMusic` carries (api/mlx-music
- * mlxMakesMusic). Without it the tab stays locked, as before.
- *
- * Motion Control (3.0.8): an LTX-2.3 pack of the second video engine with
- * the IC-LoRA Union Control follows the motion of a video from a start image
- * (commands/video_motion.rs). The tab is local while such a pack is
- * installed, which is what `mlxMotion` carries (api/mlx-video
- * mlxFollowsMotion). The LoRA itself comes with the tab's install card.
- *
- * Talking Character too (3.0.8): LTX-2.3 4-bit turns a portrait and a voice
- * into a clip whose lips follow the speech (the engine's `a2v`,
- * commands/video_ltx2mlx.rs). The tab is a local tab while such a model is
- * installed, which is what `mlxTalk` carries (api/mlx-video mlxTalking); the
- * extra download the run reads is offered on the tab itself.
+ * True when this Apple Silicon Mac has no ComfyUI connected, so local Create
+ * is the MLX + trainer subset. A connected ComfyUI is a real local backend —
+ * edit / cutout / upscale / eraser / animate and the 2.5.8 lanes run there.
+ * Pure so IntentBar, teasers, Expert knobs and tests share one switch.
  */
+export function mlxOnlyCreateHost(isMlx: boolean, comfyRunning: boolean): boolean {
+  return isMlx && !comfyRunning
+}
+
+/** Intents whose local run is a ComfyUI graph (or needs a Comfy checkpoint). */
+export function intentNeedsComfyGraph(id: CreateIntent): boolean {
+  return id === 'edit' || id === 'removebg' || id === 'upscale' || id === 'eraser'
+    || id === 'animate' || id === 'extend' || id === 'lipsync' || id === 'music' || id === 'motion'
+}
+
 function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxUpscale: boolean, mlxMusic: boolean, mlxMotion: boolean, mlxTalk: boolean): boolean {
   return MLX_LOCAL_INTENTS.has(id) || ((id === 'animate' || id === 'extend') && mlxAnimate) || (id === 'edit' && mlxEdit)
     || (id === 'upscale' && mlxUpscale) || (id === 'music' && mlxMusic) || (id === 'motion' && mlxMotion) || (id === 'lipsync' && mlxTalk)
@@ -345,15 +317,16 @@ function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxU
  * The intents to surface for a given backend + host. Pure so the rule is unit
  * tested instead of buried in the IntentBar's JSX.
  *
- * Cloud shows everything. Local (ComfyUI, Windows/Linux) shows everything
- * but Erase, which local mode does not have at all (3.1.3): an object goes
- * through a mask in Edit. The other hosted-only tools render as locked cloud
- * teasers rather than disappearing. Local on an MLX Mac hides the intents that have neither a
- * local MLX path nor a hosted teaser sheet (edit while no installed model
- * takes an image, and animate while none starts from one): they need a ComfyUI node or a
- * model that is not there, so leaving them selectable is a dead affordance
- * that either errors on submit or, worse and the MLX case, silently drops the
- * source and returns an unrelated fresh image.
+ * Cloud shows everything. Local (ComfyUI, Windows/Linux, and a Mac with
+ * ComfyUI connected where `mlxHost` is false) shows everything but Erase,
+ * which local mode does not have at all (3.1.3): an object goes through a
+ * mask in Edit. The other hosted-only tools render as locked cloud teasers
+ * rather than disappearing. Local on an MLX Mac hides the intents that have
+ * neither a local MLX path nor a hosted teaser sheet (edit while no installed
+ * model takes an image, and animate while none starts from one): they need a
+ * ComfyUI node or a model that is not there, so leaving them selectable is a
+ * dead affordance that either errors on submit or, worse and the MLX case,
+ * silently drops the source and returns an unrelated fresh image.
  *
  * `cloudFeatures` is the setting "Show Cloud features in Local mode". Off, the
  * local bar carries no cloud teaser at all: a tool that cannot run on this
@@ -362,14 +335,15 @@ function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxU
  * pickers, and the hosted tools kept their cloud tag and kept opening the
  * Cloud sheet (the box, 04.10.2026).
  */
-export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFeatures: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false): IntentMeta[] {
-  // Sound runs on this computer only, and the cloud's speech lives in its
-  // presets: the cloud bar has no Sound tab.
-  if (backend === 'cloud') return INTENTS.filter((m) => m.id !== 'sound')
-  // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
-  const local = INTENTS.filter((m) => m.id !== 'eraser' && (m.id !== 'sound' || soundWays(mlxHost).length > 0))
+export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFeatures: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): IntentMeta[] {
+ // Sound runs on this computer only, and the cloud's speech lives in its
+ // presets: the cloud bar has no Sound tab.
+ if (backend === 'cloud') return INTENTS.filter((m) => m.id !== 'sound')
+ // Erase runs locally via LaMa on macOS/MLX; elsewhere it has no local lane.
+ // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
+ const local = (macHost || mlxHost ? INTENTS : INTENTS.filter((m) => m.id !== 'eraser')).filter((m) => m.id !== 'sound' || soundWays(mlxHost).length > 0)
   const shown = mlxHost ? local.filter((m) => runsOnMlx(m.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk) || m.cloudOnly === true) : local
-  return cloudFeatures ? shown : shown.filter((m) => !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk))
+  return cloudFeatures ? shown : shown.filter((m) => !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
 }
 
 /**
@@ -380,9 +354,10 @@ export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFe
  * — those lanes' "local" implementation is a ComfyUI graph this host does not
  * have, so the honest state is the cloud teaser, not a working-looking pill.
  */
-export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false): boolean {
+export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): boolean {
   if (backend === 'cloud') return false
   if (mlxHost) return !runsOnMlx(meta.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
+  if (meta.localLaneMacOnly) return !macHost && meta.cloudOnly === true
   return meta.cloudOnly === true && !meta.hasLocalLane
 }
 
@@ -392,10 +367,10 @@ export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost
  * result actions that FORCE-switch to an intent — "Edit with mask" on a
  * finished image used to set 'edit' even where that lane cannot run.
  */
-export function isIntentAvailable(id: CreateIntent, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false): boolean {
+export function isIntentAvailable(id: CreateIntent, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): boolean {
   const meta = INTENT_MAP[id]
-  return visibleIntents(backend, mlxHost, true, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk).includes(meta)
-    && !isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
+  return visibleIntents(backend, mlxHost, true, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost).includes(meta)
+    && !isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
 }
 
 /**

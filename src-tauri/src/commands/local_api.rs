@@ -62,6 +62,7 @@ pub const DEFAULT_LOCAL_API_PORT: u16 = 8129;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lane {
     Engine,
+    Mlx,
     Ollama,
     LmStudio,
 }
@@ -71,6 +72,7 @@ impl Lane {
     pub fn prefix(self) -> &'static str {
         match self {
             Lane::Engine => "lu",
+            Lane::Mlx => "mlx",
             Lane::Ollama => "ollama",
             Lane::LmStudio => "lmstudio",
         }
@@ -79,6 +81,7 @@ impl Lane {
     pub fn from_prefix(p: &str) -> Option<Lane> {
         match p {
             "lu" => Some(Lane::Engine),
+            "mlx" => Some(Lane::Mlx),
             "ollama" => Some(Lane::Ollama),
             "lmstudio" => Some(Lane::LmStudio),
             _ => None,
@@ -89,12 +92,13 @@ impl Lane {
     pub fn label(self) -> &'static str {
         match self {
             Lane::Engine => "LU Engine",
+            Lane::Mlx => "LU MLX",
             Lane::Ollama => "Ollama",
             Lane::LmStudio => "LM Studio",
         }
     }
 
-    pub const ALL: [Lane; 3] = [Lane::Engine, Lane::Ollama, Lane::LmStudio];
+    pub const ALL: [Lane; 4] = [Lane::Engine, Lane::Mlx, Lane::Ollama, Lane::LmStudio];
 }
 
 /// Der nach aussen sichtbare Name eines Modells: `lane/upstream-id`.
@@ -597,7 +601,7 @@ pub struct Nutzung {
     seit: std::sync::atomic::AtomicU64,
 }
 
-fn jetzt_ms() -> u64 {
+pub(crate) fn jetzt_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -614,7 +618,7 @@ impl Nutzung {
 
     /// Eine Anfrage beginnt. Der Waechter zaehlt sie als laufend, bis er
     /// faellt, beim Streaming also erst mit dem letzten Byte.
-    fn beginn(self: &Arc<Self>, modell: &str) -> Laufend {
+    pub(crate) fn beginn(self: &Arc<Self>, modell: &str) -> Laufend {
         use std::sync::atomic::Ordering::Relaxed;
         self.anfragen.fetch_add(1, Relaxed);
         self.laufend.fetch_add(1, Relaxed);
@@ -624,12 +628,12 @@ impl Nutzung {
         Laufend { nutzung: Arc::clone(self) }
     }
 
-    fn fehler(&self) {
+    pub(crate) fn fehler(&self) {
         self.fehlgeschlagen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Das `usage` einer fertigen Antwort, oder keins.
-    fn zahlen(&self, usage: Option<(u64, u64)>) {
+    pub(crate) fn zahlen(&self, usage: Option<(u64, u64)>) {
         use std::sync::atomic::Ordering::Relaxed;
         match usage {
             Some((p, a)) => {
@@ -704,8 +708,16 @@ pub struct LocalApiState {
     /// demand (local_api_engine.rs, C57). `None` in tests and with caller
     /// upstreams: then the engine lane is what its `/v1/models` says.
     pub engine: Option<Arc<dyn EngineHost>>,
+    /// The app's MLX and native generative/multimodal pipelines (`mlx/<id>`).
+    /// `None` in unit tests unless a test supplies its own `MlxHost`.
+    pub mlx: Option<Arc<dyn super::local_api_mlx::MlxHost>>,
     /// One load decision at a time (`local_api_engine::bereitstellen`).
     pub lade_schloss: LadeSchloss,
+    /// The responses of `POST /v1/responses` that a later request may continue
+    /// with `previous_response_id` (local_api_responses.rs). In memory only,
+    /// bounded, and gone when the API stops: what a client asked never lands
+    /// in a file, the same promise as `Nutzung`.
+    pub response_store: Arc<RwLock<super::local_api_responses::ResponseStore>>,
 }
 
 /// Die Upstreams, wie sie JETZT gelten: `cfg.upstreams`, wo die App fuer eine
@@ -740,7 +752,7 @@ pub fn lane_basis_der_app(lane: Lane, ollama_base: Option<&str>, engine_port: Op
     match lane {
         Lane::Ollama => ollama_base.map(ollama_v1),
         Lane::Engine => engine_port.map(|p| format!("http://127.0.0.1:{}/v1", p)),
-        Lane::LmStudio => None,
+        Lane::Mlx | Lane::LmStudio => None,
     }
 }
 
@@ -772,13 +784,13 @@ impl LocalApiServer {
 
 /// Kopfzeilen einer axum-Anfrage in die Form, die die reinen Funktionen oben
 /// lesen. Kleingeschrieben, weil HTTP das ohnehin so meint.
-fn header_map_to_btree(h: &HeaderMap) -> BTreeMap<String, String> {
+pub(crate) fn header_map_to_btree(h: &HeaderMap) -> BTreeMap<String, String> {
     h.iter()
         .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_ascii_lowercase(), s.to_string())))
         .collect()
 }
 
-fn fehler(code: StatusCode, typ: &str, msg: &str) -> Response {
+pub(crate) fn fehler(code: StatusCode, typ: &str, msg: &str) -> Response {
     fehler_mit(code, typ, msg, None, None)
 }
 
@@ -789,7 +801,7 @@ fn fehler(code: StatusCode, typ: &str, msg: &str) -> Response {
 /// das falsche Feld markieren will, bekam nichts. `null` ist in OpenAIs Form
 /// erlaubt und heisst „trifft hier nicht zu" — wir hatten es als „haben wir
 /// nicht ausgefuellt" benutzt, und das ist ein anderer Satz.
-fn fehler_mit(code: StatusCode, typ: &str, msg: &str, param: Option<&str>, fehlercode: Option<&str>) -> Response {
+pub(crate) fn fehler_mit(code: StatusCode, typ: &str, msg: &str, param: Option<&str>, fehlercode: Option<&str>) -> Response {
     let mut antwort = (code, Json(serde_json::json!({
         "error": {
             "message": msg,
@@ -850,6 +862,16 @@ struct ModelZeile {
     object: &'static str,
     created: u64,
     owned_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modalities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_modalities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_modalities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
 }
 
 /// Fragt eine Lane nach ihren Modellen. Ein Fehler ist KEIN Abbruch: eine
@@ -906,6 +928,15 @@ async fn katalog(state: &LocalApiState) -> Vec<(Lane, String)> {
                 continue;
             }
         }
+        if lane == Lane::Mlx {
+            raus.extend(
+                super::local_api_mlx::mlx_modelle(state)
+                    .await
+                    .into_iter()
+                    .map(|m| (lane, m.id)),
+            );
+            continue;
+        }
         for up in ups.iter().filter(|u| u.lane() == Some(lane)) {
             for id in lane_modelle(&state.http, up).await {
                 raus.push((lane, id));
@@ -917,13 +948,60 @@ async fn katalog(state: &LocalApiState) -> Vec<(Lane, String)> {
 
 async fn handle_models(AxumState(state): AxumState<LocalApiState>) -> Response {
     let k = katalog(&state).await;
+    let mlx_liste = super::local_api_mlx::mlx_modelle(&state).await;
+    let eng_liste = match &state.engine {
+        Some(host) => engine_modelle(host).await,
+        None => Vec::new(),
+    };
     let data: Vec<ModelZeile> = k
         .iter()
-        .map(|(l, id)| ModelZeile {
-            id: qualified_id(*l, id),
-            object: "model",
-            created: 0,
-            owned_by: l.label().to_string(),
+        .map(|(l, id)| {
+            let (modality, modalities, input_modalities, output_modalities, capabilities) =
+                if *l == Lane::Mlx {
+                    match mlx_liste.iter().find(|m| &m.id == id) {
+                        Some(m) => (
+                            Some(m.modality.clone()),
+                            Some(m.modalities.clone()),
+                            Some(m.kind.input_modalities()),
+                            Some(m.kind.output_modalities()),
+                            Some(m.capabilities.clone()),
+                        ),
+                        None => (None, None, None, None, None),
+                    }
+                } else if *l == Lane::Engine {
+                    let hat_mmproj = eng_liste
+                        .iter()
+                        .find(|m| &m.name == id)
+                        .is_some_and(|m| crate::commands::engine::existing_mmproj(&m.path).is_some());
+                    if hat_mmproj {
+                        (
+                            Some("multimodal".to_string()),
+                            Some(vec!["text".to_string(), "image".to_string()]),
+                            Some(vec!["text".to_string(), "image".to_string()]),
+                            Some(vec!["text".to_string()]),
+                            Some(vec![
+                                "chat".to_string(),
+                                "vision".to_string(),
+                                "responses".to_string(),
+                            ]),
+                        )
+                    } else {
+                        (None, None, None, None, None)
+                    }
+                } else {
+                    (None, None, None, None, None)
+                };
+            ModelZeile {
+                id: qualified_id(*l, id),
+                object: "model",
+                created: 0,
+                owned_by: l.label().to_string(),
+                modality,
+                modalities,
+                input_modalities,
+                output_modalities,
+                capabilities,
+            }
         })
         .collect();
     Json(serde_json::json!({ "object": "list", "data": data })).into_response()
@@ -946,6 +1024,97 @@ async fn weiterleiten(state: LocalApiState, pfad: &str, pflichtfeld: &str, heade
         nutzung.fehler();
     }
     antwort
+}
+
+/// Where a request for the model `gewuenscht` goes: the lane, the id that lane
+/// knows, and the lane's address right now.
+///
+/// Taken out of `weiterleiten_mit` (2026-11-22) because `/v1/responses`
+/// (local_api_responses.rs) needs exactly the same resolution, and a second
+/// copy would sooner or later have decided differently from the first: the
+/// same error codes, the same on-demand load of an LU Engine model (C57), the
+/// same address. An `Err` is the finished error response.
+pub(crate) struct UpstreamZiel {
+    pub(crate) lane: Lane,
+    pub(crate) upstream_id: String,
+    pub(crate) base: String,
+}
+
+pub(crate) async fn upstream_ziel(state: &LocalApiState, gewuenscht: &str, pfad: &str) -> Result<UpstreamZiel, Box<Response>> {
+    let mut gewuenscht = gewuenscht.to_string();
+    // Eine Engine-ID aus 3.0.8 (`lu/<voller Pfad>`) meint das Modell dieses Namens.
+    if let Some(neu) = alte_engine_id_lesen(&gewuenscht) {
+        gewuenscht = neu;
+    } else {
+        let mlx_liste = super::local_api_mlx::mlx_modelle(state).await;
+        if let Some(m) = super::local_api_mlx::mlx_modell_finden(&mlx_liste, &gewuenscht) {
+            gewuenscht = if gewuenscht.starts_with("mlx/") {
+                format!("mlx/{}", m.id)
+            } else {
+                m.id.clone()
+            };
+        } else {
+            let kanon = super::local_api_mlx::kanonische_mlx_id(&gewuenscht);
+            let nackt = gewuenscht.strip_prefix("mlx/").unwrap_or(&gewuenscht);
+            if kanon != nackt {
+                gewuenscht = if gewuenscht.starts_with("mlx/") {
+                    format!("mlx/{kanon}")
+                } else {
+                    kanon.to_string()
+                };
+            }
+        }
+    }
+    let k = katalog(state).await;
+    let ziel = match resolve_model(&gewuenscht, &k) {
+        Ok(m) => m,
+        Err(e) => {
+            let code = match e {
+                ResolveError::Ambiguous { .. } => StatusCode::BAD_REQUEST,
+                ResolveError::Unknown(_) | ResolveError::LaneLeer { .. } => StatusCode::NOT_FOUND,
+            };
+            return Err(Box::new(fehler_mit(code, "invalid_request_error", &e.message(), Some("model"), Some(e.code()))));
+        }
+    };
+
+    // C57: ein LU-Engine-Modell, das nicht geladen ist, wird jetzt geladen,
+    // wie Ollama es beim ersten Aufruf tut. Embeddings nicht: die laufen in
+    // der App ueber einen eigenen Engine-Prozess, nicht ueber den Chat.
+    let mut engine_port: Option<u16> = None;
+    if ziel.lane == Lane::Engine && pfad != "/embeddings" {
+        if let Some(host) = &state.engine {
+            let modelle = engine_modelle(host).await;
+            if let Some(m) = modelle.into_iter().find(|m| m.name == ziel.upstream_id) {
+                match bereitstellen(Arc::clone(host), &state.lade_schloss, &state.http, &m, WARTEN_AUF_FREI, WARTEN_AUF_BEREIT).await {
+                    Ok(p) => engine_port = Some(p),
+                    Err(e) => {
+                        let code = match e {
+                            super::local_api_engine::LadeFehler::Belegt { .. } => StatusCode::SERVICE_UNAVAILABLE,
+                            super::local_api_engine::LadeFehler::Start { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+                        };
+                        return Err(Box::new(fehler_mit(code, "api_error", &e.message(), Some("model"), Some(e.code()))));
+                    }
+                }
+            }
+        }
+    }
+
+    if ziel.lane == Lane::Mlx {
+        return Ok(UpstreamZiel {
+            lane: Lane::Mlx,
+            upstream_id: ziel.upstream_id,
+            base: "mlx://inproc".to_string(),
+        });
+    }
+
+    let base = match engine_port {
+        Some(p) => format!("http://127.0.0.1:{}/v1", p),
+        None => match upstreams_jetzt(state).await.into_iter().find(|u| u.lane() == Some(ziel.lane)) {
+            Some(u) => u.base.trim_end_matches('/').to_string(),
+            None => return Err(Box::new(fehler(StatusCode::BAD_GATEWAY, "api_error", &format!("{} has no configured address.", ziel.lane.label())))),
+        },
+    };
+    Ok(UpstreamZiel { lane: ziel.lane, upstream_id: ziel.upstream_id, base })
 }
 
 async fn weiterleiten_mit(
@@ -981,22 +1150,27 @@ async fn weiterleiten_mit(
         );
     }
 
-    let mut gewuenscht = json.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
-    // Eine Engine-ID aus 3.0.8 (`lu/<voller Pfad>`) meint das Modell dieses Namens.
-    if let Some(neu) = alte_engine_id_lesen(&gewuenscht) {
-        gewuenscht = neu;
-    }
-    let k = katalog(&state).await;
-    let ziel = match resolve_model(&gewuenscht, &k) {
-        Ok(m) => m,
-        Err(e) => {
-            let code = match e {
-                ResolveError::Ambiguous { .. } => StatusCode::BAD_REQUEST,
-                ResolveError::Unknown(_) | ResolveError::LaneLeer { .. } => StatusCode::NOT_FOUND,
-            };
-            return fehler_mit(code, "invalid_request_error", &e.message(), Some("model"), Some(e.code()));
-        }
+    let gewuenscht = json.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+    let ziel = match upstream_ziel(&state, &gewuenscht, pfad).await {
+        Ok(z) => z,
+        Err(antwort) => return *antwort,
     };
+
+    if ziel.lane == Lane::Mlx {
+        if pfad == "/embeddings" {
+            return fehler_mit(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                &format!(
+                    "Model 'mlx/{}' is a generative MLX model and does not produce vector embeddings.",
+                    ziel.upstream_id
+                ),
+                Some("model"),
+                Some("invalid_value"),
+            );
+        }
+        return super::local_api_mlx::weiterleiten_mlx(&state, &ziel.upstream_id, &json, waechter).await;
+    }
 
     // Nach oben geht die ID, die die Lane kennt — nicht unsere qualifizierte.
     if let Some(m) = json.get_mut("model") {
@@ -1004,36 +1178,7 @@ async fn weiterleiten_mit(
     }
 
     let stream_gewuenscht = json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
-
-    // C57: ein LU-Engine-Modell, das nicht geladen ist, wird jetzt geladen,
-    // wie Ollama es beim ersten Aufruf tut. Embeddings nicht: die laufen in
-    // der App ueber einen eigenen Engine-Prozess, nicht ueber den Chat.
-    let mut engine_port: Option<u16> = None;
-    if ziel.lane == Lane::Engine && pfad != "/embeddings" {
-        if let Some(host) = &state.engine {
-            let modelle = engine_modelle(host).await;
-            if let Some(m) = modelle.into_iter().find(|m| m.name == ziel.upstream_id) {
-                match bereitstellen(Arc::clone(host), &state.lade_schloss, &state.http, &m, WARTEN_AUF_FREI, WARTEN_AUF_BEREIT).await {
-                    Ok(p) => engine_port = Some(p),
-                    Err(e) => {
-                        let code = match e {
-                            super::local_api_engine::LadeFehler::Belegt { .. } => StatusCode::SERVICE_UNAVAILABLE,
-                            super::local_api_engine::LadeFehler::Start { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-                        };
-                        return fehler_mit(code, "api_error", &e.message(), Some("model"), Some(e.code()));
-                    }
-                }
-            }
-        }
-    }
-
-    let base = match engine_port {
-        Some(p) => format!("http://127.0.0.1:{}/v1", p),
-        None => match upstreams_jetzt(&state).await.into_iter().find(|u| u.lane() == Some(ziel.lane)) {
-            Some(u) => u.base.trim_end_matches('/').to_string(),
-            None => return fehler(StatusCode::BAD_GATEWAY, "api_error", &format!("{} has no configured address.", ziel.lane.label())),
-        },
-    };
+    let base = ziel.base.clone();
 
     let ziel_url = format!("{}{}", base, pfad);
     let mut req = state.http.post(&ziel_url);
@@ -1163,7 +1308,7 @@ async fn weiterleiten_mit(
 /// Bericht B5 (2026-10-28): ohne eigene Behandlung beantwortet axum einen zu
 /// grossen Koerper selbst, mit einer nackten Text-413, an `fehler()` vorbei,
 /// und ein OpenAI-SDK meldet dann nur einen Parse-Fehler.
-type Koerper = Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>;
+pub(crate) type Koerper = Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>;
 
 /// Wie gross ein Anfragekoerper sein darf: 32 MB.
 ///
@@ -1177,7 +1322,7 @@ pub const MAX_KOERPER_BYTES: usize = 32 * 1024 * 1024;
 
 /// Eine abgelehnte Anfrage in der Fehlerform dieses Servers. Gezaehlt wird
 /// sie nicht: sie hat kein Modell erreicht, wie vorher auch.
-fn koerper_abgelehnt(e: axum::extract::rejection::BytesRejection) -> Response {
+pub(crate) fn koerper_abgelehnt(e: axum::extract::rejection::BytesRejection) -> Response {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return fehler_mit(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1237,9 +1382,20 @@ async fn handle_health(AxumState(state): AxumState<LocalApiState>) -> Response {
     }
     Json(serde_json::json!({
         "ok": true,
+        "status": "healthy",
         "reach": if cfg.lan { "lan" } else { "localhost" },
         "port": cfg.port,
         "lanes": je_lane,
+        "process_residency": {
+            "image_runtime": {
+                "running": false,
+                "resident_models": [],
+            },
+            "video_runtime": {
+                "running": false,
+                "resident_models": [],
+            },
+        },
     }))
     .into_response()
 }
@@ -1344,19 +1500,38 @@ fn lu_doku() -> serde_json::Value {
             "round_trip": "Responses echo the qualified id, so what comes back is always findable in GET /v1/models.",
         },
         "routes": [
-            { "method": "GET",  "path": "/v1/models",           "note": "Every model across every running lane. LU Engine models are listed whether loaded or not." },
-            { "method": "POST", "path": "/v1/chat/completions",  "note": "Requires `model` and `messages`. `stream: true` streams." },
-            { "method": "POST", "path": "/v1/completions",       "note": "Requires `model` and `prompt`." },
-            { "method": "POST", "path": "/v1/embeddings",        "note": "Requires `model` and `input`." },
-            { "method": "GET",  "path": "/lu/v1/health",         "note": "Per-lane state: address, reachable, model count." },
-            { "method": "GET",  "path": "/lu/v1/tools",          "note": "Catalogue of LU agent tools. Not callable over HTTP yet." },
-            { "method": "GET",  "path": "/lu/v1/docs",           "note": "This page." },
+            { "method": "GET",  "path": "/v1/models",             "note": "Every model across every running lane (text, multimodal vision, and MLX image/video/audio/3D). LU Engine and LU MLX models are listed whether loaded or not." },
+            { "method": "POST", "path": "/v1/chat/completions",    "note": "Requires `model` and `messages`. Supports text, multimodal `image_url`/`input_audio` parts, and generative `mlx/<model>` turns. `stream: true` streams." },
+            { "method": "POST", "path": "/v1/completions",         "note": "Requires `model` and `prompt`." },
+            { "method": "POST", "path": "/v1/embeddings",          "note": "Requires `model` and `input`." },
+            { "method": "POST", "path": "/v1/responses",           "note": "OpenAI Responses API. Requires `model` and `input`. Supports text, `input_image`, `input_audio`, and generative `mlx/<model>` turns. `stream: true` streams Responses events as SSE. `previous_response_id` continues an earlier response of this server." },
+            { "method": "GET",  "path": "/v1/responses",           "note": "WebSocket upgrade of the Responses API. Send {\"type\":\"response.create\", ...} text frames, one turn at a time; the events come back as text frames. Same key as every other route." },
+            { "method": "POST", "path": "/v1/images/generations",  "note": "OpenAI Images API on local MLX (`mlx/<model>`). Requires `prompt`; optional `model`, `size`, `aspect_ratio`, `width`, `height`, `steps`, `guidance`, `seed`, `n`, `negative_prompt`, `loras`." },
+            { "method": "POST", "path": "/v1/images/edits",        "note": "Local MLX image edit, cutout (`mlx/vision-cutout`), object erase (`mlx/lama-erase`), and upscale (`mlx/seedvr2-3b`). Requires `image` (or `images`); optional `mask`, `prompt`, `mode`, `strength`, `scale`, `lora_preset`." },
+            { "method": "GET",  "path": "/v1/images/capabilities", "note": "Local MLX image generation and editing capability manifest (`models`, `cached_models`, `edit_models`, `sizes`)." },
+            { "method": "POST", "path": "/v1/videos/generations",  "note": "Local MLX video generation (`mlx/<model>`). Requires `prompt`; optional `image` (I2V), `audio` (Talking Character a2v), `seconds`, `width`, `height`, `steps`, `seed`, `loras`." },
+            { "method": "GET",  "path": "/v1/videos/capabilities", "note": "Local MLX video capability manifest (`models`, `cached_models`, `durations`)." },
+            { "method": "GET",  "path": "/v1/videos/artifacts/{id}", "note": "Download or delete (`DELETE`) a recently rendered local MLX video clip by id." },
+            { "method": "POST", "path": "/v1/audio/speech",        "note": "OpenAI Speech / local MLX audio generation (`mlx/acestep-v15-turbo`). Requires `input` (or `prompt`); returns `audio/wav` bytes or JSON when `response_format` is `b64_json`." },
+            { "method": "POST", "path": "/v1/audio/generations",   "note": "Local MLX music generation (`mlx/acestep-v15-turbo`). Requires `prompt`; optional `lyrics`, `seconds`, `seed`." },
+            { "method": "POST", "path": "/v1/3d/generations",      "note": "Local 3D mesh generation (`mlx/triposr`, `mlx/sf3d`). Requires `image`; returns base64 `.glb` (`model/gltf-binary`)." },
+            { "method": "POST", "path": "/v1/models/load",         "note": "Warm or verify readiness of a local model (`model`, `task`)." },
+            { "method": "POST", "path": "/v1/models/unload",       "note": "Release idle local generative model residency (`task`)." },
+            { "method": "GET",  "path": "/health",                 "note": "Health and per-lane residency status." },
+            { "method": "GET",  "path": "/v1/health",              "note": "Health and per-lane residency status." },
+            { "method": "GET",  "path": "/lu/v1/health",           "note": "Per-lane state: address, reachable, model count." },
+            { "method": "GET",  "path": "/lu/v1/tools",            "note": "Catalogue of LU agent tools. Not callable over HTTP yet." },
+            { "method": "GET",  "path": "/lu/v1/docs",             "note": "This page." },
         ],
         "loading": "The LU Engine holds one model at a time. A chat or completion for an LU Engine model that is not loaded loads it first, so that first answer takes as long as the load (like Ollama). A swap waits until the engine has finished the answer it is writing. GET /lu/v1/health names the loaded model.",
         "passthrough": "Everything other than `model` goes to the backend untouched — temperature, tools, response_format, and whatever else that backend supports. What a lane cannot do, this API cannot add.",
+        "responses": {
+            "translation": "/v1/responses is answered through the lane's /v1/chat/completions: `instructions` and system or developer messages become one system message, function_call and function_call_output items become tool calls and tool messages, `max_output_tokens` becomes `max_tokens`, `reasoning.effort` becomes `reasoning_effort`, `text.format` becomes `response_format`. Built-in tools (web search, file search, computer use) do not exist here and are left out.",
+            "previous_response_id": "Works for responses of this server while it runs: the last 256 are kept in memory, never on disk, and are gone when the API stops. `store: false` keeps nothing, so such a response cannot be continued.",
+        },
         "errors": {
             "shape": "OpenAI's: { error: { message, type, param, code } }",
-            "codes": ["invalid_api_key", "invalid_body", "missing_required_parameter", "model_not_found", "model_ambiguous", "lane_unavailable", "model_load_failed", "engine_busy"],
+            "codes": ["invalid_api_key", "invalid_body", "missing_required_parameter", "model_not_found", "model_ambiguous", "lane_unavailable", "model_load_failed", "engine_busy", "previous_response_not_found", "invalid_frame", "invalid_value", "upgrade_required", "upstream_error"],
             "lane_unavailable": "The name asked for a real lane that currently holds no models — that backend is most likely not running.",
         },
         "cors": "Off until you list an origin under Settings → Local API. No wildcard: name the origin you want to let read your local model traffic.",
@@ -1439,7 +1614,7 @@ async fn cors(
         if let Ok(v) = HeaderValue::from_str(&o) {
             k.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
         }
-        k.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
+        k.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, DELETE, OPTIONS"));
         k.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
             HeaderValue::from_static("authorization, x-api-key, content-type, x-request-id"),
@@ -1461,9 +1636,33 @@ pub fn build_local_api_router(state: LocalApiState) -> Router {
     // nicht: ausser OPTIONS geht alles durch `next`, also durch auth.
     Router::new()
         .route("/v1/models", get(handle_models))
+        .route("/v1/models/load", post(super::local_api_mlx::handle_models_load))
+        .route("/v1/models/unload", post(super::local_api_mlx::handle_models_unload))
         .route("/v1/chat/completions", post(handle_chat))
         .route("/v1/completions", post(handle_completions))
         .route("/v1/embeddings", post(handle_embeddings))
+        // The OpenAI Responses API: POST answers as JSON or SSE, GET is the
+        // WebSocket upgrade. Both sit behind the same auth layer as every
+        // other route (the upgrade is an ordinary GET until auth let it
+        // through). See local_api_responses.rs.
+        .route(
+            "/v1/responses",
+            post(super::local_api_responses::handle_responses_post).get(super::local_api_responses::handle_responses_ws),
+        )
+        .route("/v1/images/generations", post(super::local_api_mlx::handle_images_generations))
+        .route("/v1/images/edits", post(super::local_api_mlx::handle_images_edits))
+        .route("/v1/images/capabilities", get(super::local_api_mlx::handle_images_capabilities))
+        .route("/v1/videos/generations", post(super::local_api_mlx::handle_videos_generations))
+        .route("/v1/videos/capabilities", get(super::local_api_mlx::handle_videos_capabilities))
+        .route(
+            "/v1/videos/artifacts/{id}",
+            get(super::local_api_mlx::handle_video_artifact_get).delete(super::local_api_mlx::handle_video_artifact_delete),
+        )
+        .route("/v1/audio/speech", post(super::local_api_mlx::handle_audio_speech))
+        .route("/v1/audio/generations", post(super::local_api_mlx::handle_audio_generations))
+        .route("/v1/3d/generations", post(super::local_api_mlx::handle_mesh3d_generations))
+        .route("/health", get(handle_health))
+        .route("/v1/health", get(handle_health))
         .route("/lu/v1/health", get(handle_health))
         .route("/lu/v1/tools", get(handle_tools))
         .route("/lu/v1/docs", get(handle_docs))
@@ -1471,7 +1670,7 @@ pub fn build_local_api_router(state: LocalApiState) -> Router {
             fehler(
                 StatusCode::NOT_FOUND,
                 "invalid_request_error",
-                &format!("No route {} {}. This server speaks /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /lu/v1/health, /lu/v1/tools and /lu/v1/docs — the last one describes all of them.", method, uri.path()),
+                &format!("No route {} {}. This server speaks /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/images/generations, /v1/images/edits, /v1/images/capabilities, /v1/videos/generations, /v1/videos/capabilities, /v1/audio/speech, /v1/audio/generations, /v1/3d/generations, /v1/health, /lu/v1/health, /lu/v1/tools and /lu/v1/docs — the last one describes all of them.", method, uri.path()),
             )
         })
         .layer(axum::extract::DefaultBodyLimit::max(MAX_KOERPER_BYTES))
@@ -1538,6 +1737,11 @@ pub async fn start_local_api(
     } else {
         app_engine(&app, engine_dirs.unwrap_or_default(), engine_tuning)
     };
+    let mlx: Option<Arc<dyn super::local_api_mlx::MlxHost>> = if eigene_upstreams {
+        None
+    } else {
+        app_mlx(&app)
+    };
     let live: Option<LaneQuelle> = if eigene_upstreams {
         None
     } else {
@@ -1557,7 +1761,8 @@ pub async fn start_local_api(
             .build()
             .map_err(|e| e.to_string())?,
         nutzung: Arc::new(Nutzung::neu()),
-        live, engine, lade_schloss: Default::default(),
+        live, engine, mlx, lade_schloss: Default::default(),
+        response_store: Default::default(),
     };
     let nutzung = Arc::clone(&api_state.nutzung);
 
@@ -1611,6 +1816,16 @@ fn app_engine(
     _ordner: Vec<String>,
     _tuning: Option<crate::commands::engine::EngineTuning>,
 ) -> Option<Arc<dyn EngineHost>> {
+    None
+}
+
+#[cfg(desktop)]
+fn app_mlx(app: &tauri::AppHandle) -> Option<Arc<dyn super::local_api_mlx::MlxHost>> {
+    Some(Arc::new(super::local_api_mlx::AppMlx { app: app.clone() }))
+}
+
+#[cfg(mobile)]
+fn app_mlx(_app: &tauri::AppHandle) -> Option<Arc<dyn super::local_api_mlx::MlxHost>> {
     None
 }
 
@@ -1795,7 +2010,7 @@ mod local_api_echt {
             upstreams: default_upstreams(),
             cors_origins: cors,
         };
-        let state = LocalApiState { cfg: Arc::new(RwLock::new(cfg)), http, nutzung: Arc::new(Nutzung::neu()), live: None, engine: None, lade_schloss: Default::default() };
+        let state = LocalApiState { cfg: Arc::new(RwLock::new(cfg)), http, nutzung: Arc::new(Nutzung::neu()), live: None, engine: None, mlx: None, lade_schloss: Default::default(), response_store: Default::default() };
         let l = tokio::net::TcpListener::bind(bind_addr(false, 0)).await.ok()?;
         let addr = l.local_addr().ok()?;
         let router = build_local_api_router(state);
@@ -1840,7 +2055,7 @@ mod local_api_echt {
         assert!(!ids.is_empty(), "keine Modelle — laeuft Ollama wirklich?");
         // Jede ID traegt ihre Lane. Ohne das kann ein Client nicht wissen,
         // welches Programm ihm antwortet.
-        assert!(ids.iter().all(|i| i.starts_with("lu/") || i.starts_with("ollama/") || i.starts_with("lmstudio/")),
+        assert!(ids.iter().all(|i| i.starts_with("lu/") || i.starts_with("mlx/") || i.starts_with("ollama/") || i.starts_with("lmstudio/")),
             "unqualifizierte ID dabei: {:?}", ids);
         assert!(ids.iter().any(|i| i.starts_with("ollama/")), "Ollama fehlt in der Liste");
         h.abort();
@@ -1979,7 +2194,8 @@ mod local_api_echt {
             http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(5)).build().unwrap(),
             nutzung: Arc::new(Nutzung::neu()),
-            live: None, engine: None, lade_schloss: Default::default(),
+            live: None, engine: None, mlx: None, lade_schloss: Default::default(),
+            response_store: Default::default(),
         };
         let l = tokio::net::TcpListener::bind(bind_addr(false, port)).await
             .unwrap_or_else(|e| panic!("Port {} nicht frei: {}", port, e));
@@ -2291,7 +2507,8 @@ mod tests {
             })),
             http: reqwest::Client::new(),
             nutzung: Arc::clone(&nutzung),
-            live: None, engine: None, lade_schloss: Default::default(),
+            live: None, engine: None, mlx: None, lade_schloss: Default::default(),
+            response_store: Default::default(),
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = l.local_addr().unwrap();
@@ -2344,7 +2561,8 @@ mod tests {
             })),
             http: reqwest::Client::new(),
             nutzung: Arc::new(Nutzung::neu()),
-            live, engine: None, lade_schloss: Default::default(),
+            live, engine: None, mlx: None, lade_schloss: Default::default(),
+            response_store: Default::default(),
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a = l.local_addr().unwrap();
@@ -2821,6 +3039,13 @@ mod tests {
             "/v1/chat/completions",
             "/v1/completions",
             "/v1/embeddings",
+            "/v1/responses",
+            "/v1/images/generations",
+            "/v1/images/edits",
+            "/v1/videos/generations",
+            "/v1/audio/speech",
+            "/v1/audio/generations",
+            "/v1/3d/generations",
             "/lu/v1/health",
             "/lu/v1/tools",
             "/lu/v1/docs",
@@ -2829,7 +3054,7 @@ mod tests {
         }
         // Alle Fehlercodes, die der Code wirklich sendet, stehen drin.
         let codes = d["errors"]["codes"].to_string();
-        for c in ["invalid_api_key", "missing_required_parameter", "model_not_found", "model_ambiguous", "lane_unavailable"] {
+        for c in ["invalid_api_key", "missing_required_parameter", "model_not_found", "model_ambiguous", "lane_unavailable", "previous_response_not_found"] {
             assert!(codes.contains(c), "{} fehlt in der Doku", c);
         }
         // Und jede Lane nennt sich so, wie das Praefix wirklich heisst.
@@ -2916,7 +3141,9 @@ mod c57_engine_lane {
             nutzung: Arc::new(Nutzung::neu()),
             live: None,
             engine,
+            mlx: None,
             lade_schloss: Default::default(),
+            response_store: Default::default(),
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a = l.local_addr().unwrap();
@@ -3111,5 +3338,551 @@ mod c57_engine_lane {
         assert_eq!(v["model"], name.as_str());
         assert_eq!(s_status, 200);
         assert!(s_text.contains("[DONE]"), "{s_text}");
+    }
+}
+
+#[cfg(test)]
+mod mlx_lane_tests {
+    use super::*;
+    use super::super::local_api_mlx::{MlxArt, MlxHost, MlxModell, MlxZukunft};
+    use std::sync::Mutex as StdMutex;
+
+    const T: &str = "t0k-mlx";
+    // Valid 1x1 transparent PNG in base64:
+    const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    // Minimal RIFF WAVE header in base64:
+    const WAV_MINI: &str = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+    struct FalscheMlx {
+        aufrufe: StdMutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl FalscheMlx {
+        fn neu() -> Arc<Self> {
+            Arc::new(Self {
+                aufrufe: StdMutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl MlxHost for FalscheMlx {
+        fn installiert(&self) -> Vec<MlxModell> {
+            vec![
+                MlxModell {
+                    id: "qwen-image-2.1".into(),
+                    kind: MlxArt::ImageEdit,
+                    modality: "image".into(),
+                    modalities: vec!["text".into(), "image".into()],
+                    capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "flux-klein-4b".into(),
+                    kind: MlxArt::ImageEdit,
+                    modality: "image".into(),
+                    modalities: vec!["text".into(), "image".into()],
+                    capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "qwen-image-edit".into(),
+                    kind: MlxArt::ImageEdit,
+                    modality: "image".into(),
+                    modalities: vec!["text".into(), "image".into()],
+                    capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "vision-cutout".into(),
+                    kind: MlxArt::ImageCutout,
+                    modality: "image".into(),
+                    modalities: vec!["image".into()],
+                    capabilities: vec!["image_edit".into(), "cutout".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "lama-erase".into(),
+                    kind: MlxArt::ImageErase,
+                    modality: "image".into(),
+                    modalities: vec!["image".into()],
+                    capabilities: vec!["image_edit".into(), "erase".into(), "inpaint".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "seedvr2-3b".into(),
+                    kind: MlxArt::ImageUpscale,
+                    modality: "image".into(),
+                    modalities: vec!["image".into()],
+                    capabilities: vec!["image_edit".into(), "image_upscale".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "wan_2_1_t2v_1_3b_mlx".into(),
+                    kind: MlxArt::Video,
+                    modality: "video".into(),
+                    modalities: vec!["text".into(), "image".into(), "audio".into(), "video".into()],
+                    capabilities: vec!["video_generation".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "ltx-2-3-22b-distilled".into(),
+                    kind: MlxArt::Video,
+                    modality: "video".into(),
+                    modalities: vec!["text".into(), "image".into(), "video".into()],
+                    capabilities: vec!["video_generation".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "acestep-v15-turbo".into(),
+                    kind: MlxArt::Music,
+                    modality: "audio".into(),
+                    modalities: vec!["text".into(), "audio".into()],
+                    capabilities: vec!["audio_generation".into(), "music_generation".into(), "audio_speech".into(), "responses".into()],
+                },
+                MlxModell {
+                    id: "triposr".into(),
+                    kind: MlxArt::Mesh3d,
+                    modality: "3d".into(),
+                    modalities: vec!["image".into(), "3d".into()],
+                    capabilities: vec!["mesh3d_generation".into(), "responses".into()],
+                },
+            ]
+        }
+
+        fn bild(&self, art: MlxArt, args: serde_json::Value) -> MlxZukunft<'_> {
+            self.aufrufe.lock().unwrap().push((format!("bild:{art:?}"), args.clone()));
+            Box::pin(async move {
+                let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1024);
+                let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(1024);
+                Ok(serde_json::json!({
+                    "image_base64": PNG_1X1,
+                    "width": w,
+                    "height": h,
+                }))
+            })
+        }
+
+        fn video(&self, args: serde_json::Value) -> MlxZukunft<'_> {
+            self.aufrufe.lock().unwrap().push(("video".into(), args.clone()));
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "video_base64": "AAAAHGZ0eXBtcDQy",
+                    "width": args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280),
+                    "height": args.get("height").and_then(|v| v.as_u64()).unwrap_or(704),
+                    "frames": 81,
+                    "fps": 24,
+                    "seconds": args.get("seconds").and_then(|v| v.as_f64()).unwrap_or(3.375),
+                }))
+            })
+        }
+
+        fn audio(&self, args: serde_json::Value) -> MlxZukunft<'_> {
+            self.aufrufe.lock().unwrap().push(("audio".into(), args.clone()));
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "audio_base64": WAV_MINI,
+                    "seconds": args.get("seconds").and_then(|v| v.as_f64()).unwrap_or(30.0),
+                    "seed": 42,
+                }))
+            })
+        }
+
+        fn mesh3d(&self, args: serde_json::Value) -> MlxZukunft<'_> {
+            self.aufrufe.lock().unwrap().push(("mesh3d".into(), args));
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "mesh_base64": "Z2TF",
+                }))
+            })
+        }
+    }
+
+    async fn starte_mlx_api(mlx: Arc<FalscheMlx>) -> std::net::SocketAddr {
+        let state = LocalApiState {
+            cfg: Arc::new(RwLock::new(LocalApiConfig {
+                port: 0,
+                lan: false,
+                token: T.into(),
+                upstreams: Vec::new(),
+                cors_origins: Vec::new(),
+            })),
+            http: reqwest::Client::new(),
+            nutzung: Arc::new(Nutzung::neu()),
+            live: None,
+            engine: None,
+            mlx: Some(mlx),
+            lade_schloss: Default::default(),
+            response_store: Default::default(),
+        };
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        let router = build_local_api_router(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(l, router).await;
+        });
+        a
+    }
+
+    #[tokio::test]
+    async fn mlx_modelle_stehen_mit_modalitaeten_in_v1_models_und_health() {
+        let mlx = FalscheMlx::neu();
+        let api = starte_mlx_api(mlx).await;
+        let c = reqwest::Client::new();
+
+        let v: serde_json::Value = c
+            .get(format!("http://{api}/v1/models"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let data = v["data"].as_array().unwrap();
+        assert_eq!(data.len(), 10);
+        assert_eq!(data[0]["id"], "mlx/qwen-image-2.1");
+        assert_eq!(data[0]["owned_by"], "LU MLX");
+        assert_eq!(data[0]["modality"], "image");
+        assert_eq!(data[0]["output_modalities"], serde_json::json!(["image"]));
+        assert!(data[0]["capabilities"].as_array().unwrap().contains(&serde_json::json!("image_edit")));
+
+        let video_row = data.iter().find(|m| m["id"] == "mlx/wan_2_1_t2v_1_3b_mlx").unwrap();
+        assert_eq!(video_row["modality"], "video");
+        assert_eq!(video_row["output_modalities"], serde_json::json!(["video"]));
+        assert!(video_row["modalities"].as_array().unwrap().contains(&serde_json::json!("audio")));
+
+        let health: serde_json::Value = c
+            .get(format!("http://{api}/lu/v1/health"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["lanes"]["mlx"]["models"], 10);
+        assert_eq!(health["lanes"]["mlx"]["label"], "LU MLX");
+        assert_eq!(health["status"], "healthy");
+        assert_eq!(health["process_residency"]["image_runtime"]["running"], false);
+
+        // Studio house-wire capabilities & warmup endpoints:
+        let img_cap: serde_json::Value = c
+            .get(format!("http://{api}/v1/images/capabilities"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(img_cap["available"], true);
+        assert_eq!(img_cap["edit"], true);
+        assert!(img_cap["cached_models"].as_array().unwrap().contains(&serde_json::json!("flux2-klein-4b")));
+        assert!(img_cap["edit_models"].as_array().unwrap().contains(&serde_json::json!("Qwen/Qwen-Image-Edit-2511")));
+
+        let vid_cap: serde_json::Value = c
+            .get(format!("http://{api}/v1/videos/capabilities"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(vid_cap["available"], true);
+        assert!(vid_cap["cached_models"].as_array().unwrap().contains(&serde_json::json!("prince-canuma/LTX-2.3-distilled")));
+
+        let load_res = c
+            .post(format!("http://{api}/v1/models/load"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({ "model": "flux2-klein-4b", "task": "images" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(load_res.status(), 200);
+        let load_v: serde_json::Value = load_res.json().await.unwrap();
+        assert_eq!(load_v["model"], "mlx/flux-klein-4b");
+
+        let unload_res = c
+            .post(format!("http://{api}/v1/models/unload"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({ "task": "images" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unload_res.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn bild_erzeugung_und_bearbeitung_ueber_openai_endpunkte() {
+        let mlx = FalscheMlx::neu();
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let c = reqwest::Client::new();
+
+        // 1. POST /v1/images/generations (with size "1024x768" and n=2)
+        let r = c
+            .post(format!("http://{api}/v1/images/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "prompt": "A cyberpunk lynx in neon rain",
+                "size": "1024x768",
+                "n": 2,
+                "seed": 100
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["model"], "mlx/qwen-image-2.1");
+        let items = v["data"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["b64_json"], PNG_1X1);
+        assert_eq!(items[0]["width"], 1024);
+        assert_eq!(items[0]["height"], 768);
+
+        // Wrong modality on /v1/images/generations -> 400 invalid_value
+        let wrong = c
+            .post(format!("http://{api}/v1/images/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/acestep-v15-turbo",
+                "prompt": "A song"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 400);
+        let wv: serde_json::Value = wrong.json().await.unwrap();
+        assert_eq!(wv["error"]["code"], "invalid_value");
+
+        // 2. POST /v1/images/edits: Cutout (no prompt needed)
+        let cut = c
+            .post(format!("http://{api}/v1/images/edits"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/vision-cutout",
+                "image": format!("data:image/png;base64,{PNG_1X1}")
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cut.status(), 200);
+        let cut_v: serde_json::Value = cut.json().await.unwrap();
+        assert_eq!(cut_v["model"], "mlx/vision-cutout");
+        assert_eq!(cut_v["data"][0]["b64_json"], PNG_1X1);
+
+        // 3. POST /v1/images/edits: LaMa Erase (requires mask)
+        let erase_no_mask = c
+            .post(format!("http://{api}/v1/images/edits"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/lama-erase",
+                "image": PNG_1X1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(erase_no_mask.status(), 400);
+        let enm_v: serde_json::Value = erase_no_mask.json().await.unwrap();
+        assert_eq!(enm_v["error"]["param"], "mask");
+
+        let erase_ok = c
+            .post(format!("http://{api}/v1/images/edits"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/lama-erase",
+                "image": PNG_1X1,
+                "mask": PNG_1X1,
+                "feather_px": 8
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(erase_ok.status(), 200);
+
+        // 4. POST /v1/images/edits: Upscale
+        let up = c
+            .post(format!("http://{api}/v1/images/edits"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/seedvr2-3b",
+                "image": PNG_1X1,
+                "scale": 4
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), 200);
+        let up_v: serde_json::Value = up.json().await.unwrap();
+        assert_eq!(up_v["model"], "mlx/seedvr2-3b");
+    }
+
+    #[tokio::test]
+    async fn video_audio_und_3d_endpunkte_liefern_generierte_medien() {
+        let mlx = FalscheMlx::neu();
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let c = reqwest::Client::new();
+
+        // 1. Video generation with start image + talking audio (and Studio model alias)
+        let vid = c
+            .post(format!("http://{api}/v1/videos/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "prince-canuma/LTX-2.3-distilled",
+                "prompt": "Camera pans across a mountain lake",
+                "image": PNG_1X1,
+                "audio": WAV_MINI,
+                "seconds": 6.0
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(vid.status(), 200);
+        let vid_v: serde_json::Value = vid.json().await.unwrap();
+        assert_eq!(vid_v["model"], "mlx/ltx-2-3-22b-distilled");
+        assert_eq!(vid_v["data"][0]["mime_type"], "video/mp4");
+        assert_eq!(vid_v["data"][0]["b64_json"], "AAAAHGZ0eXBtcDQy");
+        let art_path = vid_v["data"][0]["url"].as_str().unwrap();
+        assert!(art_path.starts_with("/v1/videos/artifacts/"), "{art_path}");
+
+        // Download & delete the video artifact via GET/DELETE /v1/videos/artifacts/{id}
+        let art_get = c
+            .get(format!("http://{api}{art_path}"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(art_get.status(), 200);
+        assert_eq!(art_get.headers()[header::CONTENT_TYPE], "video/mp4");
+        let art_bytes = art_get.bytes().await.unwrap();
+        assert!(!art_bytes.is_empty());
+
+        let art_del = c
+            .delete(format!("http://{api}{art_path}"))
+            .bearer_auth(T)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(art_del.status(), 204);
+
+        // 2. Audio speech returns raw WAV bytes by default
+        let speech = c
+            .post(format!("http://{api}/v1/audio/speech"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/acestep-v15-turbo",
+                "input": "Synthwave instrumental at 120 bpm"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(speech.status(), 200);
+        assert_eq!(speech.headers()[header::CONTENT_TYPE], "audio/wav");
+        let wav_bytes = speech.bytes().await.unwrap();
+        assert!(wav_bytes.starts_with(b"RIFF"));
+
+        // 3. Audio generations returns JSON b64_json
+        let music = c
+            .post(format!("http://{api}/v1/audio/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "prompt": "Acoustic folk guitar",
+                "lyrics": "Walking down the road",
+                "seconds": 45
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(music.status(), 200);
+        let music_v: serde_json::Value = music.json().await.unwrap();
+        assert_eq!(music_v["model"], "mlx/acestep-v15-turbo");
+        assert_eq!(music_v["data"][0]["b64_json"], WAV_MINI);
+
+        // 4. 3D Mesh generation
+        let mesh = c
+            .post(format!("http://{api}/v1/3d/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/triposr",
+                "image": PNG_1X1
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mesh.status(), 200);
+        let mesh_v: serde_json::Value = mesh.json().await.unwrap();
+        assert_eq!(mesh_v["model"], "mlx/triposr");
+        assert_eq!(mesh_v["data"][0]["format"], "glb");
+        assert_eq!(mesh_v["data"][0]["b64_json"], "Z2TF");
+    }
+
+    #[tokio::test]
+    async fn responses_und_chat_completions_bedienen_mlx_multimodal_und_generativ() {
+        let mlx = FalscheMlx::neu();
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let c = reqwest::Client::new();
+
+        // 1. POST /v1/responses (JSON) with input_text + input_image on mlx/qwen-image-2.1
+        let resp = c
+            .post(format!("http://{api}/v1/responses"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/qwen-image-2.1",
+                "input": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Turn this sketch into a watercolor"},
+                        {"type": "input_image", "image_url": format!("data:image/png;base64,{PNG_1X1}")}
+                    ]
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let rv: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(rv["object"], "response");
+        assert_eq!(rv["status"], "completed");
+        assert_eq!(rv["model"], "mlx/qwen-image-2.1");
+        assert_eq!(rv["output"][0]["type"], "image_generation_call");
+        assert_eq!(rv["output"][0]["result"], PNG_1X1);
+
+        // 2. POST /v1/responses (SSE stream) with input_text + input_image + input_audio on mlx/wan_2_1_t2v_1_3b_mlx
+        let sse_resp = c
+            .post(format!("http://{api}/v1/responses"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/wan_2_1_t2v_1_3b_mlx",
+                "stream": true,
+                "input": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Speak to the camera"},
+                        {"type": "input_image", "image_base64": PNG_1X1},
+                        {"type": "input_audio", "input_audio": {"data": WAV_MINI, "format": "wav"}}
+                    ]
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), 200);
+        let sse_text = sse_resp.text().await.unwrap();
+        assert!(sse_text.contains("event: response.created"), "{sse_text}");
+        assert!(sse_text.contains("\"type\":\"video_generation_call\""), "{sse_text}");
+        assert!(sse_text.contains("event: response.completed"), "{sse_text}");
+
+        // 3. POST /v1/chat/completions on mlx/qwen-image-2.1
+        let chat = c
+            .post(format!("http://{api}/v1/chat/completions"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({
+                "model": "mlx/qwen-image-2.1",
+                "messages": [{
+                    "role": "user",
+                    "content": "A mountain sunrise"
+                }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(chat.status(), 200);
+        let cv: serde_json::Value = chat.json().await.unwrap();
+        assert_eq!(cv["model"], "mlx/qwen-image-2.1");
+        assert_eq!(cv["choices"][0]["message"]["media"]["type"], "image");
+        assert_eq!(cv["choices"][0]["message"]["media"]["b64_json"], PNG_1X1);
     }
 }

@@ -6,7 +6,9 @@
 //!   venv/             — dedicated Python venv we own
 //!   server.py         — FastAPI sidecar (embedded via include_str!)
 //!   requirements.txt  — pip dependencies (embedded via include_str!)
-//!   cache/            — HF_HOME for model weights
+//!   cache/            — HF_HOME for model weights (default; moves to
+//!                       <models_root>/hf-home when config.json sets
+//!                       `models_root` or LU_MODELS_ROOT is exported)
 //!
 //! Install flow (`install_mlx_diffusion`):
 //!   1. Locate Python ≥ 3.11. Fail with a brew hint if missing.
@@ -53,6 +55,21 @@ fn venv_python() -> PathBuf {
     mlx_root().join("venv/bin/python")
 }
 
+/// HF_HOME for the MLX sidecar and every model download: under the
+/// configured models root (`models_root` in config.json / `LU_MODELS_ROOT`)
+/// when set — that is how the ~100 GB of weights lives on an external
+/// volume — otherwise the app-local `mlx/cache` as before. The venv stays
+/// put either way: its pip scripts carry absolute shebangs, so it must
+/// never move with the weights.
+fn hf_home_for(models_root: Option<PathBuf>) -> PathBuf {
+    models_root
+        .map(|r| r.join("hf-home"))
+        .unwrap_or_else(|| mlx_root().join("cache"))
+}
+
+fn hf_home() -> PathBuf {
+    hf_home_for(crate::os_paths::configured_models_root())
+}
 /// The HuggingFace token the user stored in Settings, held in memory for the
 /// lifetime of the process. `None` until the frontend pushes one.
 static HF_TOKEN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
@@ -484,8 +501,8 @@ fn pip_install_requirements(
     venv_python: &Path,
     requirements: &Path,
 ) -> Result<(), String> {
-    let mut pip = crate::python::python_command(venv_python);
-    pip.args(["-m", "pip", "install", "--upgrade", "-r"]).arg(requirements);
+    let mut pip = crate::python::isolated_pip_install_command(venv_python);
+    pip.arg("-r").arg(requirements);
     crate::commands::video::run_streamed(slot, &mut pip)
 }
 
@@ -544,17 +561,18 @@ fn install_mlx_steps(slot: &crate::install_state::InstallSlot, root: &Path) -> R
         r = starter.repo,
         p = patterns,
     );
+    let hub_home = hf_home();
     let mut prefetch_cmd = crate::python::python_command(&venv_py);
     prefetch_cmd
         .args(["-c", prefetch.as_str()])
-        .env("HF_HOME", root.join("cache"))
-        .env("HF_XET_CACHE", root.join("cache").join("xet"));
+        .env("HF_HOME", &hub_home)
+        .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut prefetch_cmd);
-    let starter_patterns: Vec<String> = starter.allow.iter().map(|p| p.to_string()).collect();
-    let starter_storage = root.join("cache").join("hub").join(format!("models--{}", starter.repo.replace('/', "--")));
-    crate::commands::hub_prefetch::prefetch_patterns(slot, starter.repo, None, Some(&starter_patterns), crate::commands::hub_prefetch::Place::Cache(&starter_storage), crate::commands::hub_prefetch::Meter::Own)
-        .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
-    run_hub_step(slot, &mut prefetch_cmd, &[&root.join("cache")])
+let starter_patterns: Vec<String> = starter.allow.iter().map(|p| p.to_string()).collect();
+ let starter_storage = root.join("cache").join("hub").join(format!("models--{}", starter.repo.replace('/', "--")));
+ crate::commands::hub_prefetch::prefetch_patterns(slot, starter.repo, None, Some(&starter_patterns), crate::commands::hub_prefetch::Place::Cache(&starter_storage), crate::commands::hub_prefetch::Meter::Own)
+ .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
+ run_hub_step(slot, &mut prefetch_cmd, &[&hub_home])
         .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
     slot.log("model pre-pull complete");
 
@@ -899,8 +917,11 @@ fn run_hub_step_watched(
 // ungated, and loadable via `AutoPipelineForText2Image.from_pretrained`
 // (fp16-variant repos additionally verified to carry per-subfolder fp16
 // weights — a root-level `*_fp16.safetensors` alone does NOT load). The
-// sidecar downloads into `HF_HOME = <mlx_root>/cache`, so install and
-// runtime share one cache and "installed" == snapshot dir present.
+// sidecar downloads into `HF_HOME` from [`hf_home`] (`<models_root>/hf-home`
+// or `mlx/cache`), so install and runtime share one cache. "Installed"
+// means a snapshot that carries `model_index.json` and the weights, and
+// generate loads that snapshot directory — not the hub id — because a
+// SHA-pinned download does not write `refs/main`.
 
 #[derive(serde::Serialize, Clone)]
 pub struct ImageCatalogEntry {
@@ -939,7 +960,7 @@ pub struct ImageCatalogEntry {
 }
 
 macro_rules! allow {
-    ($($p:expr),*) => { &["*.json", "*.txt", $($p),*] };
+    ($($p:expr),*) => { &["model_index.json", "*.json", "*.txt", $($p),*] };
 }
 
 pub const IMAGE_CATALOG: &[ImageCatalogEntry] = &[
@@ -1572,15 +1593,14 @@ fn image_catalog_lookup(id: &str) -> Option<&'static ImageCatalogEntry> {
 }
 
 /// HF hub cache dir for a repo inside our HF_HOME
-/// (`cache/hub/models--org--name`).
+/// (`<hf_home>/hub/models--org--name`).
 fn image_model_cache_dir(repo: &str) -> PathBuf {
-    mlx_root()
-        .join("cache")
+    hf_home()
         .join("hub")
         .join(format!("models--{}", repo.replace('/', "--")))
 }
 
-/// The Xet chunk cache inside our HF_HOME (`cache/xet`).
+/// The Xet chunk cache inside our HF_HOME (`<hf_home>/xet`).
 ///
 /// huggingface_hub 1.x downloads over Xet by default, and Xet does not fill
 /// `<repo>/blobs/<sha>.incomplete` the way the plain HTTP path does: the bytes
@@ -1593,15 +1613,18 @@ fn image_model_cache_dir(repo: &str) -> PathBuf {
 /// Pinned through `HF_XET_CACHE` on every command that downloads, so this path
 /// is what the library really uses and not what it happens to default to.
 fn hf_xet_cache_dir() -> PathBuf {
-    mlx_root().join("cache").join("xet")
+    hf_home().join("xet")
 }
 
 /// The snapshot directories of one repo, the revision `refs/main` points at
 /// first. A cache can hold more than one revision; the one the hub currently
 /// serves is the one an install has just written.
 fn snapshot_dirs(repo: &str) -> Vec<PathBuf> {
-    let root = image_model_cache_dir(repo);
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root.join("snapshots"))
+    snapshot_dirs_in(&image_model_cache_dir(repo))
+}
+
+fn snapshot_dirs_in(repo_cache: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo_cache.join("snapshots"))
         .into_iter()
         .flatten()
         .flatten()
@@ -1609,8 +1632,8 @@ fn snapshot_dirs(repo: &str) -> Vec<PathBuf> {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
-    if let Ok(rev) = std::fs::read_to_string(root.join("refs/main")) {
-        let head = root.join("snapshots").join(rev.trim());
+    if let Ok(rev) = std::fs::read_to_string(repo_cache.join("refs/main")) {
+        let head = repo_cache.join("snapshots").join(rev.trim());
         if let Some(at) = dirs.iter().position(|d| *d == head) {
             dirs.swap(0, at);
         }
@@ -1900,9 +1923,10 @@ fn refetch_file(
     snap: &Path,
     repair: &crate::commands::mlx_snapshot::Repair,
 ) -> Result<(), String> {
-    let cache = mlx_root().join("cache");
+    let cache = hf_home();
+    let repo_cache = image_model_cache_dir(repo);
     if repair.delete_first {
-        crate::commands::mlx_snapshot::drop_broken_file(snap, &cache, &repair.path)?;
+        crate::commands::mlx_snapshot::drop_broken_file(snap, &repo_cache, &repair.path)?;
         slot.log(format!("discarded the broken copy of {}", repair.path));
     }
     if let Some(sha) = &repair.sha256 {
@@ -1950,7 +1974,7 @@ fn refetch_file(
         let actual = crate::commands::mlx_snapshot::sha256_of(&full)
             .map_err(|e| format!("checksumming {}: {e}", repair.path))?;
         if &actual != expected {
-            let _ = crate::commands::mlx_snapshot::drop_broken_file(snap, &cache, &repair.path);
+            let _ = crate::commands::mlx_snapshot::drop_broken_file(snap, &repo_cache, &repair.path);
             return Err(format!(
                 "{} does not match the sha256 the hub lists for it and was discarded",
                 repair.path
@@ -2141,20 +2165,21 @@ fn install_image_model(
         r = entry.repo,
         p = patterns.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(","),
     );
+    let hub_home = hf_home();
     let mut cmd = crate::python::python_command(&python);
     cmd.args(["-c", &script])
-        .env("HF_HOME", mlx_root().join("cache"))
+        .env("HF_HOME", &hub_home)
         .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut cmd);
-    crate::commands::hub_prefetch::prefetch_patterns(
-        slot,
-        entry.repo,
-        revision.as_deref(),
-        Some(&patterns),
-        crate::commands::hub_prefetch::Place::Cache(&image_model_cache_dir(entry.repo)),
-        crate::commands::hub_prefetch::Meter::Watched,
-    )?;
-    run_hub_step(slot, &mut cmd, &[&mlx_root().join("cache")])?;
+crate::commands::hub_prefetch::prefetch_patterns(
+ slot,
+ entry.repo,
+ revision.as_deref(),
+ Some(&patterns),
+ crate::commands::hub_prefetch::Place::Cache(&image_model_cache_dir(entry.repo)),
+ crate::commands::hub_prefetch::Meter::Watched,
+ )?;
+ run_hub_step(slot, &mut cmd, &[&hub_home])?;
     finish_image_install(slot, &python, entry, revision.as_deref(), listing.as_deref())
 }
 
@@ -2309,6 +2334,9 @@ struct GenerateArgs {
     height: Option<u32>,
     #[serde(default)]
     negative_prompt: Option<String>,
+    /// Source still for img2img / expand (diffusers fallback). Absent means text-to-image.
+    #[serde(default)]
+    image_base64: Option<String>,
     #[serde(default)]
     guidance: Option<f32>,
     /// The images of an edit as paths, the one that is edited first.
@@ -2741,7 +2769,7 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         .build()
         .map_err(|e| crate::commands::internal(e.to_string()))?;
 
-    let body = json!({
+    let mut body = json!({
         "prompt": req.prompt,
         "negative_prompt": req.negative_prompt,
         "steps": req.steps.unwrap_or(entry.steps),
@@ -2758,6 +2786,12 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         // going to the hub. That is what makes an offline render possible.
         "local_files_only": image_model_is_installed(entry),
     });
+    if let Some(image) = req.image_base64.as_ref() {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("image_base64".into(), json!(image));
+            obj.insert("strength".into(), json!(req.strength.unwrap_or(0.7)));
+        }
+    }
     let limit = sidecar_stall_limit(req.stall_timeout_secs);
     let started = std::time::Instant::now();
     let model = entry.name;
@@ -3288,7 +3322,7 @@ pub fn mlx_start(_state: &AppState, _args: &Value) -> CmdResult {
     server_cmd
         .arg(&server)
         .env("LU_MLX_PORT", MLX_PORT.to_string())
-        .env("HF_HOME", root.join("cache"))
+        .env("HF_HOME", hf_home())
         .env("HF_XET_CACHE", hf_xet_cache_dir())
         .stdout(stdout)
         .stderr(stderr);
@@ -3949,6 +3983,18 @@ mod tests {
         let p = venv_python();
         let s = p.to_string_lossy();
         assert!(s.ends_with("venv/bin/python"));
+    }
+
+    #[test]
+    fn image_model_cache_dir_uses_hf_hub_layout() {
+        // Root-independent: whether HF_HOME is the default mlx/cache or an
+        // external models_root, the repo dir always follows the hub layout.
+        let p = image_model_cache_dir("stabilityai/sd-turbo");
+        let s = p.to_string_lossy();
+        assert!(
+            s.replace('\\', "/").ends_with("hub/models--stabilityai--sd-turbo"),
+            "unexpected cache dir layout: {s}"
+        );
     }
 
     #[test]
@@ -4775,6 +4821,7 @@ mod tests {
         for c in IMAGE_CATALOG {
             assert!(c.repo.contains('/'), "{} repo must be org/name", c.id);
             assert!(!c.allow.is_empty(), "{} needs allow patterns", c.id);
+            assert!(c.allow.contains(&"model_index.json"), "{} must pull model_index.json", c.id);
             assert!(c.allow.contains(&"*.json"), "{} must pull configs", c.id);
             assert!(c.steps > 0 && c.size_gb > 0.0);
             assert!(
@@ -4792,9 +4839,89 @@ mod tests {
     }
 
     #[test]
-    fn image_cache_dir_follows_hub_layout() {
+    fn image_cache_dir_lives_under_hf_home() {
         let d = image_model_cache_dir("stabilityai/sd-turbo");
-        assert!(d.ends_with("cache/hub/models--stabilityai--sd-turbo"));
+        assert_eq!(
+            d,
+            hf_home().join("hub").join("models--stabilityai--sd-turbo")
+        );
+    }
+
+    #[test]
+    fn hf_home_follows_models_root_when_set() {
+        let rooted = hf_home_for(Some(PathBuf::from("/workspace/lu-models")));
+        assert_eq!(rooted, PathBuf::from("/workspace/lu-models/hf-home"));
+        let fallback = hf_home_for(None);
+        assert!(fallback.ends_with("mlx/cache"), "{}", fallback.display());
+    }
+
+    /// Live shape of `UnfilteredAI/NSFW-gen-v2` after a SHA-pinned download
+    /// into `models_root/hf-home`: the snapshot is complete, `model_index.json`
+    /// is there, but huggingface_hub never wrote `refs/main`. Generate used to
+    /// pass the hub id and die; it now loads the snapshot folder and records
+    /// the missing ref.
+    #[test]
+    fn a_pinned_sha_snapshot_without_refs_is_loadable_from_the_snapshot_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = "982782a450570e5f064016b404d4b7a1c19dbad5";
+        let snap = temp.path().join("snapshots").join(commit);
+        write_complete_nsfw_snapshot(&snap);
+        assert!(
+            !temp.path().join("refs/main").exists(),
+            "the pinned download does not write refs/main"
+        );
+
+        assert!(crate::commands::mlx_snapshot::audit_snapshot(&snap, None, Some("fp16")).is_complete());
+        assert!(name_main_revision(temp.path(), &snap).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("refs/main")).unwrap().trim(),
+            commit,
+            "name_main_revision writes refs/main so a hub-id load finds model_index.json"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_missing_model_index_json_is_not_complete_or_loadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = "982782a450570e5f064016b404d4b7a1c19dbad5";
+        let snap = temp.path().join("snapshots").join(commit);
+        write_complete_nsfw_snapshot(&snap);
+        std::fs::remove_file(snap.join("model_index.json")).unwrap();
+        assert!(
+            !crate::commands::mlx_snapshot::audit_snapshot(&snap, None, Some("fp16")).is_complete()
+        );
+        assert!(!temp.path().join("refs/main").exists());
+    }
+
+    fn write_complete_nsfw_snapshot(snap: &Path) {
+        std::fs::create_dir_all(snap).unwrap();
+        std::fs::write(
+            snap.join("model_index.json"),
+            r#"{
+              "_class_name": "StableDiffusionXLPipeline",
+              "scheduler": ["diffusers", "EulerDiscreteScheduler"],
+              "text_encoder": ["transformers", "CLIPTextModel"],
+              "text_encoder_2": ["transformers", "CLIPTextModelWithProjection"],
+              "tokenizer": ["transformers", "CLIPTokenizer"],
+              "tokenizer_2": ["transformers", "CLIPTokenizer"],
+              "unet": ["diffusers", "UNet2DConditionModel"],
+              "vae": ["diffusers", "AutoencoderKL"]
+            }"#,
+        )
+        .unwrap();
+        for file in [
+            "unet/diffusion_pytorch_model.fp16.safetensors",
+            "vae/diffusion_pytorch_model.fp16.safetensors",
+            "text_encoder/model.safetensors",
+            "text_encoder_2/model.safetensors",
+            "tokenizer/vocab.json",
+            "tokenizer_2/vocab.json",
+            "scheduler/scheduler_config.json",
+        ] {
+            let path = snap.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"w").unwrap();
+        }
     }
 
     /// Discord (M1 Max, 3.0.10): Chroma1-HD ships its T5 tokenizer as

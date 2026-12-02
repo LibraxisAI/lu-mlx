@@ -897,7 +897,12 @@ fn run_steps(c: &CatalogEntry, steps: Option<u32>) -> Result<Option<u32>, String
 // ── Filesystem layout ─────────────────────────────────────────────────
 
 pub(crate) fn models_root() -> PathBuf {
-    crate::media_store::active_root(crate::media_store::Store::Video)
+    // Configured models root (config.json `models_root` / LU_MODELS_ROOT)
+    // wins — video weights are tens of GB and belong on the external volume
+    // next to the image models. Default falls back to media_store::active_root.
+    crate::os_paths::configured_models_root()
+        .map(|r| r.join("mlx-video"))
+        .unwrap_or_else(|| crate::media_store::active_root(crate::media_store::Store::Video))
 }
 
 pub(crate) fn outputs_root() -> PathBuf {
@@ -1339,8 +1344,8 @@ pub(crate) fn ensure_python_module(
     }
     let pip_spec = pip_specs.join(" ");
     slot.log(format!("installing {pip_spec} (one-time)"));
-    let mut cmd = crate::python::python_command(python);
-    cmd.args(["-m", "pip", "install", "--upgrade"]).args(pip_specs);
+    let mut cmd = crate::python::isolated_pip_install_command(python);
+    cmd.args(pip_specs);
     run_streamed(slot, &mut cmd)
         .map_err(|e| format!("pip install {pip_spec}: {e}"))?;
     if !python_has_module(python, module) {
@@ -1609,8 +1614,8 @@ pub fn video_install_mlx(state: &AppState, _args: &Value) -> CmdResult {
 
 pub(crate) fn install_engine_steps(slot: &crate::install_state::InstallSlot, preferred_base: Option<String>) -> Result<(), String> {
     let python = ensure_engine_python(slot, preferred_base)?;
-    let mut cmd = crate::python::python_command(&python);
-    cmd.args(["-m", "pip", "install", "--upgrade"]).args(mlx_video_pip_specs());
+    let mut cmd = crate::python::isolated_pip_install_command(&python);
+    cmd.args(mlx_video_pip_specs());
     run_streamed(slot, &mut cmd)?;
     if !mlx_video_imports(&python) {
         return Err("pip install finished but `import mlx_video` still fails".to_string());

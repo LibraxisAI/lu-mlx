@@ -421,6 +421,7 @@ function GalleryThumb({ g }: { g: GalleryItem }) {
       </span>
     )
   }
+  if (!src) return <span className="block w-full h-full bg-white/[0.04]" />
   return playsAsVideo(g) ? (
     <>
       <video src={src} muted playsInline preload="metadata" onError={onError} onLoadedData={onLoad} className="w-full h-full object-cover" />

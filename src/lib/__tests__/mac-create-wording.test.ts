@@ -38,9 +38,9 @@ describe('generate in useCreate', () => {
   it('ends a Mac run before the first sentence of the ComfyUI path', () => {
     expect(generate.length).toBeGreaterThan(1000)
     expect(macEnd).toBeGreaterThan(0)
-    // The guard is the Mac check and nothing narrower.
+    // The guard is the MLX-only Mac check (connect-only ComfyUI runs reach the graph path).
     const guard = generate.slice(generate.lastIndexOf('if (', macEnd), macEnd)
-    expect(guard).toMatch(/^if \(isMlxImageHost\(\)\) \{/)
+    expect(guard).toMatch(/^if \(mlxOnlyCreateHost\(isMlxImageHost\(\), useCreateStore\.getState\(\)\.comfyRunning\)\) \{/)
     expect(generate.slice(macEnd, macEnd + 80)).toMatch(/\n\s+return\n/)
     for (const comfy of [
       "'No image model selected. Add checkpoints or FLUX models to ComfyUI.'",

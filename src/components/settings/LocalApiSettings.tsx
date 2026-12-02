@@ -70,10 +70,10 @@ export function LocalApiSettings() {
   return (
     <div className="space-y-3">
       <p className="t-micro text-gray-600">
-        One OpenAI-compatible address for every model on this machine: LU Engine, Ollama
-        and LM Studio under a single URL. Anything that can talk to OpenAI can talk to your
-        local models through it. It always needs the API key LU generates below, also on
-        this machine.
+        One OpenAI-compatible address for every model on this machine: LU Engine, LU MLX
+        (image, video, audio, 3D and multimodal), Ollama and LM Studio under a single URL.
+        Anything that can talk to OpenAI can talk to your local models through it. It always
+        needs the API key LU generates below, also on this machine.
       </p>
 
       <div className="flex items-center justify-between">

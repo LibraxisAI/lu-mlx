@@ -93,6 +93,8 @@ import {
 } from '../../lib/model-storage-rows'
 import { CivitaiApiKeySetting } from './CivitaiApiKeySetting'
 import { HfTokenSetting } from './HfTokenSetting'
+import { ModelsRootSetting } from './ModelsRootSetting'
+import { defaultComfyPort } from '../../lib/comfy-default-port'
 import { HINWEIS_TEXT, PUNKT_FARBE } from '../../lib/hinweis'
 import { userAgentProblem } from '../../lib/search-user-agent'
 import { SEARCH_PROVIDERS, normalizeSearchProvider } from '../../lib/search-providers'
@@ -844,6 +846,8 @@ function ComfyUpdateConfirmModal({
 }
 
 export function ComfyUISettings() {
+  const canSpawnComfy = !isMacOS()
+  const comfyDefaultPort = defaultComfyPort({ isMac: isMacOS() })
   const [status, setStatus] = useState<ComfyStatusResponse | null>(null)
   // Why the last start attempt did not stick. The button used to swallow this
   // whole (E16): on a box with no ComfyUI python environment, Start answered
@@ -1193,6 +1197,12 @@ export function ComfyUISettings() {
         </p>
       )}
 
+      {isMacOS() && (
+        <p className={`t-micro ${HINWEIS_TEXT.ruhig}`}>
+          Connect to a ComfyUI already running on this Mac (default port {comfyDefaultPort}). LU does not install or start ComfyUI here — local image and video also run on Apple MLX.
+        </p>
+      )}
+
       {/* Host - editable (supports remote ComfyUI: Docker, LAN, homelab) */}
       <div className="space-y-1">
         <span className="text-[0.7rem] text-gray-700 dark:text-gray-400">Host</span>
@@ -1236,8 +1246,9 @@ export function ComfyUISettings() {
         )}
       </div>
 
-      {/* Path - editable (LOCAL ONLY: remote ComfyUI manages its own path) */}
-      {status?.isLocal !== false && (
+      {/* Path - editable (LOCAL ONLY: remote ComfyUI manages its own path).
+          macOS is connect-only — spawn/install stay refused. */}
+      {status?.isLocal !== false && canSpawnComfy && (
       <div className="space-y-1">
         <span className="text-[0.7rem] text-gray-700 dark:text-gray-400">Path</span>
         <div className="flex gap-1.5">
@@ -1275,9 +1286,9 @@ export function ComfyUISettings() {
           <input
                 aria-label="Port"
             type="number"
-            value={customPort || status?.port || 8188}
+            value={customPort || status?.port || comfyDefaultPort}
             onChange={e => { setCustomPort(e.target.value); setPortSuccess(false) }}
-            placeholder="8188"
+            placeholder={String(comfyDefaultPort)}
             className="w-24 px-2 py-1 rounded-lg border text-[0.6rem] font-mono bg-transparent border-white/10 text-gray-300 focus:outline-none focus:border-white/25"
           />
           <button
@@ -1298,7 +1309,7 @@ export function ComfyUISettings() {
                 setPortError(withDetail('The port was not saved. Pick a free port and try again.', e))
               }
             }}
-            disabled={!customPort || parseInt(customPort) === (status?.port || 8188)}
+            disabled={!customPort || parseInt(customPort) === (status?.port || comfyDefaultPort)}
             className="px-2 py-1 rounded text-[0.6rem] bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 transition-colors disabled:opacity-30"
           >
             Set
@@ -1312,37 +1323,36 @@ export function ComfyUISettings() {
         )}
       </div>
 
-      {/* 3.0.9: at launch LU only connects to a ComfyUI that already runs.
-          Box click-through 27.10.2026: it used to start whatever install the
-          disk search found, the user's own included, without asking. */}
-      {status?.isLocal !== false && status?.found && (
-        <label className="flex items-start justify-between gap-3 cursor-pointer">
-          <span>
-            <span className="block t-micro text-gray-300">Start ComfyUI when LU starts</span>
-            <span className={`block t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`}>
-              Off: LU uses a ComfyUI that is already running and starts this one only when you click Start or create something.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            aria-label="Start ComfyUI when LU starts"
-            checked={status?.autostart === true}
-            onChange={async (e) => {
-              const enabled = e.target.checked
-              const { backendCall } = await import('../../api/backend')
-              try {
-                await backendCall('set_comfyui_autostart', { enabled })
-                setStatus(prev => prev ? { ...prev, autostart: enabled } : prev)
-              } catch { /* the next status poll shows what was actually saved */ }
-            }}
-            className="mt-0.5 accent-emerald-500"
-          />
-        </label>
-      )}
-
-      {/* Controls, local host only (can't manage a remote process) */}
-      {status?.isLocal !== false && (
-      <div className="flex items-center gap-1.5">
+      {/* Controls, local host only (can't manage a remote process). Hidden on
+          macOS because LU never spawns/installs ComfyUI there. */}
+      {status?.isLocal !== false && canSpawnComfy && (
+        <>
+          {/* 3.0.9: at launch LU only connects to a ComfyUI that already runs. */}
+          {status?.found && (
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <span>
+                <span className="block t-micro text-gray-300">Start ComfyUI when LU starts</span>
+                <span className={`block t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`}>
+                  Off: LU uses a ComfyUI that is already running and starts this one only when you click Start or create something.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                aria-label="Start ComfyUI when LU starts"
+                checked={status?.autostart === true}
+                onChange={async (e) => {
+                  const enabled = e.target.checked
+                  const { backendCall } = await import('../../api/backend')
+                  try {
+                    await backendCall('set_comfyui_autostart', { enabled })
+                    setStatus(prev => prev ? { ...prev, autostart: enabled } : prev)
+                  } catch { /* the next status poll shows what was actually saved */ }
+                }}
+                className="mt-0.5 accent-emerald-500"
+              />
+            </label>
+          )}
+          <div className="flex items-center gap-1.5">
         {status?.found && !status.running && (
           <button onClick={handleStart} className="px-2 py-1 rounded text-[0.6rem] bg-green-500/10 text-green-400 hover:bg-green-500/20 transition-colors">
             Start
@@ -1497,10 +1507,11 @@ export function ComfyUISettings() {
           </div>
         )}
       </div>
+        </>
       )}
       {/* C80 (GitHub #230): a second, separate install next to the found one.
           Its own row: the button row above does not wrap. */}
-      {status?.isLocal !== false && status?.found && status?.complete !== false && installIdle && (
+      {status?.isLocal !== false && canSpawnComfy && status?.found && status?.complete !== false && installIdle && (
         <SeparateComfyInstall
           currentPath={status?.path}
           onInstall={(target) => {
@@ -1859,7 +1870,8 @@ export function SettingsPage() {
   const sectionFlags: SettingsSectionFlags = {
     gpuPicker: !isMlxImageHost(),
     builtinExpert: builtinManaged,
-    comfyui: !isMlxImageHost(),
+    comfyui: true,
+    mlxMedia: isMlxImageHost(),
     agentMode: FEATURE_FLAGS.AGENT_MODE,
     agentWorkflows: FEATURE_FLAGS.AGENT_WORKFLOWS,
     // C71: the Mac's image engine goes by the Image timeout too.
@@ -2251,8 +2263,8 @@ export function SettingsPage() {
           )}
 
           {/* Cloud renders use server-side limits. On a Mac the image limit is
-              also the one the MLX image engine goes by (C71); video there has
-              its own, so its row stays ComfyUI-only. */}
+              also the one the MLX image engine goes by (C71); video there also
+              applies when a user connects ComfyUI. */}
           {settings.appMode !== 'cloud' && (
           <Section title="Image / Video Generation Timeouts">
             <div className="text-[0.6rem] text-gray-500 dark:text-gray-500 leading-relaxed pb-1.5">
@@ -2408,6 +2420,7 @@ export function SettingsPage() {
                 rows below place each part on its own. Desktop only. */}
             {isTauri() && <StorageFolderSetting />}
             {isTauri() && <p className="t-micro font-semibold text-gray-500 pt-2 border-t border-white/5 mt-2">Each part on its own</p>}
+            <ModelsRootSetting />
             <HfDownloadPathSetting />
             <DownloadLimitSetting />
             <LmStudioFolderSetting />
@@ -2440,37 +2453,22 @@ export function SettingsPage() {
             </Section>
           )}
 
-          {/* ComfyUI never runs on the Mac (MLX-only local media), hide the whole
-              panel there so it isn't a dead Install/Start surface. The Mac gets
-              the MLX installer in its place; without it a fresh Mac has no way
-              to set up local image/video at all (MAC-3). */}
-          {!isMlxImageHost() ? (
-            // Arriving from the Models page's "Start ComfyUI to see your image
-            // models" hint: the Start button it names lives in here, so the
-            // section arrives open instead of costing one more click the hint
-            // never mentioned.
-            // A15: and open as well while an install, an update or a repair is
-            // in flight, or while a failure is still on screen. Read without
-            // subscribing, because the value is only ever wanted at the moment
-            // this Section mounts, which is the moment a section switch brings
-            // it back.
-            <>
-            <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
-              {settings.appMode === 'cloud' && (
-                <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
-                  Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
-                </p>
-              )}
-              <ComfyUISettings />
-              <GalleryRestoreSkipSetting />
-            </Section>
-            {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. Same gate
-                as the section above, the Mac has no ComfyUI. */}
-            <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
-              <CustomNodesSettings />
-            </Section>
-            </>
-          ) : (
+ {/* ComfyUI connect panel is always shown. Spawn/install stay refused
+ on macOS (`comfy_supported_here`); Mac also keeps the MLX installer. */}
+ <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
+ {settings.appMode === 'cloud' && (
+ <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
+ Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
+ </p>
+ )}
+ <ComfyUISettings />
+ <GalleryRestoreSkipSetting />
+ </Section>
+ {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. */}
+ <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
+ <CustomNodesSettings />
+ </Section>
+ {isMlxImageHost() && (
             <Section title="Local Media (Apple MLX)">
               {settings.appMode === 'cloud' && (
                 <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">

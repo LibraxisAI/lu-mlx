@@ -96,9 +96,11 @@ describe('a model load in the app', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('a proxy that cannot reach Ollama still gets its one direct try, under the same signal', async () => {
+  it('a proxy command failure still gets its one direct try, under the same signal', async () => {
+    // Dead loopback sockets stop at 503 (local-fetch-unreachable.test.ts);
+    // a proxy-layer failure still falls back to a direct fetch with the same signal.
     invokeMock.mockImplementation((cmd: string) =>
-      cmd === 'proxy_localhost' ? Promise.reject('error sending request: connection refused') : Promise.resolve())
+      cmd === 'proxy_localhost' ? Promise.reject('proxy command unavailable') : Promise.resolve())
     fetchMock.mockResolvedValue(new Response('{"done":true}', { status: 200 }))
 
     await loadModel('some-9b')
