@@ -29,6 +29,8 @@ export type RoomHolder = 'engine' | 'embed' | 'voice' | 'ollama' | 'lmstudio' | 
 /** What `offload_local_models` answers. */
 export interface RoomReply {
   offloaded: string[]
+  /** Authoritative Ollama model names unloaded by the Rust offloader (present when non-empty). */
+  ollamaModels?: string[]
   notOurs: Array<{ backend?: string; target?: string; why?: string }>
   freeBeforeMib: number | null
   freeAfterMib: number | null
@@ -73,8 +75,12 @@ export async function makeRoom(opts: { comfyui: boolean; lmstudio: boolean; keep
       lmstudio: opts.lmstudio,
       ...(opts.keep?.length ? { keep: opts.keep } : {}),
     })
+    const ollamaModels = Array.isArray(r.ollama_models)
+      ? r.ollama_models.filter((x): x is string => typeof x === 'string')
+      : []
     return {
       offloaded: Array.isArray(r.offloaded) ? r.offloaded.filter((x): x is string => typeof x === 'string') : [],
+      ...(ollamaModels.length ? { ollamaModels } : {}),
       notOurs: Array.isArray(r.notOurs) ? (r.notOurs as RoomReply['notOurs']) : [],
       freeBeforeMib: num(r.freeBeforeMib),
       freeAfterMib: num(r.freeAfterMib),

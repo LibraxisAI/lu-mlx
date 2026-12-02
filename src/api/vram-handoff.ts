@@ -2789,13 +2789,20 @@ async function evictBody(options: EvictOptions = {}): Promise<RenderEviction> {
     result.bundled = { ...bundled, slotSaved: saved?.ok === true }
   }
 
- // The actual eviction, through the app's one way to make room (3.1.4,
- // lib/vram-room): Ollama's residents, both managed sidecars and LM Studio's
- // models go, ComfyUI keeps its checkpoint. The call answers once the freed
- // memory has landed, so ComfyUI does not start loading into a card the
- // chat model is still leaving. Best effort, a failed call never blocks a
- // render.
- await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
+  // The actual eviction, through the app's one way to make room (3.1.4,
+  // lib/vram-room): Ollama's residents, both managed sidecars and LM Studio's
+  // models go, ComfyUI keeps its checkpoint. The call answers once the freed
+  // memory has landed, so ComfyUI does not start loading into a card the
+  // chat model is still leaving. Best effort, a failed call never blocks a
+  // render.
+  const roomReply = await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
+  // The Rust offloader reads /api/ps immediately before eviction and returns
+  // the exact names it removed. Treat that as the authoritative fallback when
+  // the frontend's earlier /api/ps probe raced or failed — otherwise the model
+  // is gone but the restore haul forgets what to reload.
+  if (!result.ollamaModel && roomReply?.ollamaModels?.length) {
+    result.ollamaModel = roomReply.ollamaModels[0]
+  }
 
   // Merge an inherited haul: it describes models that are STILL evicted from
   // an earlier render whose restore never ran. Fresh captures win on

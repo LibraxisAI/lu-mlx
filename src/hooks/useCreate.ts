@@ -1997,19 +1997,11 @@ export function useCreate() {
     // B38: Animate hands the builder an end image and further references only
     // for a model that reads them (lib/frame-refs). The Stage marks the ones
     // a model does not read as not sent, so nothing is dropped unseen.
- // W74: an own workflow for this model takes a picture per further LoadImage.
- const ownAnimateWf = intent === 'animate' && !localOp ? useWorkflowStore.getState().getWorkflowForModel(activeModel, imageModelType) : null
- const animateSlots = intent === 'animate'
- ? Math.max(localAnimateReferenceSlots(activeModel), ownAnimateWf ? ownWorkflowPictureSlots(ownAnimateWf.workflow, ownAnimateWf.parameterMap?.inputImage?.nodeId) : 0)
- : 0
- const animateExtras = intent === 'animate'
- ? {
- ...(state.endImage?.filename && localEndFrame(activeModel) ? { endImage: state.endImage.filename } : {}),
- ...(animateSlots > 0 && references.some((r) => r.filename)
- ? { referenceImages: references.map((r) => r.filename).filter(Boolean).slice(0, animateSlots) }
- : {}),
- }
- : {}
+    // W74: an own workflow for this model takes a picture per further LoadImage.
+    const ownAnimateWf = intent === 'animate' && !localOp ? useWorkflowStore.getState().getWorkflowForModel(activeModel, imageModelType) : null
+    const animateSlots = intent === 'animate'
+      ? Math.max(localAnimateReferenceSlots(activeModel), ownAnimateWf ? ownWorkflowPictureSlots(ownAnimateWf.workflow, ownAnimateWf.parameterMap?.inputImage?.nodeId) : 0)
+      : 0
     // B45: reference images for text to image, as many as the model reads.
     const createRefSlots = intent === 'image' && !isI2I ? createReferenceSupport(imageModelType, activeModel).slots : 0
 
