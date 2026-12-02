@@ -5364,9 +5364,18 @@ pub(crate) fn ollama_vram_target(state: &AppState) -> Result<String, (String, St
 /// `base` comes from `AppState::ollama_base` via [`ollama_vram_target`] — see
 /// the T-65 note above for why it is not a constant here.
 pub(crate) fn offload_ollama_loaded_models_at(base: &str) -> VramRelease {
-    let unreachable = |why: &str| VramRelease::NotResponsible {
-        target: base.to_string(),
-        why: why.to_string(),
+    offload_ollama_loaded_models_at_named(base).0
+}
+
+pub(crate) fn offload_ollama_loaded_models_at_named(base: &str) -> (VramRelease, Vec<String>) {
+    let unreachable = |why: &str| {
+        (
+            VramRelease::NotResponsible {
+                target: base.to_string(),
+                why: why.to_string(),
+            },
+            Vec::new(),
+        )
     };
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
@@ -5388,7 +5397,7 @@ pub(crate) fn offload_ollama_loaded_models_at(base: &str) -> VramRelease {
     // NothingLoaded and not a shrug.
     let models = match ps.get("models").and_then(|m| m.as_array()) {
         Some(a) => a,
-        None => return VramRelease::NothingLoaded,
+        None => return (VramRelease::NothingLoaded, Vec::new()),
     };
     let mut unloaded = Vec::new();
     for m in models {
@@ -5405,9 +5414,9 @@ pub(crate) fn offload_ollama_loaded_models_at(base: &str) -> VramRelease {
         }
     }
     if !unloaded.is_empty() {
-        VramRelease::Released
+        (VramRelease::Released, unloaded)
     } else {
-        VramRelease::NothingLoaded
+        (VramRelease::NothingLoaded, Vec::new())
     }
 }
 
@@ -5461,10 +5470,10 @@ pub(crate) fn free_comfyui_memory(state: &AppState) -> VramRelease {
     }
 }
 
-pub(crate) fn offload_ollama_loaded_models(state: &AppState) -> VramRelease {
+pub(crate) fn offload_ollama_loaded_models_named(state: &AppState) -> (VramRelease, Vec<String>) {
     match ollama_vram_target(state) {
-        Ok(base) => offload_ollama_loaded_models_at(&base),
-        Err((target, why)) => VramRelease::NotResponsible { target, why },
+        Ok(base) => offload_ollama_loaded_models_at_named(&base),
+        Err((target, why)) => (VramRelease::NotResponsible { target, why }, Vec::new()),
     }
 }
 

@@ -568,11 +568,18 @@ fn install_mlx_steps(slot: &crate::install_state::InstallSlot, root: &Path) -> R
         .env("HF_HOME", &hub_home)
         .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut prefetch_cmd);
-let starter_patterns: Vec<String> = starter.allow.iter().map(|p| p.to_string()).collect();
- let starter_storage = root.join("cache").join("hub").join(format!("models--{}", starter.repo.replace('/', "--")));
- crate::commands::hub_prefetch::prefetch_patterns(slot, starter.repo, None, Some(&starter_patterns), crate::commands::hub_prefetch::Place::Cache(&starter_storage), crate::commands::hub_prefetch::Meter::Own)
- .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
- run_hub_step(slot, &mut prefetch_cmd, &[&hub_home])
+    let starter_patterns: Vec<String> = starter.allow.iter().map(|p| p.to_string()).collect();
+    let starter_storage = image_model_cache_dir(starter.repo);
+    crate::commands::hub_prefetch::prefetch_patterns(
+        slot,
+        starter.repo,
+        None,
+        Some(&starter_patterns),
+        crate::commands::hub_prefetch::Place::Cache(&starter_storage),
+        crate::commands::hub_prefetch::Meter::Own,
+    )
+    .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
+    run_hub_step(slot, &mut prefetch_cmd, &[&hub_home])
         .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
     slot.log("model pre-pull complete");
 
@@ -2171,15 +2178,15 @@ fn install_image_model(
         .env("HF_HOME", &hub_home)
         .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut cmd);
-crate::commands::hub_prefetch::prefetch_patterns(
- slot,
- entry.repo,
- revision.as_deref(),
- Some(&patterns),
- crate::commands::hub_prefetch::Place::Cache(&image_model_cache_dir(entry.repo)),
- crate::commands::hub_prefetch::Meter::Watched,
- )?;
- run_hub_step(slot, &mut cmd, &[&hub_home])?;
+    crate::commands::hub_prefetch::prefetch_patterns(
+        slot,
+        entry.repo,
+        revision.as_deref(),
+        Some(&patterns),
+        crate::commands::hub_prefetch::Place::Cache(&image_model_cache_dir(entry.repo)),
+        crate::commands::hub_prefetch::Meter::Watched,
+    )?;
+    run_hub_step(slot, &mut cmd, &[&hub_home])?;
     finish_image_install(slot, &python, entry, revision.as_deref(), listing.as_deref())
 }
 

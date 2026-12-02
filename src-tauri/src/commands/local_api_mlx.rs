@@ -341,7 +341,7 @@ pub fn stage_bild_wert(raw: &str) -> Result<String, String> {
     }
     let dir = crate::commands::mlx_cutout::staged_images_dir();
     std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create staged images folder: {e}"))?;
+        .map_err(|e| format!("Could not create staged images folder: {}", crate::os_error::english(&e)))?;
     use sha2::{Digest, Sha256};
     let hash: String = Sha256::digest(&bytes)
         .iter()
@@ -351,7 +351,7 @@ pub fn stage_bild_wert(raw: &str) -> Result<String, String> {
     let path = dir.join(format!("{hash}.png"));
     if !path.is_file() {
         std::fs::write(&path, &bytes)
-            .map_err(|e| format!("Could not stage image on disk: {e}"))?;
+            .map_err(|e| format!("Could not stage image on disk: {}", crate::os_error::english(&e)))?;
     }
     Ok(path.to_string_lossy().to_string())
 }
@@ -376,7 +376,7 @@ pub fn stage_audio_wert(raw: &str) -> Result<String, String> {
     }
     let dir = crate::commands::video::outputs_root().join("voices");
     std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create staged voices folder: {e}"))?;
+        .map_err(|e| format!("Could not create staged voices folder: {}", crate::os_error::english(&e)))?;
     use sha2::{Digest, Sha256};
     let hash: String = Sha256::digest(&bytes)
         .iter()
@@ -386,7 +386,7 @@ pub fn stage_audio_wert(raw: &str) -> Result<String, String> {
     let path = dir.join(format!("{hash}.wav"));
     if !path.is_file() {
         std::fs::write(&path, &bytes)
-            .map_err(|e| format!("Could not stage audio on disk: {e}"))?;
+            .map_err(|e| format!("Could not stage audio on disk: {}", crate::os_error::english(&e)))?;
     }
     Ok(path.to_string_lossy().to_string())
 }
