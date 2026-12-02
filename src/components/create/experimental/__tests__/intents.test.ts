@@ -111,9 +111,9 @@ describe('intent gating on a local MLX Mac (no ComfyUI)', () => {
     // Character Studio runs "Use character" through mflux with the LoRA from
     // the Mac's LoRA folder; its Train tab says where to train. 3D (3.1.0) is
     // TripoSR's own engine; without it the Stage offers the setup.
- // Sound (3.1.4) speaks through the voice loop, on every computer.
- // Erase runs locally via LaMa on macOS (commands/mlx_erase.rs).
- expect(unlocked('local', true)).toEqual(['image', 'removebg', 'eraser', 'video', 'character', 'sound', '3d'])
+    // Sound (3.1.4) speaks through the voice loop, on every computer.
+    // Erase runs locally via LaMa on macOS (commands/mlx_erase.rs).
+    expect(unlocked('local', true)).toEqual(['image', 'removebg', 'eraser', 'video', 'character', 'sound', '3d'])
   })
 
   it('the hosted-only tools AND the 2.5.8 lanes become cloud teasers', () => {

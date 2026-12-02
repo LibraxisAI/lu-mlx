@@ -1641,14 +1641,14 @@ export const useCreateStore = create<CreateState>()(
       // Studio-Optionen weg (withOwnStudioOptions): ein Feld wie `resolution` hat
       // je Endpunkt eine andere Auswahl.
       setIntent: (asked) => {
- // Local mode has no Erase on Windows/Linux (3.1.3): a way in from
- // anywhere lands in Edit. On macOS, Erase runs locally via LaMa
- // (commands/mlx_erase.rs), so macOS keeps `'eraser'`.
- // A Sound tab with nothing in it does not exist (local-speech
- // soundWays): a way in from anywhere lands on Image.
- const intent: CreateIntent = asked === 'eraser' && get().backend === 'local' && !isMlxImageHost()
- ? 'edit'
- : asked === 'sound' && soundWays(isMlxImageHost()).length === 0 ? 'image'
+        // Local mode has no Erase on Windows/Linux (3.1.3): a way in from
+        // anywhere lands in Edit. On macOS, Erase runs locally via LaMa
+        // (commands/mlx_erase.rs), so macOS keeps `'eraser'`.
+        // A Sound tab with nothing in it does not exist (local-speech
+        // soundWays): a way in from anywhere lands on Image.
+        const intent: CreateIntent = asked === 'eraser' && get().backend === 'local' && !isMlxImageHost()
+          ? 'edit'
+          : asked === 'sound' && soundWays(isMlxImageHost()).length === 0 ? 'image'
           : asked
         const changed = get().intent() !== intent
         // Any tab picked by name leaves Image with a photo character.

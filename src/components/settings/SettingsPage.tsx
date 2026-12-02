@@ -2453,22 +2453,22 @@ export function SettingsPage() {
             </Section>
           )}
 
- {/* ComfyUI connect panel is always shown. Spawn/install stay refused
- on macOS (`comfy_supported_here`); Mac also keeps the MLX installer. */}
- <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
- {settings.appMode === 'cloud' && (
- <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
- Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
- </p>
- )}
- <ComfyUISettings />
- <GalleryRestoreSkipSetting />
- </Section>
- {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. */}
- <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
- <CustomNodesSettings />
- </Section>
- {isMlxImageHost() && (
+          {/* ComfyUI connect panel is always shown. Spawn/install stay refused
+              on macOS (`comfy_supported_here`); Mac also keeps the MLX installer. */}
+          <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
+            {settings.appMode === 'cloud' && (
+              <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
+                Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
+              </p>
+            )}
+            <ComfyUISettings />
+            <GalleryRestoreSkipSetting />
+          </Section>
+          {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. */}
+          <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
+            <CustomNodesSettings />
+          </Section>
+          {isMlxImageHost() && (
             <Section title="Local Media (Apple MLX)">
               {settings.appMode === 'cloud' && (
                 <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">

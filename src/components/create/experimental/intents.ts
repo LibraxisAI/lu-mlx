@@ -336,12 +336,12 @@ function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxU
  * Cloud sheet (the box, 04.10.2026).
  */
 export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFeatures: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): IntentMeta[] {
- // Sound runs on this computer only, and the cloud's speech lives in its
- // presets: the cloud bar has no Sound tab.
- if (backend === 'cloud') return INTENTS.filter((m) => m.id !== 'sound')
- // Erase runs locally via LaMa on macOS/MLX; elsewhere it has no local lane.
- // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
- const local = (macHost || mlxHost ? INTENTS : INTENTS.filter((m) => m.id !== 'eraser')).filter((m) => m.id !== 'sound' || soundWays(mlxHost).length > 0)
+  // Sound runs on this computer only, and the cloud's speech lives in its
+  // presets: the cloud bar has no Sound tab.
+  if (backend === 'cloud') return INTENTS.filter((m) => m.id !== 'sound')
+  // Erase runs locally via LaMa on macOS/MLX; elsewhere it has no local lane.
+  // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
+  const local = (macHost || mlxHost ? INTENTS : INTENTS.filter((m) => m.id !== 'eraser')).filter((m) => m.id !== 'sound' || soundWays(mlxHost).length > 0)
   const shown = mlxHost ? local.filter((m) => runsOnMlx(m.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk) || m.cloudOnly === true) : local
   return cloudFeatures ? shown : shown.filter((m) => !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
 }

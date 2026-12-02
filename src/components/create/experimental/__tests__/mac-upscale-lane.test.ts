@@ -25,7 +25,7 @@ describe('the Enhance tab on the Mac', () => {
     expect(isIntentLocked(INTENT_MAP.upscale, 'local', true, false, false, true)).toBe(false)
     expect(isIntentAvailable('upscale', 'local', true, false, false, true)).toBe(true)
     // With the teasers off it is still there: it is no teaser.
-expect(ids(true, false)).toEqual(['image', 'removebg', 'upscale', 'eraser', 'video', 'character', 'sound', '3d'])
+    expect(ids(true, false)).toEqual(['image', 'removebg', 'upscale', 'eraser', 'video', 'character', 'sound', '3d'])
   })
 
   it('opens no other tab: Edit and Animate keep their own rules while Erase runs locally on LaMa', () => {
