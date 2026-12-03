@@ -1001,6 +1001,8 @@ pub fn run() {
             #[cfg(desktop)]
             commands::gallery_files::reveal_comfy_output,
             #[cfg(desktop)]
+            commands::gallery_files::read_comfy_output,
+            #[cfg(desktop)]
             commands::gallery_files::scan_comfy_output,
             commands::system::restore_stores,
             commands::system::chat_backup_conversations,

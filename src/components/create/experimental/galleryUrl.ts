@@ -154,14 +154,33 @@ export function markGalleryItemAvailable(item: GalleryItem): void {
   if (item.unavailable) useCreateStore.getState().updateGalleryItem(item.id, { unavailable: undefined })
 }
 
+function base64ToBlob(b64: string, mime: string): Blob {
+  const binary = atob(b64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: mime })
+}
+
 /** The bytes of a file the app keeps on disk, read through the guarded
  *  `read_media_file` command. */
 async function localFileBlob(path: string): Promise<Blob> {
   const b64 = await backendCall<string>('read_media_file', { path })
-  const binary = atob(b64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return new Blob([bytes], { type: guessMime(path) })
+  return base64ToBlob(b64, guessMime(path))
+}
+
+/** Disk fallback for a local ComfyUI output when ComfyUI itself is not running
+ *  (e.g. picking a local gallery image onto the canvas while in Cloud mode). */
+async function readComfyOutputBlob(item: GalleryItem): Promise<Blob | null> {
+  if (!isTauri() || !item.filename || (item.comfyType ?? 'output') !== 'output') return null
+  try {
+    const b64 = await backendCall<string>('read_comfy_output', {
+      filename: item.filename,
+      subfolder: item.subfolder ?? '',
+    })
+    return base64ToBlob(b64, guessMime(item.filename))
+  } catch {
+    return null
+  }
 }
 
 function guessMime(filename: string): string {
@@ -230,10 +249,44 @@ export async function fetchGalleryItemBlob(item: GalleryItem): Promise<Blob> {
       throw new Error('This render is no longer on disk. Pick another one, or upload the file from disk.')
     }
   }
+  const url = galleryItemUrl(item)
+  // ComfyUI 0.19+ (especially a user-managed Mac instance without
+  // `--enable-cors-header "*"`) refuses cross-origin WebView fetches to `/view`
+  // with 403 / CORS "Load failed", even while ComfyUI is running and serving
+  // the gallery thumbnails via `proxiedComfyBlobUrl`. Read through the Rust
+  // localhost proxy first (same path as `proxiedComfyBlobUrl` and
+  // `resolveInputImage`), falling back to reading ComfyUI's output folder on
+  // disk when ComfyUI is stopped.
+  if (isTauri() && !item.jobId && !item.remoteUrl && !item.dataUrl && !item.localPath && isComfyViewUrl(url)) {
+    try {
+      const bytes = await fetchLocalhostBytes(
+        getImageUrl(item.filename, item.subfolder, item.comfyType ?? 'output'),
+      )
+      return new Blob([bytes], { type: guessMime(item.filename) })
+    } catch (proxyErr) {
+      const msg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr)
+      const notFound = /\bHTTP 404\b/.test(msg)
+      if (!notFound) {
+        const fromDisk = await readComfyOutputBlob(item)
+        if (fromDisk) return fromDisk
+      }
+      if (notFound) {
+        throw new Error('This image is no longer in your ComfyUI output folder. Pick another one, or upload the file from disk.')
+      }
+      throw new Error('This image lives in your local ComfyUI output, which is not running right now. Switch to Local (or start ComfyUI) to use it, or upload the file from disk.')
+    }
+  }
   const tryFetch = blobFromUrl
   try {
-    return await tryFetch(galleryItemUrl(item))
+    return await tryFetch(url)
   } catch (err) {
+    if (item.localPath) {
+      try {
+        return await localFileBlob(item.localPath)
+      } catch {
+        throw new Error('This render is no longer on disk. Pick another one, or upload the file from disk.')
+      }
+    }
     if (item.jobId) {
       const fresh = await refreshResultUrl(item.jobId).catch(() => null)
       if (fresh) {

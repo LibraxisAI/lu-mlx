@@ -94,6 +94,45 @@ pub async fn reveal_comfy_output(filename: String, subfolder: String, state: Sta
     crate::commands::download::reveal_in_file_manager(&path)
 }
 
+const READ_OUTPUT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a gallery media file directly from ComfyUI's output folder, enforcing
+/// the same filename/subfolder/extension jail as trash/reveal plus symlink
+/// containment and a 64 MiB cap. Used as a disk fallback when ComfyUI is not
+/// running (e.g. picking a local gallery image while in Cloud mode).
+pub(crate) fn read_output_file(output_dir: &Path, filename: &str, subfolder: &str) -> Result<Vec<u8>, String> {
+    let path = output_file(output_dir, filename, subfolder)
+        .ok_or_else(|| "That gallery entry does not name a file in the ComfyUI output folder.".to_string())?;
+    let canonical_root = std::fs::canonicalize(output_dir)
+        .map_err(|e| format!("Could not resolve ComfyUI output folder: {}", crate::os_error::english(&e)))?;
+    let canonical_file = std::fs::canonicalize(&path)
+        .map_err(|e| format!("Could not find {filename} in ComfyUI output folder: {}", crate::os_error::english(&e)))?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err("Refused to read a file outside the ComfyUI output folder.".to_string());
+    }
+    let meta = std::fs::metadata(&canonical_file)
+        .map_err(|e| format!("Could not inspect {filename}: {}", crate::os_error::english(&e)))?;
+    if !meta.is_file() {
+        return Err(format!("{filename} is not a regular file."));
+    }
+    if meta.len() > READ_OUTPUT_MAX_BYTES {
+        return Err(format!("{filename} exceeds the 64 MiB gallery read limit."));
+    }
+    std::fs::read(&canonical_file)
+        .map_err(|e| format!("Could not read {filename}: {}", crate::os_error::english(&e)))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn read_comfy_output(filename: String, subfolder: String, state: State<'_, AppState>) -> Result<String, String> {
+    use base64::Engine as _;
+    let output_dir = comfy_output_dir(&state)?.ok_or_else(|| "LU does not know the ComfyUI output folder.".to_string())?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || read_output_file(&output_dir, &filename, &subfolder))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 // ── Restore from the output folder (3.1.0, C27) ──────────────────────────────
 //
 // Discord 01.11.2026: the gallery had lost a user's entries while the
@@ -514,5 +553,23 @@ mod tests {
         assert_eq!(output_file(&out, "chair.glb", "3d"), Some(out.join("3d").join("chair.glb")), "a 3D model goes to the Trash too");
         assert_eq!(output_file(&out, "noext", ""), None);
         assert_eq!(output_file(&out, "", ""), None);
+    }
+
+    #[test]
+    fn read_output_file_reads_media_and_blocks_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        std::fs::create_dir_all(out.join("sub")).unwrap();
+        std::fs::write(out.join("sub/pic.png"), b"\x89PNG").unwrap();
+        assert_eq!(read_output_file(out, "pic.png", "sub").unwrap(), b"\x89PNG");
+        assert!(read_output_file(out, "../../etc/passwd", "").is_err());
+        assert!(read_output_file(out, "missing.png", "").is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("secret.png"), b"nope").unwrap();
+            std::os::unix::fs::symlink(outside.path().join("secret.png"), out.join("escape.png")).unwrap();
+            assert!(read_output_file(out, "escape.png", "").is_err());
+        }
     }
 }
