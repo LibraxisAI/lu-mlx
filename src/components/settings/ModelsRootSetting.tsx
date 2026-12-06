@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { withDetail } from '../../lib/error-text'
 import { backendCall } from '../../api/backend'
+import { STORAGE_CHANGED_EVENT } from '../../lib/storage-folder'
 
 /**
  * Where LU stores heavy models (MLX weights, built-in GGUFs, HF cache).
@@ -9,27 +10,50 @@ import { backendCall } from '../../api/backend'
  * `configured_models_root()` reads `models_root` from config.json, then
  * `LU_MODELS_ROOT`. Empty here removes the key so callers fall back to their
  * per-feature defaults.
+ *
+ * On a Mac, choosing a folder in Settings → Storage writes `models_root`
+ * along with it (`choose_in` in storage.rs). This row then reads it again
+ * (STORAGE_CHANGED_EVENT), and a path typed here but never committed is not
+ * written over it when the page closes: the folder just chosen wins.
  */
 export function ModelsRootSetting() {
   const [draft, setDraft] = useState('')
   const [saved, setSaved] = useState('')
   const [pickError, setPickError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  /** The value came from Settings → Storage, not from this row. */
+  const [synced, setSynced] = useState(false)
   const pendingPath = useRef<string | null>(null)
+  /** The field has the focus: a re-read leaves what is being typed alone. */
+  const editing = useRef(false)
 
   useEffect(() => {
     let alive = true
-    void backendCall<{ path: string | null }>('get_models_root')
-      .then((r) => {
-        if (!alive) return
-        const path = typeof r?.path === 'string' ? r.path : ''
-        setDraft(path)
-        setSaved(path)
-      })
-      .catch((e) => {
-        if (alive) setSaveError(withDetail('Could not read the models folder from config.json.', e))
-      })
-    return () => { alive = false }
+    const read = (fromStorage: boolean) => {
+      void backendCall<{ path: string | null }>('get_models_root')
+        .then((r) => {
+          if (!alive) return
+          const path = typeof r?.path === 'string' ? r.path : ''
+          setSaved(path)
+          if (!editing.current) setDraft(path)
+          if (fromStorage) setSynced(path !== '')
+        })
+        .catch((e) => {
+          if (alive) setSaveError(withDetail('Could not read the models folder from config.json.', e))
+        })
+    }
+    read(false)
+    const onStorageChanged = () => {
+      // The storage folder just set `models_root`. A path typed here and not
+      // committed is stale now; the close of the page must not write it back.
+      pendingPath.current = null
+      read(true)
+    }
+    window.addEventListener(STORAGE_CHANGED_EVENT, onStorageChanged)
+    return () => {
+      alive = false
+      window.removeEventListener(STORAGE_CHANGED_EVENT, onStorageChanged)
+    }
   }, [])
 
   async function commit(next: string) {
@@ -37,6 +61,7 @@ export function ModelsRootSetting() {
     const trimmed = next.trim()
     if (trimmed === saved) return
     setSaveError(null)
+    setSynced(false)
     try {
       const r = await backendCall<{ status: string; path: string | null }>('set_models_root', { path: trimmed })
       const path = typeof r?.path === 'string' ? r.path : ''
@@ -85,7 +110,8 @@ export function ModelsRootSetting() {
           type="text"
           value={draft}
           onChange={(e) => typePath(e.target.value)}
-          onBlur={() => { void commit(draft) }}
+          onFocus={() => { editing.current = true }}
+          onBlur={() => { editing.current = false; void commit(draft) }}
           onKeyDown={(e) => { if (e.key === 'Enter') void commit(draft) }}
           placeholder="Empty = LU's own folders"
           aria-label="Models folder"
@@ -98,6 +124,9 @@ export function ModelsRootSetting() {
           Browse
         </button>
       </div>
+      {synced && draft.trim() === saved && (
+        <p className="t-micro text-gray-500 leading-relaxed" data-testid="models-root-synced">Set together with the storage folder above.</p>
+      )}
       {pickError && <p role="alert" className="t-micro text-red-400 leading-relaxed">{pickError}</p>}
       {saveError && <p role="alert" className="t-micro text-red-400 leading-relaxed">{saveError}</p>}
     </div>

@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { listMlxLoras, MLX_LORAS_CHANGED, type MlxLora } from '../api/mlx-loras'
+import { STORAGE_CHANGED_EVENT } from '../lib/storage-folder'
 
 export interface MlxLoraFolder {
   /** False until the first reading has come back. */
@@ -38,9 +39,13 @@ export function useMlxLoras(enabled: boolean): MlxLoraFolder {
     // Mac a LoRA from the CivitAI search is one of them.
     window.addEventListener('comfyui-model-downloaded', again)
     window.addEventListener(MLX_LORAS_CHANGED, again)
+    // Settings → Storage moved the LoRA folder (or chose a new one): the
+    // folder line and the list read the new place.
+    window.addEventListener(STORAGE_CHANGED_EVENT, again)
     return () => {
       window.removeEventListener('comfyui-model-downloaded', again)
       window.removeEventListener(MLX_LORAS_CHANGED, again)
+      window.removeEventListener(STORAGE_CHANGED_EVENT, again)
     }
   }, [enabled, refresh])
 
