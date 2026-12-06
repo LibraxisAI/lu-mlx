@@ -953,6 +953,10 @@ export function useCreate() {
             // on there, with its strength slider (P8).
             const file = trainedLoraFile('style', trigger, state.trainBase)
             store.setIntent('image')
+            if (mac && state.trainBase === 'qwenimage21') {
+              const model = characterBaseModel(file, store.imageModelList, store.imageModel)
+              if (model) store.setImageModel(model.name, model.type)
+            }
             if (!useCreateStore.getState().selectedLoras.some((l) => l.name === file)) store.toggleLora(file)
           } else {
             store.setCharacterTab('use')

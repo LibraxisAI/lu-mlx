@@ -3,7 +3,7 @@
 // run left the character out with a line that was gone a second later, and
 // the image showed somebody else. This file decides which installed model a
 // local character runs on, and what a run says when it cannot.
-import { TRAINER_BASE_FILES, parseLocalCharacterLora } from '../api/trainer'
+import { TRAINER_BASE_FILES, parseLocalCharacterLora, parseLocalStyleLora } from '../api/trainer'
 import { trainBase } from './train-bases'
 import type { ClassifiedModel, ModelType } from '../api/comfyui'
 import { knownLora } from './lora-stack'
@@ -33,12 +33,13 @@ export function listedFamily(m: ListedModel): ModelType {
  * the trainer trained on comes first, then any model of the family.
  */
 export function characterBaseModel<T extends ListedModel>(file: string, list: T[], current: string): T | null {
-  const family = characterFamily(file)?.family
+  const trained = parseLocalCharacterLora(file) ?? parseLocalStyleLora(file)
+  const family = trained && trainBase(trained.base).family
   if (!family) return null
   const fitting = list.filter((m) => listedFamily(m) === family)
   // 3.1.4: a family can hold more than the trained model (FLUX.2 dev beside
   // Klein 4B, Krea 2 Raw beside Turbo): the base's own file comes first.
-  const base = parseLocalCharacterLora(file)?.base ?? 'zimage'
+  const base = trained.base
   if (base === 'zimage') {
     return fitting.find((m) => m.name === current)
       ?? fitting.find((m) => fileOf(m.name) === TRAINER_BASE_FILES[0].filename)

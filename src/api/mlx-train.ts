@@ -15,8 +15,10 @@ import type { TrainBaseId } from '../lib/train-bases'
 
 export interface MacTrainStatus {
   engineReady: boolean
-  /** The pack a run trains on, or null when no Z-Image Turbo pack is there. */
+  /** The pack a run trains on, or null when the selected pack is missing. */
   base: string | null
+  baseMissing?: string | null
+  qwen21MinRamGB?: number
   /** Whether the training adapter is on disk. The first run fetches it. */
   adapterReady: boolean
   adapterBytes: number
@@ -62,8 +64,8 @@ export async function clearMacTrainSet(set: string): Promise<void> {
   await invokeMedia('mlx_train_clear', { set })
 }
 
-export async function stageMacTrainPhoto(set: string, bytes: number[] | Uint8Array, caption: string): Promise<{ staged: string }> {
-  return invokeMedia<{ staged: string }>('mlx_train_stage', { set, data: bytesToBase64(bytes), caption })
+export async function stageMacTrainPhoto(set: string, bytes: number[] | Uint8Array, caption: string, name?: string): Promise<{ staged: string }> {
+  return invokeMedia<{ staged: string }>('mlx_train_stage', { set, data: bytesToBase64(bytes), caption, name })
 }
 
 /** `trigger` is the name the file is made of (`char_<trigger>_zimage`, or
@@ -100,9 +102,13 @@ export function macTrainRunStatus(p: MacTrainProgress): { status: string; phase:
 /** What a Mac lacks before it can train, or null. The standard Mac setup
  *  brings the image engine with SD-Turbo; the engine a run trains with
  *  arrives with Z-Image Turbo, so one install answers both (GH #194). */
-export function macTrainMissing(s: Pick<MacTrainStatus, 'engineReady' | 'base'>, trainBase: TrainBaseId = 'zimage'): string | null {
+export function macTrainMissing(s: Pick<MacTrainStatus, 'engineReady' | 'base' | 'baseMissing'>, trainBase: TrainBaseId = 'zimage'): string | null {
   // 3.1.4: FLUX.2 Klein and Krea 2 train on their own base, which their
   // first run fetches; they need the engine, not the Z-Image pack.
+  if (trainBase === 'qwenimage21') {
+    if (s.engineReady && s.base) return null
+    return s.baseMissing ?? 'Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Get it in the Model Manager.'
+  }
   if (trainBase !== 'zimage' && s.engineReady) return null
   if (s.engineReady && s.base) return null
   // Said for a character and a style alike (3.0.9 P8): both train on it.
@@ -118,7 +124,7 @@ export function macTrainNote(
   const fetched = trainBase === 'zimage' ? null : s.fetchedBase
   const first = fetched
     ? (fetched.ready || !fetched.bytes ? '' : ` The first run also downloads the ${fetched.label} base model, about ${Math.round(fetched.bytes / 1_073_741_824)} GB.`)
-    : (s.adapterReady ? '' : ` The first run also downloads a ${Math.round(s.adapterBytes / 1_000_000)} MB training adapter.`)
+    : (trainBase === 'qwenimage21' || s.adapterReady ? '' : ` The first run also downloads a ${Math.round(s.adapterBytes / 1_000_000)} MB training adapter.`)
   return `Runs on this Mac and takes a while (${stepsNote}). The local chat model pauses for the run.${first} The ${kind === 'style' ? 'style' : 'character'} lands in your LoRA folder.`
 }
 

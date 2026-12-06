@@ -140,7 +140,8 @@ export const TRAIN_BASES: readonly TrainBase[] = [
     vramGb: { standard: 23, lowVram: 11 },
     vramMeasured: false,
     cudaBlock: 'Not trainable locally: the trainer LU uses has Qwen-Image 2.1 only in its development branch, not in a release.',
-    macBlock: 'Not trainable on a Mac: the Mac image engine has no Qwen-Image 2.1 trainer.',
+    macBlock: null,
+    macMinRamGb: 48,
     files: [
       {
         filename: 'qwen_image_2.1_bf16.safetensors',
@@ -283,7 +284,7 @@ export function trainBaseBlockShort(base: TrainBase, mac: boolean, cardGb: numbe
   if (!block) return null
   if (block.includes('trains on a Mac with')) return `Needs a Mac with ${base.macMinRamGb} GB`
   if (block.startsWith('Needs about')) return `Needs ${base.vramGb.lowVram} GB${base.vramMeasured ? '' : ' (est.)'}, card has ${Math.round(cardGb ?? 0)} GB`
-  if (base.id === 'qwenimage21') return mac ? 'No Mac trainer' : 'Not in a trainer release'
+  if (!mac && base.id === 'qwenimage21') return 'Not in a trainer release'
   if (base.id === 'ideogram4') return mac ? 'No Mac trainer' : 'No Ideogram 4 image path in LU'
   return 'Not trainable here'
 }

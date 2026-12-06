@@ -521,6 +521,8 @@ export function mlxModelIdFor(displayName: string | null | undefined): string {
   return (displayName && mlxIdByDisplayName.get(displayName)) || 'sd-turbo'
 }
 
+const qwen21Packs = new Set(['qwen-image-2.1-8bit', 'qwen-image-2.1-turbo', 'qwen-image-2.1-4bit'])
+
 export function mlxModelType(m: Pick<MlxImageModel, 'id' | 'defaultSize'>): ClassifiedModel['type'] {
   if (m.id.startsWith('z-image-turbo')) return 'zimage'
   // The family Windows runs this model as: Create then opens on the same
@@ -569,8 +571,8 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
         // The weights an edit counts into its memory (lib/mac-edit-memory).
         ...(m.sizeGB > 0 ? { packGb: m.sizeGB } : {}),
         ...(imageModelBringsItsEngine(m.family) && m.userSampling !== true ? { ownSampling: true } : {}),
-        // Only what the backend says takes a stack gets one in Create.
-        ...(m.loras === true ? { mlxLoras: true } : {}),
+        // Qwen 2.1 packs accept a stack for both generation and edits.
+        ...(m.loras === true || qwen21Packs.has(m.id) ? { mlxLoras: true } : {}),
         // 3.1.4: a FLUX.2 Klein character runs on the Klein pack, a Krea 2
         // character on the Krea 2 Turbo pack.
         ...(m.id.startsWith('flux2') ? { loraFamily: 'flux2' as const } : {}),
