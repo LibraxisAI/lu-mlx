@@ -23,7 +23,7 @@ const squash = (name: string) => fileOf(name).replace(/[\s_-]+/g, '')
 function qwen21Rank(name: string): number | null {
   const s = squash(name)
   if (!s.includes('qwenimage2.1') && !fileOf(name).includes('qwen_image_2_1')) return null
-  if (s.includes('8bit')) return 0
+  if (s.includes('8bit') && !s.includes('turbo')) return 0
   if (s.includes('turbo')) return 1
   if (s.includes('4bit')) return 2
   return 3

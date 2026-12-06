@@ -180,18 +180,11 @@ test('mac: frames of a video go through Use frames for a character into the Mac 
 test('mac with Qwen-Image 2.1: accepts Apple Photos .HEIC files, skips non-photos with a notice, and trains a qwenimage21 character', async ({ page }) => {
   const qwenMac: TauriMockOptions = {
     ...MAC,
+    invokeOverrides: {
+      detect_gpus: [{ index: 0, name: 'Apple M4 Max', vendor: 'apple', vram_mib: 0, shared_memory_mib: 64 * 1024 }],
+    },
     mlx: { engineInstalled: true, mfluxEngineInstalled: true, installedImages: ['z-image-turbo-4bit', 'qwen-image-2.1-8bit'], trainPolls: 2 },
   }
-  await page.addInitScript(() => {
-    const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: Record<string, unknown>) => Promise<unknown> } }
-    const orig = w.__TAURI_INTERNALS__.invoke
-    w.__TAURI_INTERNALS__.invoke = (cmd, args) => {
-      if (cmd === 'detect_gpus') {
-        return Promise.resolve([{ index: 0, name: 'Apple M4 Max', vendor: 'apple', vram_mib: 0, shared_memory_mib: 64 * 1024 }])
-      }
-      return orig(cmd, args)
-    }
-  })
   await openTrainTab(page, qwenMac)
   await openTrainMore(page)
   await page.getByRole('button', { name: 'Base model to train for' }).click()

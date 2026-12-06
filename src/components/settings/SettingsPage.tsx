@@ -1837,18 +1837,20 @@ export function SettingsPage() {
     return () => el.removeEventListener('scroll', save)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  useEffect(() => { useUIStore.getState().clearSettingsFocus() }, [])
+  // The node pack and storage sections sit below long sections, so a button
+  // that sends the user there also scrolls to it (and reveals Storage if already mounted).
   useEffect(() => {
-    const ui = useUIStore.getState()
-    if (ui.settingsFocus?.section !== 'storage') ui.clearSettingsFocus()
-  }, [])
-  // The node pack section sits below the long ComfyUI section, so a button
-  // that sends the user there (the workflow import) also scrolls to it.
-  useEffect(() => {
-    if (entryFocus?.section !== 'comfyui-nodes') return
-    const t = setTimeout(() => {
-      document.getElementById(sectionAnchorId('ComfyUI node packs'))?.scrollIntoView({ block: 'start' })
-    }, 60)
-    return () => clearTimeout(t)
+    if (entryFocus?.section === 'comfyui-nodes') {
+      const t = setTimeout(() => {
+        document.getElementById(sectionAnchorId('ComfyUI node packs'))?.scrollIntoView({ block: 'start' })
+      }, 60)
+      return () => clearTimeout(t)
+    }
+    if (entryFocus?.section === 'storage') {
+      const t = setTimeout(() => { revealStorageSection() }, 60)
+      return () => clearTimeout(t)
+    }
   }, [entryFocus])
   const [tab, setTab] = useState<SettingsTab>(() => {
     if (entryFocus) return entryFocus.tab
@@ -1859,19 +1861,17 @@ export function SettingsPage() {
       : 'general'
   })
   useEffect(() => {
-    if (!storageFocus) return
+    if (!storageFocus || storageFocus === entryFocus) return
     if (tab !== storageFocus.tab) {
       setTab(storageFocus.tab)
       return
     }
     const frame = requestAnimationFrame(() => {
-      const ui = useUIStore.getState()
-      if (ui.settingsFocus !== storageFocus) return
       revealStorageSection()
-      ui.clearSettingsFocus()
+      useUIStore.getState().clearSettingsFocus()
     })
     return () => cancelAnimationFrame(frame)
-  }, [storageFocus, tab])
+  }, [storageFocus, entryFocus, tab])
   useEffect(() => {
     if (typeof window !== 'undefined') {
       // Level (a): silent on purpose. This only remembers which tab was open
@@ -2431,7 +2431,7 @@ export function SettingsPage() {
             <IdleUnloadSetting />
           </Section>
 
-          <Section title="Storage" defaultOpen={entryFocus?.section === 'storage'}>
+          <Section title="Storage">
             <HowtoRow topic="storage" />
             <HowtoRow topic="gguf-file" />
             {/* Discord "Storage Management": one folder for the models, the
