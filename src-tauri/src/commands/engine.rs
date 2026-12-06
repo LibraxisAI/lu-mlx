@@ -2485,13 +2485,12 @@ pub(crate) fn first_usable_port(candidates: &[u16], usable: impl Fn(u16) -> bool
     candidates.iter().copied().find(|p| usable(*p))
 }
 
-/// The ports the embeddings server of a phone may use, in the order it tries
+/// The ports the embeddings server may use, in the order it tries
 /// them: the preferred one first, then a bounded walk that starts above the
 /// last port the chat engine may walk to, so the two never take each other's
 /// place. iOS check of package 17, N-1: the desktop app on the same Mac held
 /// 8128, and the simulator could not read a single document. A taken port is
 /// a different port, as for the chat engine (GH #118).
-#[cfg_attr(not(mobile), allow(dead_code))]
 pub(crate) fn embed_port_candidates(preferred: u16) -> Vec<u16> {
     let engine = engine_port_candidates(DEFAULT_ENGINE_PORT);
     let above = engine.iter().copied().max().unwrap_or(DEFAULT_ENGINE_PORT);
@@ -6177,7 +6176,7 @@ fn start_bundled_embed_blocking(
     port: Option<u16>,
 ) -> Result<serde_json::Value, String> {
     let _gate = crate::commands::process::start_gate(&crate::commands::process::EMBED_START);
-    let port = port.unwrap_or(DEFAULT_EMBED_PORT);
+    let preferred = port.unwrap_or(DEFAULT_EMBED_PORT);
 
     if !Path::new(&model_path).exists() {
         return Err(format!("Embedding model file not found: {model_path}"));
@@ -6199,14 +6198,12 @@ fn start_bundled_embed_blocking(
 
     stop_embed_locked(state);
 
-    // Same stranger-on-the-port refusal as the chat engine (see there for the
-    // full story): a health answer on a port we hold no child for is an
-    // orphan/foreign server, and spawning against it only looks like success.
-    if engine_healthy(port) {
-        return Err(format!(
-            "Port {port} is already serving another llama-server that this app does not manage (likely left over from a previous session or crash). Quit that process or reboot, then try again."
-        ));
+    let ports = embed_port_candidates(preferred);
+    let selected = first_usable_port(&ports, |p| port_is_bindable(p) && !engine_healthy(p));
+    if selected != Some(preferred) {
+        tracing::warn!(target: "engine", preferred, selected = ?selected, "preferred embeddings port is already in use or unavailable");
     }
+    let port = selected.ok_or_else(|| no_free_port_message(preferred, ports.last().copied().unwrap_or(preferred)))?;
 
     let candidates = engine_binary_candidates(app);
     let binary = pick_engine_binary(&candidates).ok_or_else(|| {
