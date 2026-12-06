@@ -268,7 +268,11 @@ fn mac_refusal(base: TrainBase, total_bytes: u64) -> Option<String> {
             (total_bytes > 0 && have < KREA2_MIN_RAM_GB)
                 .then(|| format!("Krea 2 trains on a Mac with {KREA2_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."))
         }
-        TrainBase::Qwen21 => Some("Qwen-Image 2.1 cannot be trained on a Mac: the Mac's image engine (mflux 0.22) has no trainer for it.".into()),
+        TrainBase::Qwen21 => {
+            let have = (total_bytes as f64 / 1_073_741_824.0).round() as u32;
+            (total_bytes > 0 && have < QWEN21_MIN_RAM_GB)
+                .then(|| format!("Qwen-Image 2.1 trains on a Mac with {QWEN21_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."))
+        }
         TrainBase::Ideogram4 => Some("Ideogram 4 cannot be trained on a Mac: the Mac's image engine has no trainer for it.".into()),
     }
 }
@@ -332,6 +336,15 @@ fn base_pack(root: &Path) -> Option<&'static Pack> {
     BASES.into_iter().find(|p| mflux::pack_complete(&root.join(p.dir)))
 }
 
+/// The Qwen-Image 2.1 pack a run trains on: the first complete one, 8-bit
+/// first (its dir is also what Qwen-Image 2.1 Turbo 8-bit installs).
+fn qwen21_pack(root: &Path) -> Option<&'static Pack> {
+    [&mflux::QWEN21_8BIT, &mflux::QWEN21_4BIT].into_iter().find(|p| mflux::pack_complete(&root.join(p.dir)))
+}
+
+const QWEN21_BASE_MISSING: &str = "Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Install it in the Model Manager first.";
+const ZIMAGE_BASE_MISSING: &str = "Training on this Mac needs Z-Image Turbo, about 6 GB. Install it in the Model Manager first.";
+
 /// The file a run writes: a character's, as the Windows trainer names it
 /// (`parseLocalCharacterLora` in `src/api/trainer.ts`), or since 3.0.9 (P8)
 /// a style's (`TrainKind::output_name`).
@@ -392,9 +405,21 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
     let train_base = TrainBase::from_arg(a.train_base.as_deref());
     let root = mflux::models_root();
     let base = base_pack(&root);
+    let qwen21 = qwen21_pack(&root);
+    let (base_dir_name, base_missing): (Option<&str>, Option<&str>) = match train_base {
+        TrainBase::Qwen21 => (qwen21.map(|p| p.dir), qwen21.is_none().then_some(QWEN21_BASE_MISSING)),
+        TrainBase::ZImage => (base.map(|p| p.dir), base.is_none().then_some(ZIMAGE_BASE_MISSING)),
+        _ => (base.map(|p| p.dir), None),
+    };
+    let fetched_base_json = if train_base == TrainBase::Qwen21 {
+        Value::Null
+    } else {
+        fetched_base(train_base).map(|b| json!({ "label": b.label, "ready": b.ready(&root), "bytes": b.bytes() })).unwrap_or(Value::Null)
+    };
     Ok(json!({
         "engineReady": mflux::engine_ready(),
-        "base": base.map(|p| p.dir),
+        "base": base_dir_name,
+        "baseMissing": base_missing,
         "adapterReady": adapter_ready(&root),
         "adapterBytes": ADAPTER_BYTES,
         "minRamGB": MIN_RAM_GB,
@@ -403,13 +428,11 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
         "trainBase": train_base.suffix(),
         "trainBaseRefusal": mac_refusal(train_base, crate::commands::system::total_memory_bytes()),
         "krea2MinRamGB": KREA2_MIN_RAM_GB,
+        "qwen21MinRamGB": QWEN21_MIN_RAM_GB,
         // The base the picked model fetches on its first run: whether it is
-        // here, how much it is and what it is called. None for Z-Image.
-        "fetchedBase": fetched_base(train_base).map(|b| json!({
-            "label": b.label,
-            "ready": b.ready(&root),
-            "bytes": b.bytes(),
-        })),
+        // here, how much it is and what it is called. None for Z-Image and
+        // for Qwen-Image 2.1, which trains on the pack Create runs.
+        "fetchedBase": fetched_base_json,
     }))
 }
 
@@ -794,9 +817,7 @@ fn fetched_job_json(base: &FetchedBase, root: &Path, config: &Path, work: &Path,
 }
 
 /// The job of a Qwen-Image 2.1 run: the pack Create runs, and LU's own
-/// adapter for it (`QWEN21_ADAPTER`). Not used while `mac_refusal` refuses
-/// the model.
-#[cfg_attr(not(test), allow(dead_code))]
+/// adapter for it (`QWEN21_ADAPTER`).
 fn qwen21_job_json(config: &Path, work: &Path, output: &Path, photos: usize) -> Value {
     json!({
         "family": "qwen21",
@@ -1058,8 +1079,7 @@ const QWEN21_BLOCKS: u32 = 32;
 const QWEN21_LAYERS: [&str; 7] = ["attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0", "img_mlp.proj", "img_mlp.gate_layer", "img_mlp.out"];
 
 /// The Qwen-Image 2.1 config, for the pack Create runs (`model_path`), held
-/// at its own bits. Not used while `mac_refusal` refuses the model.
-#[cfg_attr(not(test), allow(dead_code))]
+/// at its own bits.
 fn qwen21_config_json(model_path: &Path, data: &Path, out: &Path, epochs: u32) -> Value {
     let targets: Vec<Value> = QWEN21_LAYERS
         .iter()
@@ -1505,12 +1525,20 @@ pub async fn train_start(state: &AppState, args: &Value) -> CmdResult {
     let fetched = fetched_base(train_base);
     let root = mflux::models_root();
     if !mflux::engine_ready() {
-        return Err(bad_request("The MLX image engine is not set up. Install Z-Image Turbo in the Model Manager first."));
+        return Err(bad_request(match train_base {
+            TrainBase::Qwen21 => "The MLX image engine is not set up. Install Qwen-Image 2.1 (8-bit or 4-bit) in the Model Manager first.",
+            _ => "The MLX image engine is not set up. Install Z-Image Turbo in the Model Manager first.",
+        }));
     }
     // Z-Image trains on the Turbo pack Create runs; FLUX.2 Klein and Krea 2
     // on their base, which the run fetches itself when it is not there.
     let base_dir = if let Some(b) = fetched {
         b.dir_in(&root)
+    } else if train_base == TrainBase::Qwen21 {
+        match qwen21_pack(&root) {
+            Some(p) => root.join(p.dir),
+            None => return Err(bad_request(QWEN21_BASE_MISSING)),
+        }
     } else {
         match base_pack(&root) {
             Some(p) => root.join(p.dir),
@@ -1577,14 +1605,16 @@ pub async fn train_start(state: &AppState, args: &Value) -> CmdResult {
             let conf = for_kind(match train_base {
                 TrainBase::Flux2Klein => flux2_config_json(&base_dir, &data, &checkpoints, epochs),
                 TrainBase::Krea2 => krea2_config_json(&base_dir, &data, &checkpoints, epochs),
+                TrainBase::Qwen21 => qwen21_config_json(&base_dir, &data, &checkpoints, epochs),
                 _ => config_json(&base_dir, &data, &checkpoints, epochs),
             }, kind);
             std::fs::write(&config, conf.to_string())
         })
         .and_then(|_| {
-            let job = match fetched {
-                Some(b) => fetched_job_json(b, &root, &config, &work, &output, photos),
-                None => job_json(&root, &config, &work, &output, photos),
+            let job = match (train_base, fetched) {
+                (TrainBase::Qwen21, _) => qwen21_job_json(&config, &work, &output, photos),
+                (_, Some(b)) => fetched_job_json(b, &root, &config, &work, &output, photos),
+                (_, None) => job_json(&root, &config, &work, &output, photos),
             };
             std::fs::write(&job_file, job.to_string())
         });
