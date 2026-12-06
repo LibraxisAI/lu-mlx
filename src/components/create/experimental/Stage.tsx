@@ -36,6 +36,7 @@ import { GALLERY_DRAG_TYPE, fetchGalleryItemBlob } from './galleryUrl'
 import { useComfyMedia } from './useComfyMedia'
 import { InstallCancelled } from '../../../lib/bundle-install'
 import { isMlxImageHost } from '../../../api/mlx-image'
+import { detailOf } from '../../../lib/error-text'
 import { isMlxImageModel } from '../../../lib/mlx-model-name'
 import { bundleForVideoIntent } from '../../../api/comfyui'
 import { getVideoBundles, checkBundlesOnDisk } from '../../../api/discover'
@@ -264,7 +265,7 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
         if (pasteInto === 'source') setPastedSource(ref)
         else addPastedReference(ref)
       } catch (err) {
-        setPasteError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+        setPasteError(`Could not load the image: ${detailOf(err)}`)
       }
     })()
   })
@@ -500,7 +501,7 @@ function InputSlot() {
       const file = new File([blob], item.filename || 'source.png', { type: blob.type || 'image/png' })
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load that gallery image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load that gallery image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -520,7 +521,7 @@ function InputSlot() {
     try {
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -597,7 +598,7 @@ function InputSlot() {
                 setLoading(true)
                 setError(null)
                 void loadPhotosAsReferences(c.name, c.photos)
-                  .catch((err: unknown) => setError(`Could not load the photos: ${err instanceof Error ? err.message : String(err)}`))
+                  .catch((err: unknown) => setError(`Could not load the photos: ${detailOf(err)}`))
                   .finally(() => setLoading(false))
               }}
             />
@@ -825,7 +826,7 @@ function ChangeImageButton({ onChange }: { onChange: (r: Awaited<ReturnType<type
     try {
       onChange(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     }
   }
   return (

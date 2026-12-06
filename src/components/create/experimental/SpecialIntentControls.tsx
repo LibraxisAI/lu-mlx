@@ -16,6 +16,7 @@ import { useCreateStore, type CreateIntent, type GalleryItem, type SwapFigure } 
 import { useCloudCatalogStore, cloudModelById, lengthCredits, lengthPrice, modelForOp } from '../../../stores/cloudCatalogStore'
 import { deleteLora, downloadLora, type CloudLora, type LoraDownloadProgress } from '../../../api/cloud/loras'
 import { errorText } from '../../../types/json-guards'
+import { detailOf, reasonOr } from '../../../lib/error-text'
 import {
   characterTrainerStatus, deleteLocalCharacter, installCharacterTrainer,
   baseDownloadRunning, baseDownloadPercent, baseDownloadBytes, missingTrainerBases, missingBasesLine, aboutSize, baseBytes,
@@ -513,7 +514,7 @@ function LocalTrainControls() {
     setBusy('install')
     setNote('Setting up the trainer...')
     try { await installCharacterTrainer(path.trim() || undefined) } catch (e) {
-      setNote(e instanceof Error ? e.message : 'Install could not start.')
+      setNote(reasonOr(e, 'Install could not start.'))
       setBusy(null)
     }
   }
@@ -562,7 +563,7 @@ function LocalTrainControls() {
         else if (r?.status === 'exists') alreadyThere.push(f)
         else startProblems.current.push(`${f.label}: ${r?.error ?? 'the download did not start.'}`)
       } catch (e) {
-        startProblems.current.push(`${f.label}: ${e instanceof Error ? e.message : 'the download did not start.'}`)
+        startProblems.current.push(`${f.label}: ${reasonOr(e, 'the download did not start.')}`)
       }
       dl.startPolling()
     }
@@ -1524,7 +1525,7 @@ function LocalExtendControls() {
         revoke?.()
       }
     } catch (e) {
-      setError(`Could not read the clip: ${e instanceof Error ? e.message : String(e)}`)
+      setError(`Could not read the clip: ${detailOf(e)}`)
     } finally {
       setBusy(false)
       setOpen(false)

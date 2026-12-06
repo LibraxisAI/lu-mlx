@@ -18,12 +18,28 @@
  * program said it.
  */
 
-/** The readable text of anything that was thrown, caught or returned. */
-export function detailOf(e: unknown): string {
+/** A Tauri bridge tag in front of a sentence we can show on its own. */
+const BRIDGE_PREFIX = /^\[(bad_request|internal|not_found)\] /
+
+function thrownText(e: unknown): string {
   if (e == null) return ''
-  if (typeof e === 'string') return e.trim()
-  if (e instanceof Error) return (e.message || '').trim()
-  return String(e).trim()
+  if (typeof e === 'string') return e
+  if (e instanceof Error) return e.message || ''
+  return String(e)
+}
+
+/**
+ * The readable text of anything that was thrown, caught or returned.
+ * A leading `[bad_request]`, `[internal]` or `[not_found]` bridge tag and
+ * the space after it are not part of the sentence.
+ */
+export function detailOf(e: unknown): string {
+  return thrownText(e).trim().replace(BRIDGE_PREFIX, '').trim()
+}
+
+/** `detailOf`, or `fallback` when the thrown value carries no sentence. */
+export function reasonOr(e: unknown, fallback: string): string {
+  return detailOf(e) || fallback
 }
 
 /**
