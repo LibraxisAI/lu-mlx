@@ -252,6 +252,10 @@ const KREA2_LAYERS: [&str; 8] = [
 /// Turbo pack's own 32 GB (a picture with it peaked at 16.8 GB, `mlx.rs`).
 pub(crate) const KREA2_MIN_RAM_GB: u32 = 48;
 
+/// The smallest Mac Qwen-Image 2.1 trains on. The free-memory floor below
+/// is a separate, unmeasured number and stays at Krea 2's 24 GB.
+pub(crate) const QWEN21_MIN_RAM_GB: u32 = 48;
+
 /// The bases a Mac trains: Z-Image (the Turbo pack), FLUX.2 Klein and
 /// Krea 2 (the bases they fetch once; Krea 2 from 48 GB of memory). The
 /// others are refused with their reason. `total_bytes` is the Mac's memory,
@@ -352,14 +356,15 @@ fn memory_refusal(total_bytes: u64) -> Option<String> {
 ///   86 % before the run to 42 % at the lowest, 21.1 GB. The 2-minute
 ///   readings may have missed the peak, so 24.
 /// - Z-Image, measured 15.10.2026 (see `MIN_RAM_GB`): about 7 GB, so 9.
+/// - Qwen-Image 2.1, NOT measured: the same 24 as Krea 2. The Mac itself
+///   must have `QWEN21_MIN_RAM_GB`; this number is only the free floor.
 /// - FLUX.2 Klein, NOT measured: transformer, encoder and the rest of its
 ///   base at 8 bits come to about half of the 16 GB of files, so 8.
 fn free_memory_need_gb(base: TrainBase) -> u64 {
     match base {
-        TrainBase::Krea2 => 24,
+        TrainBase::Krea2 | TrainBase::Qwen21 => 24,
         TrainBase::Flux2Klein => 8,
-        // The others are refused before this is asked.
-        TrainBase::ZImage | TrainBase::Qwen21 | TrainBase::Ideogram4 => 9,
+        TrainBase::ZImage | TrainBase::Ideogram4 => 9,
     }
 }
 
@@ -842,7 +847,7 @@ try:
                 snapshot_download(repo_id=job["base_repo"], revision=job["base_revision"], allow_patterns=job["base_patterns"], local_dir=job["base_dir"])
             finally:
                 arrived.set()
-    else:
+    elif family == "zimage":
         adapter = Path(job["adapter_dir"]) / job["adapter_file"]
         if not adapter.is_file():
             say(phase="adapter")
@@ -880,31 +885,23 @@ except Exception as e:
     raise
 "#;
 
-/// 3.1.4, prepared and not switched on (the Zentrale, 27.11.2026): the
-/// engine has no trainer for Qwen-Image 2.1 (mflux 0.22 to 0.24), so LU
-/// brings its own adapter over the engine's Qwen-Image 2.1 model, built like
-/// the engine's Krea 2 adapter: plain flow matching, the base frozen and
-/// quantized as the pack is, a LoRA on attention and MLP of every block.
-/// The character is trained on the pack Create makes the pictures with (8 or
-/// 4 bits, A66). What is read from the engine at 0.22.0:
-///   - `QwenImage21Edit` loads a pack and makes an image from text when it
-///     is given no reference image (`variants/edit/qwen_image_21_edit.py`);
-///   - a step: `transformer(latents, embeds, timestep, layout, None)`, the
-///     timestep the sigma, the output the velocity `noise - clean`, which is
-///     what the trainer's loss expects (the Euler update of the same file);
-///   - the layout comes from the prompt's image slots and the latent grid
-///     (`QwenImage21Layout.create`), the grid's token count a multiple of 4;
-///   - LoRA keys `transformer.transformer_blocks.{n}.<layer>.lora_A/B.weight`,
-///     which the engine's Qwen-Image 2.1 mapping reads for a picture
-///     (`weights/qwen21_lora_mapping.py`).
-///
-/// The engine's runner knows no such adapter; the run hands it this one in
-/// the place of Krea 2's, for this process only. Gradient checkpointing has
-/// no switch in this transformer; whether a run fits a 48 GB Mac is the
-/// first thing the short trial measures, before Qwen 2.1 is switched on.
+/// Qwen-Image 2.1 adapter over the engine's own model (mflux 0.22.0).
+/// The pack Create runs stays quantized; a LoRA sits on attention and the
+/// image MLP of every block. `QwenImage21Transformer.__call__` runs
+/// `forward_reference`, and that loop calls `mx.eval` after every block,
+/// which drops the backward graph. The training step repeats the uncached
+/// forward without that evaluation and checkpoints each block, so the seven
+/// LoRA targets receive a gradient. After the photos are encoded,
+/// `freeze_base` drops the text encoder, the processor and the VAE. The
+/// free-memory floor is provisional and matches Krea 2; the Mac floor is
+/// `QWEN21_MIN_RAM_GB`. The runner knows no such adapter, so the run hands
+/// it this one in the place of Krea 2's, for this process only.
 const QWEN21_ADAPTER: &str = r#"
+import gc
 import mlx.core as mx
+import mlx.nn.utils
 import numpy as np
+from mlx import nn
 from PIL import Image
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
@@ -912,6 +909,7 @@ from mflux.models.common.lora.mapping.lora_loader import LoRALoader
 from mflux.models.common.training.utils import TrainingUtil
 from mflux.models.qwen21.latent_creator.qwen_image21_latent_creator import QwenImage21LatentCreator
 from mflux.models.qwen21.model.qwen21_transformer.qwen21_layout import QwenImage21Layout
+from mflux.models.qwen21.model.qwen21_transformer.qwen21_transformer_block import Qwen21TransformerBlock
 from mflux.models.qwen21.variants.edit.qwen_image_21_edit import QwenImage21Edit
 from mflux.models.qwen21.weights.qwen21_lora_mapping import Qwen21LoRAMapping
 from mflux.utils.exif_orientation import open_oriented
@@ -925,6 +923,7 @@ def snap32(n):
 class Qwen21TrainingAdapter:
     def __init__(self, *, model_config, quantize, model_path=None):
         self._model_config = ModelConfig.qwen_image_21()
+        self._gradient_checkpointing = False
         self._qwen = QwenImage21Edit(quantize=quantize, model_path=model_path, model_config=self._model_config)
 
     def model(self):
@@ -944,13 +943,28 @@ class Qwen21TrainingAdapter:
         )
 
     def freeze_base(self):
-        self._qwen.vae.freeze()
-        self._qwen.transformer.freeze()
-        if getattr(self._qwen, "text_encoder", None) is not None:
-            self._qwen.text_encoder.freeze()
+        # Encode has finished. Freeze what is still loaded, then drop the
+        # text encoder, the processor and the VAE before gradients exist.
+        for part in (
+            getattr(self._qwen, "vae", None),
+            getattr(self._qwen, "transformer", None),
+            getattr(self._qwen, "text_encoder", None),
+        ):
+            if part is not None:
+                part.freeze()
+        self._qwen.text_encoder = None
+        self._qwen.processor = None
+        cache = getattr(self._qwen, "prompt_cache", None)
+        if cache is not None:
+            cache.clear()
+        self._qwen.vae = None
+        gc.collect()
+        mx.clear_cache()
 
     def set_gradient_checkpointing(self, enabled):
-        pass
+        enabled = bool(enabled)
+        self._gradient_checkpointing = enabled
+        self._qwen.transformer.gradient_checkpointing = enabled
 
     def encode_data(self, *, data_id, image_path, prompt, width, height, input_image_path=None):
         width, height = snap32(width), snap32(height)
@@ -966,8 +980,37 @@ class Qwen21TrainingAdapter:
         h, w = (int(v) for v in np.asarray(cond["grid"]).reshape(-1)[:2])
         layout = QwenImage21Layout.create(cond["slots"], [(1, h, w)], self._qwen.transformer.axes)
         embeds = cond["embeds"]
-        timestep = sigmas[t].reshape(1).astype(embeds.dtype)
-        velocity = self._qwen.transformer(latents_t.astype(embeds.dtype), embeds, timestep, layout, None)
+        # The same cast generate_image uses: 0..1000, then back to 0..1.
+        timestep = (sigmas[t : t + 1] * 1000).astype(embeds.dtype) / 1000
+        transformer = self._qwen.transformer
+        hidden_states = latents_t.astype(embeds.dtype)
+        # Uncached forward_reference. No mx.eval inside the block loop: that
+        # call severs autograd. No cache, no step skip, no padding mask.
+        images = transformer.img_in(hidden_states)
+        text = transformer.txt_in(embeds)
+        x = mx.concatenate(
+            [text, mx.zeros((text.shape[0], layout.target_tokens // 4, text.shape[-1]), dtype=text.dtype)], axis=1
+        )
+        x = x[:, layout.repeat_indices]
+        x[:, layout.image_indices] = images
+        target_mask = layout.target_mask
+        rope = layout.rope
+        timestep_rows = mx.concatenate([timestep.astype(x.dtype).reshape(-1), mx.zeros((1,), dtype=x.dtype)])
+        time = transformer.time_text_embed(timestep_rows, x.dtype)
+        modulation = transformer.modulation(time)
+        for block in transformer.transformer_blocks:
+            if self._gradient_checkpointing:
+                # Default argument binds this block. A bare closure would
+                # recompute every block as the last one on the way back.
+                step = mlx.nn.utils.checkpoint(
+                    block,
+                    lambda x, modulation, block=block: block.forward_reference(x, modulation, target_mask, layout, rope)[0],
+                )
+                x = step(x, modulation)
+            else:
+                x = block.forward_reference(x, modulation, target_mask, layout, rope)[0]
+        scale = Qwen21TransformerBlock.select_rows(transformer.norm_out.linear(nn.silu(time)), target_mask)
+        velocity = transformer.proj_out(transformer.norm_out(x, scale))[:, -layout.target_tokens :]
         return velocity.astype(latents_t.dtype)
 
     def generate_preview_image(self, *, seed, prompt, width, height, steps, image_paths=None):
