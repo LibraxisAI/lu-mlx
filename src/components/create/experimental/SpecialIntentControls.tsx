@@ -750,7 +750,10 @@ function MacTrainControls() {
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    // A fast switch between bases starts a second ask before the first has
+    // answered: only the answer of the base that is picked now may land.
     let live = true
+    setFailed(false)
     getMacTrainStatus(trainBaseId)
       .then((s) => { if (live) setStatus(s) })
       .catch(() => { if (live) setFailed(true) })
@@ -760,7 +763,9 @@ function MacTrainControls() {
   if (failed) {
     return <div className="t-label text-gray-600 text-center" data-testid="mac-train-note">The trainer could not be asked whether it is ready. Restart the app and try again.</div>
   }
-  if (!status) {
+  // The status on screen still belongs to the previous base until the new
+  // answer lands (an older backend sends no `trainBase`: then it stands).
+  if (!status || (status.trainBase && status.trainBase !== trainBaseId)) {
     return <div className="t-label text-gray-600 text-center">Checking the trainer…</div>
   }
   if (status.memoryRefusal) {
@@ -782,18 +787,22 @@ function MacTrainControls() {
   // The inputs stay now; the missing install sits above them with its
   // button, like "Download base files" of the Windows trainer.
   const missing = macTrainMissing(status, trainBaseId)
+  // The pack a run needs is the one of the picked base: Qwen-Image 2.1 never
+  // offers "Install Z-Image Turbo", it opens the Model Manager on image models.
+  const qwen21 = trainBaseId === 'qwenimage21'
+  const installLabel = qwen21 ? 'Get Qwen-Image 2.1' : 'Install Z-Image Turbo'
   return (
     <div className="hub-train" data-testid="mac-train-controls">
       <TrainHead
         now={missing ? 'bases' : 'train'}
-        title={missing ? 'Install Z-Image Turbo' : trainImages.length < MIN_TRAIN_IMAGES ? `Add ${MIN_TRAIN_IMAGES - trainImages.length} more photos` : !triggerWord.trim() ? 'Type a trigger word' : 'Ready to train'}
+        title={missing ? installLabel : trainImages.length < MIN_TRAIN_IMAGES ? `Add ${MIN_TRAIN_IMAGES - trainImages.length} more photos` : !triggerWord.trim() ? 'Type a trigger word' : 'Ready to train'}
         line={`${trainImages.length} of ${maxTrainImages('local')} ${trainKind === 'style' ? 'pictures' : 'photos'}${trainImages.length < MIN_TRAIN_IMAGES ? `, need at least ${MIN_TRAIN_IMAGES}` : ''}.`}
       />
       {missing && (
         <>
           <span className="hub-muted hub-fs-13 max-w-[460px] text-center" data-testid="mac-train-note">{missing}</span>
           <Button size="lg" variant="primary" icon={Download} onClick={() => { setCategoryFilter('image'); setView('models') }}>
-            Install Z-Image Turbo
+            {installLabel}
           </Button>
         </>
       )}
