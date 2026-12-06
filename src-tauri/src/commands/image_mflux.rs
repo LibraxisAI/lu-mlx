@@ -351,9 +351,11 @@ fn venv_python(venv: &Path) -> PathBuf {
 /// The packs, each in a folder of its own. Not the hub cache of the sidecar:
 /// the engine is handed a folder, and a folder is what Remove takes away.
 /// On a Mac it is under the app's data folder and not under its cache, which
-/// the system and cleaning tools empty (`media_store`).
+/// the system and cleaning tools empty (`media_store`). With a models root
+/// it is `<models>/mflux`, once that folder holds the packs or the old place
+/// holds none (`media_store::pick_root`).
 pub(super) fn models_root() -> PathBuf {
-    crate::media_store::active_root(crate::media_store::Store::Mflux)
+    crate::media_store::portable_root(crate::media_store::MlxStore::Mflux)
 }
 
 /// Where what a download or a run leaves behind and nobody reads again goes:
@@ -488,7 +490,15 @@ pub(super) fn missing_files(dir: &Path, manifest: &Manifest) -> Vec<String> {
     manifest
         .files
         .iter()
-        .filter(|f| std::fs::metadata(dir.join(&f.path)).map(|m| m.len()).ok() != Some(f.size))
+        .filter(|f| {
+            let file = dir.join(&f.path);
+            // The size first: it is a `stat`, and it settles almost every
+            // file. A Finder alias that happens to have the size of the file
+            // it stands for is still no part. A file the hub lists as empty
+            // is whole when it is empty.
+            std::fs::metadata(&file).map(|m| m.len()).ok() != Some(f.size)
+                || (f.size > 0 && crate::media_store::not_a_model(&file))
+        })
         .map(|f| f.path.clone())
         .collect()
 }
@@ -526,7 +536,8 @@ fn claims(dir: &Path) -> Vec<String> {
 }
 
 fn lora_present(root: &Path, lora: &Lora) -> bool {
-    std::fs::metadata(lora_dir(root, lora).join(lora.file)).map(|m| m.len()).ok() == Some(lora.bytes)
+    let file = lora_dir(root, lora).join(lora.file);
+    std::fs::metadata(&file).map(|m| m.len()).ok() == Some(lora.bytes) && !crate::media_store::not_a_model(&file)
 }
 
 fn installed_at(root: &Path, id: &str, pack: &Pack) -> bool {

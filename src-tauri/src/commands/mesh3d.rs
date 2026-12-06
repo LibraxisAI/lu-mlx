@@ -160,8 +160,16 @@ fn source_dir(root: &Path) -> PathBuf {
 }
 
 /// `model.ckpt`, `config.yaml` and the encoder's `dino-vitb16/config.json`.
+/// For the app's own engine folder the weights follow the models root
+/// (`<models>/mesh3d`, `media_store::pick_root`); the venv, the source and the
+/// runs stay in `root`. Any other folder (Stable Fast 3D's, a test's) keeps
+/// its own layout.
 pub(crate) fn weights_dir(root: &Path) -> PathBuf {
-    root.join("weights")
+    if root == self::root() {
+        crate::media_store::portable_root(crate::media_store::MlxStore::Mesh3d)
+    } else {
+        root.join("weights")
+    }
 }
 
 /// Where the downloads that are not the weights wait to be unpacked.
@@ -636,7 +644,8 @@ pub fn mesh3d_install(state: &AppState, args: &Value) -> CmdResult {
         return Ok(json!({ "ok": true, "status": "complete", "id": MODEL_ID }));
     }
     let note = if engine_ready_at(&venv_dir(&root)) { "" } else { "incl. the one-time 3D engine" };
-    crate::commands::system::ensure_free_space(&crate::os_paths::data_dir(), MODEL_NAME, bytes_to_fetch(&root), note)
+    // The drive the weights go to: with a models root that is another one.
+    crate::commands::system::ensure_free_space(&weights_dir(&root), MODEL_NAME, bytes_to_fetch(&root), note)
         .map_err(bad_request)?;
     std::fs::create_dir_all(&root).map_err(|e| internal(os_error::english(&e)))?;
     crate::media_store::keep_out_of_backups(&root);

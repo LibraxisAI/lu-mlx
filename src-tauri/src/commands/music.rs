@@ -187,8 +187,15 @@ fn venv_python(venv: &Path) -> PathBuf {
 }
 
 /// What the engine calls its checkpoints folder (`ACESTEP_CHECKPOINTS_DIR`).
+/// For the app's own engine folder the weights follow the models root
+/// (`<models>/acestep`, `media_store::pick_root`); the venv and the runs stay
+/// in `root`. Any other folder (a test's) keeps its own layout.
 fn checkpoints_dir(root: &Path) -> PathBuf {
-    root.join("checkpoints")
+    if root == self::root() {
+        crate::media_store::portable_root(crate::media_store::MlxStore::Acestep)
+    } else {
+        root.join("checkpoints")
+    }
 }
 
 /// The project root of a run (`ACESTEP_PROJECT_ROOT`) and its working
@@ -555,7 +562,8 @@ pub fn music_install(state: &AppState, _args: &Value) -> CmdResult {
     // Before a byte is fetched: a download that dies hours in with a full
     // disk leaves the Mac unusable and nothing to resume from.
     let note = if engine_ready_at(&venv_dir(&root)) { "" } else { "incl. the one-time music engine" };
-    crate::commands::system::ensure_free_space(&crate::os_paths::data_dir(), MODEL_NAME, bytes_to_fetch(&root), note)
+    // The drive the weights go to: with a models root that is another one.
+    crate::commands::system::ensure_free_space(&checkpoints_dir(&root), MODEL_NAME, bytes_to_fetch(&root), note)
         .map_err(bad_request)?;
     // Out of Time Machine before the gigabytes arrive.
     std::fs::create_dir_all(&root).map_err(|e| internal(os_error::english(&e)))?;

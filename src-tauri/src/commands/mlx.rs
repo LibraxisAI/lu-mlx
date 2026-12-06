@@ -67,8 +67,17 @@ fn hf_home_for(models_root: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| mlx_root().join("cache"))
 }
 
+/// [`hf_home_for`] under the rule of every store below the models root:
+/// `<models>/hf-home` once it holds the hub cache or `mlx/cache` holds none,
+/// `mlx/cache` while the models are still there and were not moved
+/// (`media_store::pick_root`). Whole: a sidecar handed half a cache downloads
+/// the other half again.
 fn hf_home() -> PathBuf {
-    hf_home_for(crate::os_paths::configured_models_root())
+    crate::media_store::pick_root(
+        crate::os_paths::configured_models_root().as_deref(),
+        crate::media_store::MlxStore::HfHome.id(),
+        &hf_home_for(None),
+    )
 }
 /// The HuggingFace token the user stored in Settings, held in memory for the
 /// lifetime of the process. `None` until the frontend pushes one.

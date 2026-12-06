@@ -144,7 +144,14 @@ mod runtime {
 
     pub(super) fn ensure_lama_model(root: &Path) -> Result<PathBuf, String> {
         let _guard = LAMA_DOWNLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = root.join("lama");
+        // The weights only follow the models root (`<models>/mlx-lama`), and
+        // only for the app's own engine folder: the venv and the helper stay
+        // in `root`, and a test's folder keeps its own layout.
+        let dir = if root == mlx_root() {
+            crate::media_store::portable_root(crate::media_store::MlxStore::Lama)
+        } else {
+            root.join("lama")
+        };
         let dest = dir.join("big-lama.pt");
         if dest.is_file() {
             if let Ok((len, digest)) = sha256_file(&dest) {

@@ -1384,6 +1384,13 @@ fn scan_gguf_dir(
         if !is_gguf {
             continue;
         }
+        // An AppleDouble shadow (`._model.gguf`, written beside every file on
+        // a drive formatted for Windows), an empty file or a Finder alias has
+        // the ending and no model in it. Listed, it was a card that
+        // llama-server refused with "failed to load model".
+        if crate::media_store::not_a_model(&path) {
+            continue;
+        }
         // Vision projectors live next to their model and are GGUFs too, but
         // they are not chat models. Listing them would put a file in the
         // picker that llama-server cannot serve.
@@ -1434,13 +1441,16 @@ fn scan_gguf_dir(
 
 /// App-owned models directory for the built-in engine. With a configured
 /// models root (config.json `models_root` / `LU_MODELS_ROOT`) this is
-/// `<models_root>/builtin-models`; otherwise the legacy
-/// `{data_dir}/Locally Uncensored/models`. Created on demand so the first
-/// download / scan just works on a fresh box. This is the same path
+/// `<models_root>/builtin-models` once that holds the models or the legacy
+/// folder (`os_paths::builtin_models_dir()`) holds none; while the GGUFs are
+/// still in the legacy folder and were not moved, that folder stays the one
+/// (`media_store::pick_root`), so a models root chosen "for new files only"
+/// hides no installed model. Created on demand so the first download / scan
+/// just works on a fresh box. This is the same path
 /// `detect_model_path("builtin")` returns.
 pub fn builtin_models_dir() -> Result<PathBuf, String> {
     let dir = match crate::os_paths::configured_models_root() {
-        Some(root) => root.join("builtin-models"),
+        Some(root) => crate::media_store::pick_root(Some(&root), "builtin-models", &crate::os_paths::builtin_models_dir()),
         None => {
             // A phone has no HOME and no XDG folders, so `dirs` answers None there
             // and this check would refuse every model command. The phone folder

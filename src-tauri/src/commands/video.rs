@@ -897,12 +897,14 @@ fn run_steps(c: &CatalogEntry, steps: Option<u32>) -> Result<Option<u32>, String
 // ── Filesystem layout ─────────────────────────────────────────────────
 
 pub(crate) fn models_root() -> PathBuf {
-    // Configured models root (config.json `models_root` / LU_MODELS_ROOT)
-    // wins — video weights are tens of GB and belong on the external volume
-    // next to the image models. Default falls back to media_store::active_root.
-    crate::os_paths::configured_models_root()
-        .map(|r| r.join("mlx-video"))
-        .unwrap_or_else(|| crate::media_store::active_root(crate::media_store::Store::Video))
+    // Configured models root (config.json `models_root` / LU_MODELS_ROOT):
+    // video weights are tens of GB and belong on the external volume next to
+    // the image models. `<models>/mlx-video` once it holds the models or the
+    // old place (media_store::active_root) holds none; until a move, a store
+    // with models in the old place goes on being read there, whole
+    // (`media_store::pick_root`). Before this, a models root set "for new
+    // files only" hid every installed video model at once.
+    crate::media_store::portable_root(crate::media_store::MlxStore::Video)
 }
 
 pub(crate) fn outputs_root() -> PathBuf {
