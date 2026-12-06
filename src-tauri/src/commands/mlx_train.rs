@@ -986,7 +986,7 @@ class Qwen21TrainingAdapter:
 
     def encode_data(self, *, data_id, image_path, prompt, width, height, input_image_path=None):
         width, height = snap32(width), snap32(height)
-        image = open_oriented(image_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        image = open_oriented(image_path).convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
         pixels = mx.array(np.asarray(image).astype(np.float32) / 127.5 - 1).transpose(2, 0, 1)[None]
         clean = QwenImage21LatentCreator.pack_latents(self._qwen.vae.encode(pixels)).astype(mx.float32)
         embeds, slots = self._qwen._encode_prompt(prompt, [])
@@ -2252,5 +2252,13 @@ mod tests {
     fn quitting_and_starting_the_app_end_a_training() {
         assert!(include_str!("../state.rs").contains("crate::commands::mlx::train::stop();"));
         assert!(include_str!("../lib.rs").contains("commands::mlx::train::reap_orphaned_run()"));
+    }
+
+    #[test]
+    fn qwen21_adapter_encodes_rgba_for_the_four_channel_vae() {
+        // QwenImage21VAE.encoder.conv_in has weight shape (96, 3, 3, 4) in mflux 0.22.0
+        // (matching QwenImage21Edit.generate_image). Passing RGB crashes mx.conv2d at step 0.
+        assert!(QWEN21_ADAPTER.contains("open_oriented(image_path).convert(\"RGBA\")"));
+        assert!(!QWEN21_ADAPTER.contains("open_oriented(image_path).convert(\"RGB\")"));
     }
 }
