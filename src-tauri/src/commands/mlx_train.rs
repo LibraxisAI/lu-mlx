@@ -410,7 +410,16 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
 
 // ── The photos ────────────────────────────────────────────────────────
 
-/// What a photo is, read from its first bytes.
+/// The 16-byte header of a macOS Finder alias (`book` then `mark`). An alias
+/// is a pointer the Finder wrote, not the photo.
+const FINDER_ALIAS: &[u8] = b"book\0\0\0\0mark\0\0\0\0";
+
+/// How long `/usr/bin/sips` may take to turn one photo into a JPEG.
+#[cfg(target_os = "macos")]
+const SIPS_LIMIT: Duration = Duration::from_secs(60);
+
+/// What a photo is, read from its first bytes. PNG, JPG and WebP stay on
+/// the zero-process path; anything else is a conversion on a Mac.
 fn photo_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
@@ -423,6 +432,35 @@ fn photo_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The file stem: the first 12 bytes of the SHA-256 of the original bytes,
+/// so the same drop twice is one photo. A conversion keeps this stem, not a
+/// hash of the JPEG `sips` wrote.
+fn photo_stem(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The name in an error, quoted, or "The photo". Control characters are
+/// dropped and the rest is capped, and the result is never a path.
+fn photo_label(name: Option<&str>) -> String {
+    const MAX_CHARS: usize = 120;
+    let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "The photo".to_string();
+    };
+    let mut clean = String::new();
+    for ch in name.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        clean.push(ch);
+        if clean.chars().count() >= MAX_CHARS {
+            break;
+        }
+    }
+    let clean = clean.trim();
+    if clean.is_empty() { "The photo".to_string() } else { format!("\"{clean}\"") }
+}
+
 fn set_dir(root: &Path, set: &str) -> Result<PathBuf, String> {
     let set = crate::commands::trainer::sanitize_component(set);
     if set.is_empty() {
@@ -432,27 +470,133 @@ fn set_dir(root: &Path, set: &str) -> Result<PathBuf, String> {
 }
 
 /// Write one photo and its caption into a set. The name is the hash of the
-/// photo, so the same photo twice is one photo, and two photos whose names
-/// differ only in characters a file name cannot hold stay two.
-fn stage_in(dir: &Path, bytes: &[u8], caption: &str) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+/// original bytes, so the same photo twice is one photo. `name` is only the
+/// words in an error. PNG, JPG and WebP are stored as they arrived. On a Mac
+/// any other file is turned into a JPEG first; elsewhere it is refused.
+fn stage_photo(dir: &Path, bytes: &[u8], caption: &str, name: Option<&str>) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("The photo is empty.".to_string());
     }
     if bytes.len() > MAX_PHOTO_BYTES {
         return Err("The photo is larger than 40 MB.".to_string());
     }
-    let ext = photo_ext(bytes).ok_or("The photo is not a PNG, JPG or WebP file.")?;
-    if count_photos(dir) >= MAX_PHOTOS {
-        return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+    let label = photo_label(name);
+    if bytes.starts_with(FINDER_ALIAS) {
+        return Err(format!("{label} is a macOS Finder alias, not the image itself. Add the original photo."));
     }
-    let stem: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    if let Some(ext) = photo_ext(bytes) {
+        if count_photos(dir) >= MAX_PHOTOS {
+            return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+        }
+        return write_staged(dir, &photo_stem(bytes), ext, bytes, caption);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if count_photos(dir) >= MAX_PHOTOS {
+            return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+        }
+        let stem = photo_stem(bytes);
+        let jpeg = sips_to_jpeg(dir, bytes, &stem, &label)?;
+        return write_staged(dir, &stem, "jpg", &jpeg, caption);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = label;
+        Err("The photo is not a PNG, JPG or WebP file.".to_string())
+    }
+}
+
+/// The three-argument entry the tests call, with no display name.
+#[cfg(test)]
+fn stage_in(dir: &Path, bytes: &[u8], caption: &str) -> Result<String, String> {
+    stage_photo(dir, bytes, caption, None)
+}
+
+fn write_staged(dir: &Path, stem: &str, ext: &str, bytes: &[u8], caption: &str) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder for the photos: {}", os_error::english(&e)))?;
-    std::fs::write(dir.join(format!("{stem}.{ext}")), bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
+    let photo = dir.join(format!("{stem}.{ext}"));
+    std::fs::write(&photo, bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
     // The engine pairs every photo with the text file of the same name, and
     // a photo without one is not trained on.
-    std::fs::write(dir.join(format!("{stem}.txt")), caption.trim()).map_err(|e| format!("Could not write the caption: {}", os_error::english(&e)))?;
+    std::fs::write(photo.with_extension("txt"), caption.trim()).map_err(|e| format!("Could not write the caption: {}", os_error::english(&e)))?;
     Ok(format!("{stem}.{ext}"))
+}
+
+/// A file removed when this value is dropped, including on an early return.
+#[cfg(target_os = "macos")]
+struct ScratchFile(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Turn bytes `sips` understands into JPEG bytes. The temps live in the set
+/// folder and are removed on every exit. A failure is the one sentence, with
+/// no text from `sips` itself.
+#[cfg(target_os = "macos")]
+fn sips_to_jpeg(dir: &Path, bytes: &[u8], stem: &str, label: &str) -> Result<Vec<u8>, String> {
+    let fail = || format!("{label} could not be converted to JPG. It may be damaged. Export it as JPG or PNG and add it again.");
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder for the photos: {}", os_error::english(&e)))?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let input = ScratchFile(dir.join(format!(".{stem}.{id}.sips-in")));
+    let output = ScratchFile(dir.join(format!(".{stem}.{id}.sips-out.jpg")));
+    std::fs::write(&input.0, bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
+    let mut cmd = Command::new("/usr/bin/sips");
+    cmd.arg("-s")
+        .arg("format")
+        .arg("jpeg")
+        .arg("-s")
+        .arg("formatOptions")
+        .arg("95")
+        .arg(&input.0)
+        .arg("--out")
+        .arg(&output.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::debug!("photo conversion: {}", os_error::english(&e));
+            return Err(fail());
+        }
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= SIPS_LIMIT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::debug!("photo conversion timed out");
+                return Err(fail());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::debug!("photo conversion: {}", os_error::english(&e));
+                return Err(fail());
+            }
+        }
+    };
+    if !status.success() {
+        return Err(fail());
+    }
+    let jpeg = match std::fs::read(&output.0) {
+        Ok(jpeg) => jpeg,
+        Err(e) => {
+            tracing::debug!("photo conversion: {}", os_error::english(&e));
+            return Err(fail());
+        }
+    };
+    if jpeg.is_empty() || !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err(fail());
+    }
+    Ok(jpeg)
 }
 
 fn count_photos(dir: &Path) -> usize {
@@ -475,13 +619,16 @@ struct StageArgs {
     /// The photo as base64, without a `data:` prefix.
     data: String,
     caption: String,
+    /// The original file name, quoted in an error and never used as a path.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 pub fn train_stage(_state: &AppState, args: &Value) -> CmdResult {
     let a: StageArgs = serde_json::from_value(args.clone()).map_err(|e| bad_request(e.to_string()))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(a.data.as_bytes()).map_err(|_| bad_request("The photo could not be read."))?;
     let dir = set_dir(&mflux::models_root(), &a.set).map_err(bad_request)?;
-    let staged = stage_in(&dir, &bytes, &a.caption).map_err(bad_request)?;
+    let staged = stage_photo(&dir, &bytes, &a.caption, a.name.as_deref()).map_err(bad_request)?;
     Ok(json!({ "staged": staged }))
 }
 
