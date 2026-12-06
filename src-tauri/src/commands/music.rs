@@ -214,8 +214,10 @@ fn hf_home(root: &Path) -> PathBuf {
 
 /// Where the tracks are kept, beside the videos and the images of the Mac,
 /// and served by `read_media_file` like them.
+/// On a Mac with a storage folder, `<folder>/Gallery/music` once the tracks
+/// are there or the old folder is empty (`storage::gallery_dir`).
 pub(crate) fn outputs_root() -> PathBuf {
-    crate::os_paths::config_root().join("music")
+    crate::commands::storage::gallery_dir("music", crate::os_paths::config_root().join("music"))
 }
 
 /// Where the pid of a running track is noted, for the start after a session

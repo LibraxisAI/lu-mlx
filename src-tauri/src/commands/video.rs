@@ -907,8 +907,11 @@ pub(crate) fn models_root() -> PathBuf {
     crate::media_store::portable_root(crate::media_store::MlxStore::Video)
 }
 
+/// Where the clips are kept. On a Mac with a storage folder,
+/// `<folder>/Gallery/videos` once the clips are there or the old folder is
+/// empty (`storage::gallery_dir`).
 pub(crate) fn outputs_root() -> PathBuf {
-    crate::os_paths::config_root().join("videos")
+    crate::commands::storage::gallery_dir("videos", crate::os_paths::config_root().join("videos"))
 }
 
 fn model_dir(id: &str) -> PathBuf {

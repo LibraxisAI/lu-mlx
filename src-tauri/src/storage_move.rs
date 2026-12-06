@@ -16,10 +16,20 @@
 //! * Nothing else is deleted. Folders that are empty after the move stay, and a
 //!   file whose original cannot be removed (in use) has its new copy taken back,
 //!   so it is in exactly one place, the old one, and the report names it.
+//!   The one exception is asked for by name ([`leave_link`]): a gallery
+//!   folder of the Mac that a move left without a single file gives its
+//!   empty folders up for a link to the new place.
 //! * The space is checked before the first file moves ([`plan_tree`] says how
 //!   much has to cross drives), by the caller, against the target drive.
 //! * Cancel stops between files and inside a copy; a copy that was cut short is
 //!   only ever the `.lu-part` file LU itself wrote.
+//! * A link is never followed. A folder that is a link itself is not moved at
+//!   all (it is somebody's way into another folder, not a folder of LU's). A
+//!   link inside the folder is made again at the new place, pointing where it
+//!   pointed (an absolute one into the folder itself pointing into the new
+//!   place), and the old link goes; what it points at is never read, copied
+//!   or deleted. The hub cache of the Mac is built of such links
+//!   (`snapshots/<rev>/<file>` → `blobs/<hash>`).
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -112,6 +122,11 @@ pub fn is_within(inner: &Path, outer: &Path) -> bool {
     }
 }
 
+/// `path` is a link itself (not a folder or a file reached through one).
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
 fn files_below(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
     walkdir::WalkDir::new(root)
         .follow_links(false)
@@ -125,7 +140,7 @@ fn files_below(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
 /// empty plan.
 pub fn plan_tree(from: &Path, to: &Path) -> TreePlan {
     let mut plan = TreePlan { same_volume: same_volume(from, to), ..TreePlan::default() };
-    if !from.is_dir() {
+    if !from.is_dir() || is_link(from) {
         return plan;
     }
     for entry in files_below(from) {
@@ -245,7 +260,8 @@ fn move_file_with(
         return Ok(FileMove::Moved(meta.len()));
     }
     if meta.file_type().is_symlink() {
-        return Err("a link, which LU does not carry to another drive".to_string());
+        // Made again at the new place as it was, and never followed.
+        return move_link(from, to, &[], Path::new(""));
     }
     let mut part = to.as_os_str().to_os_string();
     part.push(PART_SUFFIX);
@@ -284,6 +300,81 @@ fn move_file_with(
     Ok(FileMove::Moved(meta.len()))
 }
 
+/// Carry the link `link` to `to`: a link with the same target is made at the
+/// new place and only then the old link goes, so there is no moment in which
+/// it is in neither place. An absolute target inside one of `old_roots` (the
+/// folder that moves, by any of its spellings) is rewritten into `new_root`;
+/// a relative target, and an absolute one somewhere else, stay as they are.
+/// The target is never read, copied or deleted.
+#[cfg(unix)]
+fn move_link(link: &Path, to: &Path, old_roots: &[&Path], new_root: &Path) -> Result<FileMove, String> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Ok(FileMove::Kept);
+    }
+    let len = std::fs::symlink_metadata(link).map_err(|e| os_error::io_english(&e))?.len();
+    let target = std::fs::read_link(link).map_err(|e| os_error::io_english(&e))?;
+    let target = match old_roots.iter().find_map(|old| target.strip_prefix(old).ok()) {
+        Some(rest) if target.is_absolute() => new_root.join(rest),
+        _ => target,
+    };
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("LU cannot create {}: {}", parent.display(), os_error::io_english(&e)))?;
+    }
+    std::os::unix::fs::symlink(&target, to).map_err(|e| format!("the link could not be made again: {}", os_error::io_english(&e)))?;
+    if let Err(e) = std::fs::remove_file(link) {
+        // The old link stays; the new one goes again, so it is in one place.
+        let _ = std::fs::remove_file(to);
+        return Err(format!("it is in use and stays where it was ({})", os_error::io_english(&e)));
+    }
+    Ok(FileMove::Moved(len))
+}
+
+#[cfg(not(unix))]
+fn move_link(_link: &Path, _to: &Path, _old_roots: &[&Path], _new_root: &Path) -> Result<FileMove, String> {
+    // Making a link on Windows needs a right most accounts do not have.
+    Err("a link, which LU does not carry to another drive".to_string())
+}
+
+/// After a move that left `from` without a single file: its empty folders go
+/// and a link to `to` takes its place, so a path that names the old place
+/// (the gallery's history keeps absolute paths) still leads to the file.
+/// Nothing happens when a file is left in `from`, when `from` is gone or a
+/// link already, or where links cannot be made. Returns whether the link is
+/// there. Only empty folders are removed: `remove_dir` refuses any other.
+#[cfg(unix)]
+pub fn leave_link(from: &Path, to: &Path) -> bool {
+    if !from.is_dir() || is_link(from) || !to.is_dir() || files_below(from).next().is_some() {
+        return false;
+    }
+    let dirs: Vec<PathBuf> = walkdir::WalkDir::new(from)
+        .follow_links(false)
+        .contents_first(true)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_dir())
+        .map(|e| e.into_path())
+        .collect();
+    for dir in dirs {
+        if let Err(e) = std::fs::remove_dir(&dir) {
+            tracing::warn!(target: "storage", "{} stays as a folder: {}", dir.display(), os_error::io_english(&e));
+            return false;
+        }
+    }
+    match std::os::unix::fs::symlink(to, from) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(target: "storage", "no link from {} to {}: {}", from.display(), to.display(), os_error::io_english(&e));
+            false
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn leave_link(_from: &Path, _to: &Path) -> bool {
+    false
+}
+
 /// Move everything below `from` into `to`, keeping the layout. `progress`
 /// gets the bytes done so far and the file being moved.
 pub fn move_tree(
@@ -293,7 +384,8 @@ pub fn move_tree(
     progress: &mut dyn FnMut(u64, &Path),
 ) -> TreeReport {
     let mut report = TreeReport::default();
-    if !from.is_dir() {
+    // A folder that is a link is not walked: its files are another folder's.
+    if !from.is_dir() || is_link(from) {
         return report;
     }
     if is_within(to, from) || is_within(from, to) {
@@ -302,6 +394,9 @@ pub fn move_tree(
     }
     // The list first: the walk must not see the files it is moving away.
     let files: Vec<PathBuf> = files_below(from).map(|e| e.into_path()).collect();
+    // An absolute link into the folder may name it by its real path too.
+    let from_real = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+    let old_roots: [&Path; 2] = [from, &from_real];
     let mut done: u64 = 0;
     for file in files {
         if cancel.load(Ordering::SeqCst) {
@@ -315,7 +410,20 @@ pub fn move_tree(
             done += n;
             progress(done, &file);
         };
-        match move_file(&file, &target, cancel, &mut tick) {
+        let moved = if cfg!(unix) && is_link(&file) {
+            // On one drive too: a rename would keep an absolute link into the
+            // folder pointing at the place it leaves. (Windows keeps the
+            // rename of `move_file`: making a link there needs a right most
+            // accounts do not have.)
+            move_link(&file, &target, &old_roots, to).inspect(|m| {
+                if let FileMove::Moved(bytes) = m {
+                    tick(*bytes);
+                }
+            })
+        } else {
+            move_file(&file, &target, cancel, &mut tick)
+        };
+        match moved {
             Ok(FileMove::Moved(bytes)) => {
                 report.moved_files += 1;
                 report.moved_bytes += bytes;

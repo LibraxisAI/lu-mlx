@@ -190,8 +190,10 @@ fn run_pid_file(root: &Path) -> PathBuf {
 }
 
 /// Where the models are kept, beside the images, the videos and the tracks.
+/// On a Mac with a storage folder, `<folder>/Gallery/3d` once the models are
+/// there or the old folder is empty (`storage::gallery_dir`).
 pub(crate) fn outputs_root() -> PathBuf {
-    crate::os_paths::config_root().join("3d")
+    crate::commands::storage::gallery_dir("3d", crate::os_paths::config_root().join("3d"))
 }
 
 fn ensure_apple_silicon() -> Result<(), String> {

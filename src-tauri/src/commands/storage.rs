@@ -21,6 +21,15 @@
 //! * `Runtime`: the voice engine, the read-aloud voices and LU's Python
 //!   (`runtime_root`), which must not sit inside the model folder (its scan).
 //!
+//! On a Mac the engines are not ComfyUI but MLX, and they have stores of
+//! their own (`media_store::MlxStore`): the image packs, the video models,
+//! the hub cache, the LoRAs and the weights of Erase, music and 3D. Choosing
+//! the folder writes `models_root` (`<folder>/Models`) as well, each store
+//! follows it into `<folder>/Models/<store>` by the rule of
+//! `media_store::pick_root`, and the gallery of the Mac (stills, clips,
+//! tracks, 3D models) goes into `<folder>/Gallery/<sub>` by the same rule
+//! ([`gallery_dir`]).
+//!
 //! Choosing the folder changes where NEW files go. Moving what is there is a
 //! second, explicit step ([`storage_apply`] with `move_files`), and it follows
 //! the rules of `storage_move`: a move and not a copy, the space checked
@@ -50,6 +59,10 @@ pub const GALLERY_KEY: &str = "comfy_output_dir";
 /// computer (`shared_folder.rs` says why).
 pub const SHARED_KEY: &str = "storage_shared";
 
+/// The models root of the Mac's engines (`os_paths::configured_models_root`).
+/// Written by [`choose_in`] on a Mac only, in lockstep with the model folder.
+pub const MODELS_ROOT_KEY: &str = "models_root";
+
 pub const MODELS_SUB: &str = "Models";
 pub const GALLERY_SUB: &str = "Gallery";
 pub const RUNTIME_SUB: &str = "Runtime";
@@ -57,6 +70,12 @@ pub const RUNTIME_SUB: &str = "Runtime";
 /// Free space a move leaves on the drive, at least: the system and the next
 /// download need room too.
 const SPARE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How the image sidecar of the Mac is named in the list of what a move stops.
+const IMAGE_ENGINE: &str = "the image engine";
+
+/// The four gallery folders of the Mac, as they are named below `Gallery`.
+const GALLERY_SUBS: [&str; 4] = ["images", "videos", "music", "3d"];
 
 static MOVING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -133,6 +152,56 @@ fn write_keys(config: &Path, values: &[(&str, serde_json::Value)]) -> Result<(),
     })
 }
 
+/// `<storage_root>/Gallery` for the Mac's gallery, or None: no folder chosen,
+/// or a folder shared with other computers (W69), whose gallery stays on
+/// this one.
+fn mac_gallery_root(json: &serde_json::Value) -> Option<PathBuf> {
+    if json.get(SHARED_KEY).and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    path_key(json, STORAGE_ROOT_KEY).map(|root| root.join(GALLERY_SUB))
+}
+
+/// Where a gallery folder of the Mac (`images`, `videos`, `music`, `3d`) is
+/// read and written. With a storage folder chosen (and not shared) that is
+/// `<folder>/Gallery/<sub>` once it holds files or `legacy` holds none, and
+/// `legacy` while its files were not moved: whole, never half here and half
+/// there (`media_store::pick_root`). On Windows and Linux, and without a
+/// storage folder, it is `legacy` as it always was. The four output roots
+/// (`mlx::images_root`, `video::outputs_root`, `music::outputs_root`,
+/// `mesh3d::outputs_root`) ask here and stay the one truth.
+pub(crate) fn gallery_dir(sub: &str, legacy: PathBuf) -> PathBuf {
+    if !cfg!(target_os = "macos") {
+        return legacy;
+    }
+    match mac_gallery_root(&read_json(&crate::os_paths::app_config_json())) {
+        Some(gallery) => crate::media_store::pick_root(Some(&gallery), sub, &legacy),
+        None => legacy,
+    }
+}
+
+/// The four gallery folders of the Mac where they are now, by sub.
+fn mac_gallery_now() -> Vec<(String, PathBuf)> {
+    GALLERY_SUBS
+        .iter()
+        .zip([
+            crate::commands::mlx::images_root(),
+            crate::commands::video::outputs_root(),
+            crate::commands::music::outputs_root(),
+            crate::commands::mesh3d::outputs_root(),
+        ])
+        .map(|(sub, dir)| (sub.to_string(), dir))
+        .collect()
+}
+
+/// Every store of the Mac's engines where it is now, by its id.
+fn mac_stores_now() -> Vec<(String, PathBuf)> {
+    crate::media_store::MlxStore::ALL
+        .iter()
+        .map(|store| (store.id().to_string(), crate::media_store::portable_root(*store)))
+        .collect()
+}
+
 // ── drives ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -176,7 +245,8 @@ pub fn drive_of(path: &Path) -> Option<Drive> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Place {
-    /// `models`, `comfyModels`, `gallery`, `runtime`.
+    /// `models`, `comfyModels`, `gallery`, `runtime`; on a Mac `models`,
+    /// `mlx:<store>` for each store of its engines, `gallery`, `runtime`.
     pub id: String,
     pub path: String,
     pub drive: Option<Drive>,
@@ -192,6 +262,12 @@ pub struct StorageStatus {
     /// The ComfyUI install LU uses, if it knows one on this machine.
     pub comfy_path: Option<String>,
     pub comfy_downloads_in_model_folder: bool,
+    /// This machine runs the Mac's MLX engines, so their stores and its
+    /// gallery are places.
+    pub mlx_here: bool,
+    /// `models_root` in `config.json`, where the stores of the Mac's engines
+    /// go.
+    pub models_root: Option<String>,
     pub places: Vec<Place>,
     pub moving: bool,
     /// W69: the folder is marked as shared with other computers.
@@ -248,6 +324,16 @@ fn status_now(app: &AppHandle, state: &AppState) -> StorageStatus {
         places.push(place("comfyModels", &downloads));
         places.push(place("gallery", &user.output_dir_or(comfy)));
     }
+    let mlx_here = cfg!(target_os = "macos");
+    if mlx_here {
+        for (id, dir) in mac_stores_now() {
+            places.push(place(&format!("mlx:{id}"), &dir));
+        }
+        // The folder above the stills: `<folder>/Gallery` once the gallery
+        // lives in the storage folder, the app's config folder before.
+        let images = crate::commands::mlx::images_root();
+        places.push(place("gallery", images.parent().unwrap_or(&images)));
+    }
     let defaults = crate::commands::runtime_folder::defaults(app);
     if let Some(voice) = runtime_root::current(Kind::Voice, &runtime_root::roots(), &defaults) {
         let shown = voice.parent().map(Path::to_path_buf).unwrap_or(voice);
@@ -262,6 +348,8 @@ fn status_now(app: &AppHandle, state: &AppState) -> StorageStatus {
         comfy_here: crate::commands::process::comfy_supported_here(),
         comfy_path: comfy.map(|p| p.to_string_lossy().to_string()),
         comfy_downloads_in_model_folder: json.get(COMFY_DOWNLOADS_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
+        mlx_here,
+        models_root: path_key(&json, MODELS_ROOT_KEY).map(|p| p.to_string_lossy().to_string()),
         places,
         moving: MOVING.load(Ordering::SeqCst),
         example: example_root().to_string(),
@@ -293,9 +381,11 @@ pub async fn storage_status(app: AppHandle) -> Result<StorageStatus, String> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemPlan {
-    /// `luEngine`, `modelFolder`, `comfy:<key>`, `gallery`, `runtime:<kind>`.
+    /// `luEngine`, `modelFolder`, `comfy:<key>`, `gallery`, `runtime:<kind>`;
+    /// on a Mac also `mlx:<store>` and `gallery:<sub>`.
     pub id: String,
-    /// `models`, `comfyModels`, `gallery`, `runtime`: the row it belongs to.
+    /// `models`, `comfyModels`, `mlxModels`, `gallery`, `runtime`: the row it
+    /// belongs to, in that order.
     pub group: String,
     pub from: String,
     pub to: String,
@@ -421,6 +511,102 @@ pub fn items_for(
     Ok(out)
 }
 
+/// `path` with its nearest existing folder followed through every link, for
+/// comparing a folder with one that may not exist yet. On a Mac `/var` and
+/// `/tmp` are links themselves, and an external drive can be reached by more
+/// than one name.
+fn real_path(path: &Path) -> PathBuf {
+    let Some(existing) = path.ancestors().find(|p| p.exists()) else { return path.to_path_buf() };
+    let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
+    std::fs::canonicalize(existing).map(|real| real.join(rest)).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The Mac's own folders to move for `root`, appended to what [`items_for`]
+/// plans: each store of its engines into `<root>/Models/<store>` (group
+/// `mlxModels`), and, unless the folder is shared (W69), each gallery folder
+/// into `<root>/Gallery/<sub>` (group `gallery`). A folder that is a link
+/// itself (a gallery folder left behind as a link by an earlier move), or
+/// that is already at or inside its new place, is not planned. Pure, for the
+/// tests: every place is handed in.
+pub fn mac_items_for(
+    root: &Path,
+    stores: &[(String, PathBuf)],
+    gallery: &[(String, PathBuf)],
+    shared: bool,
+) -> Result<Vec<ItemPlan>, String> {
+    let models = root.join(MODELS_SUB);
+    let mut wanted: Vec<(String, &str, &Path, PathBuf)> =
+        stores.iter().map(|(id, from)| (format!("mlx:{id}"), "mlxModels", from.as_path(), models.join(id))).collect();
+    if !shared {
+        wanted.extend(gallery.iter().map(|(sub, from)| (format!("gallery:{sub}"), "gallery", from.as_path(), root.join(GALLERY_SUB).join(sub))));
+    }
+    let mut out = Vec::new();
+    let mut sources: Vec<PathBuf> = Vec::new();
+    for (id, group, from, to) in wanted {
+        let is_link = std::fs::symlink_metadata(from).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        if is_link || !from.is_dir() || storage_move::is_within(from, &to) || storage_move::is_within(&real_path(from), &real_path(&to)) {
+            continue;
+        }
+        sources.push(from.to_path_buf());
+        let plan = storage_move::plan_tree(from, &to);
+        if plan.files == 0 && plan.conflicts == 0 {
+            continue;
+        }
+        out.push(ItemPlan {
+            id,
+            group: group.to_string(),
+            from: from.to_string_lossy().to_string(),
+            to: to.to_string_lossy().to_string(),
+            plan,
+        });
+    }
+    if let Some(src) = sources.iter().find(|s| storage_move::is_within(root, s)) {
+        return Err(format!("{} is inside {}, which is one of the folders that move. Choose a folder outside of it.", root.display(), src.display()));
+    }
+    Ok(out)
+}
+
+/// `items` with the Mac's items in their rows: after the models and the
+/// gallery of ComfyUI, before the runtime. A store that lies inside a folder
+/// that moves already (an earlier models root that is also the model folder
+/// of Settings) goes with that folder and is not counted a second time.
+fn with_mac_items(items: Vec<ItemPlan>, mac: Vec<ItemPlan>) -> Vec<ItemPlan> {
+    let (runtime, mut out): (Vec<ItemPlan>, Vec<ItemPlan>) = items.into_iter().partition(|i| i.group == "runtime");
+    let carried: Vec<PathBuf> = out.iter().map(|i| PathBuf::from(&i.from)).collect();
+    out.extend(mac.into_iter().filter(|m| !carried.iter().any(|c| storage_move::is_within(Path::new(&m.from), c))));
+    out.extend(runtime);
+    out
+}
+
+/// Why a move cannot start on a Mac right now: an engine of the Mac is at
+/// work on files that would move. In the words of the blocker line.
+fn mlx_busy_reason(state: &AppState) -> Option<String> {
+    let installs = [
+        state.install_mlx_diffusion(),
+        state.install_mlx_image_model(),
+        state.install_mlx_video(),
+        state.install_video_model(),
+        state.install_music(),
+        state.install_mesh3d(),
+    ];
+    let reason = if crate::commands::mlx::train::busy() {
+        "A character is being trained on this Mac. Let the training finish or stop it, then move the files."
+    } else if crate::commands::mlx::image_busy() {
+        "An image is being made. Let it finish or cancel it, then move the files."
+    } else if state.video_process().lock().map(|child| child.is_some()).unwrap_or(true) {
+        "A video is being made. Let it finish or cancel it, then move the files."
+    } else if crate::commands::music::busy() {
+        "A track is being made. Let it finish or cancel it, then move the files."
+    } else if crate::commands::mesh3d::busy() {
+        "A 3D model is being made. Let it finish or cancel it, then move the files."
+    } else if installs.iter().any(|slot| slot.is_running()) {
+        "An engine or a model is installing on this Mac. Let it finish or stop it in the Model Manager, then move the files."
+    } else {
+        return None;
+    };
+    Some(reason.to_string())
+}
+
 /// The engines that hold files open, and whether LU can stop them itself.
 fn running(state: &AppState) -> (Vec<String>, Option<String>) {
     let mut stops = Vec::new();
@@ -445,6 +631,16 @@ fn running(state: &AppState) -> (Vec<String>, Option<String>) {
     }
     if blocker.is_none() {
         blocker = crate::commands::runtime_folder::busy_reason(state).map(str::to_string);
+    }
+    if cfg!(target_os = "macos") {
+        if blocker.is_none() {
+            blocker = mlx_busy_reason(state);
+        }
+        // The sidecar holds the hub cache it was started with, and that
+        // cache is one of the folders that move.
+        if crate::commands::mlx::sidecar_alive() {
+            stops.push(IMAGE_ENGINE.to_string());
+        }
     }
     if MOVING.load(Ordering::SeqCst) {
         blocker = Some("A move is already running.".to_string());
@@ -508,6 +704,8 @@ fn plan_now(app: &AppHandle, state: &AppState, raw_root: &str, shared: Option<bo
         &runtime_found,
     )?;
     let items = if shared { shared_items(items, &shared_gallery(&root, &this_machine_folder())) } else { items };
+    let mac = cfg!(target_os = "macos");
+    let items = if mac { with_mac_items(items, mac_items_for(&root, &mac_stores_now(), &mac_gallery_now(), shared)?) } else { items };
     let cross_bytes: u64 = items.iter().map(|i| i.plan.cross_bytes).sum();
     let drive = drive_of(&root);
     let enough_space = drive.as_ref().map(|d| d.free >= cross_bytes.saturating_add(SPARE_BYTES)).unwrap_or(true);
@@ -515,9 +713,14 @@ fn plan_now(app: &AppHandle, state: &AppState, raw_root: &str, shared: Option<bo
     Ok(StoragePlan {
         root: root.to_string_lossy().to_string(),
         models_dir: root.join(MODELS_SUB).to_string_lossy().to_string(),
-        gallery_dir: comfy.as_ref().map(|_| {
-            if shared { shared_gallery(&root, &this_machine_folder()) } else { root.join(GALLERY_SUB) }.to_string_lossy().to_string()
-        }),
+        gallery_dir: if mac {
+            // The Mac's gallery stays on this computer when the folder is shared.
+            (!shared).then(|| root.join(GALLERY_SUB).to_string_lossy().to_string())
+        } else {
+            comfy.as_ref().map(|_| {
+                if shared { shared_gallery(&root, &this_machine_folder()) } else { root.join(GALLERY_SUB) }.to_string_lossy().to_string()
+            })
+        },
         runtime_dir: root.join(RUNTIME_SUB).to_string_lossy().to_string(),
         items,
         cross_bytes,
@@ -561,6 +764,9 @@ pub struct StorageApplied {
     pub models_dir: String,
     pub gallery_dir: Option<String>,
     pub runtime_dir: String,
+    /// `models_root` as `config.json` has it after the choice (a Mac writes
+    /// `<folder>/Models`), or None.
+    pub models_root: Option<String>,
     pub moved: Vec<ItemReport>,
     pub runtime: Vec<runtime_root::MoveOutcome>,
     /// What LU stopped for the move; each starts again when it is next used.
@@ -646,6 +852,13 @@ pub fn choose_in(
         (custom_models::REMEMBERED_ROOT_KEY, s(&models)),
         (SHARED_KEY, serde_json::json!(shared)),
     ];
+    // The Mac's engines read their stores below the models root, which goes
+    // with the model folder. On Windows and Linux this choice never writes
+    // it: there only the built-in engine reads it, and its folder is the
+    // model folder above already.
+    if cfg!(target_os = "macos") {
+        values.push((MODELS_ROOT_KEY, s(&models)));
+    }
     if let Some(g) = &gallery {
         values.push((COMFY_DOWNLOADS_KEY, serde_json::json!(true)));
         values.push((GALLERY_KEY, s(g)));
@@ -700,6 +913,10 @@ pub async fn storage_apply(
         }
     }
     let comfy_here = local_comfy(&state).is_some();
+    let mac = cfg!(target_os = "macos");
+    // Where the image sidecar's hub cache is before the choice: a choice that
+    // changes it needs the sidecar started again on the new one.
+    let hf_before = crate::media_store::portable_root(crate::media_store::MlxStore::HfHome);
     let root_path = PathBuf::from(&plan.root);
     let chosen = {
         let root_path = root_path.clone();
@@ -718,14 +935,29 @@ pub async fn storage_apply(
     let mut applied = StorageApplied {
         root: plan.root.clone(),
         models_dir: models.to_string_lossy().to_string(),
-        gallery_dir: gallery.as_ref().map(|g| g.to_string_lossy().to_string()),
+        // On a Mac the gallery is the Mac's own, below the folder (none when
+        // shared), as the plan said; elsewhere ComfyUI's output folder.
+        gallery_dir: if mac { plan.gallery_dir.clone() } else { gallery.as_ref().map(|g| g.to_string_lossy().to_string()) },
         runtime_dir: runtime.to_string_lossy().to_string(),
+        models_root: crate::os_paths::configured_models_root().map(|p| p.to_string_lossy().to_string()),
         moved: Vec::new(),
         runtime: Vec::new(),
         stopped: Vec::new(),
         cancelled: false,
     };
     if !move_files {
+        // "For new files only": nothing moves, but a hub cache that is now
+        // read from another folder is a sidecar to start again. Never while
+        // it is at an image.
+        if mac && crate::media_store::portable_root(crate::media_store::MlxStore::HfHome) != hf_before {
+            let _ = blocking(|| {
+                if crate::commands::mlx::sidecar_alive() && !crate::commands::mlx::image_busy() {
+                    crate::commands::mlx::stop_sidecar();
+                }
+                Ok(())
+            })
+            .await;
+        }
         return Ok(applied);
     }
 
@@ -743,6 +975,10 @@ pub async fn storage_apply(
             }
             crate::commands::engine::stop_engine_on_request(&state);
             crate::commands::engine::stop_embed_locked(&state);
+            // The Mac's image sidecar holds the hub cache it started with.
+            if stops.iter().any(|s| s == IMAGE_ENGINE) {
+                crate::commands::mlx::stop_sidecar();
+            }
             Ok(())
         })
         .await;
@@ -779,6 +1015,12 @@ pub async fn storage_apply(
                     }
                 });
                 all_done = base + report.moved_bytes;
+                // A gallery folder of the Mac that the move left empty becomes
+                // a link to its new place: the gallery's history keeps the old
+                // absolute paths, and they go on leading to the files.
+                if mac && item.group == "gallery" && report.failed_count == 0 && !report.cancelled && report.kept == 0 {
+                    storage_move::leave_link(&from, &to);
+                }
                 out.push(ItemReport { id: item.id.clone(), group: item.group.clone(), from: item.from.clone(), to: item.to.clone(), report });
             }
             Ok(out)

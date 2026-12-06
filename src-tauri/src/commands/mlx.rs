@@ -2878,9 +2878,11 @@ pub async fn mlx_enhance_prompt(state: &AppState, args: &Value) -> CmdResult {
 }
 
 /// Where generated stills live. Sibling of the video lane's outputs root and
-/// covered by the same read_media_file allow-list.
+/// covered by the same read_media_file allow-list. On a Mac with a storage
+/// folder, `<folder>/Gallery/images` once the stills are there or the old
+/// folder is empty (`storage::gallery_dir`).
 pub(crate) fn images_root() -> PathBuf {
-    crate::os_paths::config_root().join("images")
+    crate::commands::storage::gallery_dir("images", crate::os_paths::config_root().join("images"))
 }
 
 fn write_generated_png(dir: &Path, b64: &str) -> Result<PathBuf, String> {
@@ -2983,6 +2985,20 @@ fn sidecar_failure() -> Option<String> {
 /// sweeps the port, so the child is waited on and not left to init.
 pub(crate) fn stop_sidecar() {
     sidecar().stop();
+}
+
+/// For Settings → Storage: whether the sidecar this process started is up.
+/// It holds `HF_HOME` from its start, so a move of the hub cache, or a
+/// models root that changes where the cache is, needs it stopped first; the
+/// next image starts it again.
+pub(crate) fn sidecar_alive() -> bool {
+    sidecar().is_alive()
+}
+
+/// For Settings → Storage: an image is being made, in the sidecar or by the
+/// second engine. Its files must not move from under it.
+pub(crate) fn image_busy() -> bool {
+    sidecar_at_an_image() || mflux::busy()
 }
 
 /// End the image sidecar of THIS app that no handle reaches any more: one an
