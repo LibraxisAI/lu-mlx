@@ -16,7 +16,15 @@ export interface Drive {
   system: boolean
 }
 
-export type PlaceId = 'models' | 'comfyModels' | 'gallery' | 'runtime'
+/** The stores of the Mac's MLX engines (`mac_stores_now` in storage.rs).
+ *  Each one moves whole, never a part here and a part there. */
+export type MlxPlaceId = 'mlx:mflux' | 'mlx:mlx-video' | 'mlx:hf-home' | 'mlx:loras' | 'mlx:mlx-lama' | 'mlx:acestep' | 'mlx:mesh3d'
+
+/** Windows / Linux: `models`, `comfyModels`, `gallery`, `runtime`. A Mac:
+ *  `models`, the `mlx:<store>` places, `gallery`, `runtime`. A newer backend
+ *  may send an id this list does not know yet; `placeLabel` in
+ *  lib/storage-folder names it anyway. */
+export type PlaceId = 'models' | 'comfyModels' | 'gallery' | 'runtime' | MlxPlaceId
 
 export interface Place {
   id: PlaceId
@@ -42,6 +50,11 @@ export interface StorageStatus {
   comfyHere: boolean
   comfyPath: string | null
   comfyDownloadsInModelFolder: boolean
+  /** This machine runs the Mac's MLX engines, so their stores and the Mac
+   *  gallery are places. Optional: an older backend does not send it. */
+  mlxHere?: boolean
+  /** `models_root` in config.json, where the MLX stores go, or null. */
+  modelsRoot?: string | null
   places: Place[]
   moving: boolean
   example: string
@@ -57,10 +70,12 @@ export interface TreePlan {
   conflicts: number
 }
 
-export type ItemGroup = 'models' | 'comfyModels' | 'gallery' | 'runtime'
+export type ItemGroup = 'models' | 'comfyModels' | 'mlxModels' | 'gallery' | 'runtime'
 
 export interface ItemPlan {
-  /** `luEngine`, `modelFolder`, `comfy:<key>`, `gallery`, `runtime:<kind>`. */
+  /** `luEngine`, `modelFolder`, `comfy:<key>`, `gallery`, `runtime:<kind>`;
+   *  on a Mac also `mlx:<store>` (group `mlxModels`) and `gallery:<sub>`
+   *  (`images`, `videos`, `music`, `3d`). */
   id: string
   group: ItemGroup
   from: string
@@ -108,6 +123,9 @@ export interface StorageApplied {
   modelsDir: string
   galleryDir: string | null
   runtimeDir: string
+  /** `models_root` as Rust wrote it with the folder (Mac), or null. Rust
+   *  writes it together with the folder; nothing here writes it again. */
+  modelsRoot?: string | null
   moved: ItemReport[]
   runtime: MoveOutcome[]
   stopped: string[]
