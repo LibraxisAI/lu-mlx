@@ -1152,6 +1152,12 @@ fn lora_files(entry: &ImageCatalogEntry, pack: &Pack, asked: &[(String, f32)], f
         .iter()
         .map(|(name, asked_strength)| {
             let file = resolve(folder, name)?;
+            if crate::media_store::not_a_model(&file) {
+                return Err(format!(
+                    "{} is not a LoRA file. Add the original file, not a macOS Finder alias or an empty download.",
+                    stem(name)
+                ));
+            }
             let header = read_header(&file);
             if header.keys == Keys::Unreadable {
                 return Err(format!(

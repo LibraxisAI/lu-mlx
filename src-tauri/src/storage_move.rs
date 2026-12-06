@@ -128,22 +128,34 @@ fn is_link(path: &Path) -> bool {
 }
 
 fn files_below(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    files_below_excluding(root, &[])
+}
+
+fn files_below_excluding(root: &Path, exclude: &[PathBuf]) -> impl Iterator<Item = walkdir::DirEntry> {
+    let exclude: Vec<PathBuf> = exclude.to_vec();
     walkdir::WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .flatten()
         .filter(|e| !e.file_type().is_dir())
         .filter(|e| !e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
+        .filter(move |e| !exclude.iter().any(|x| is_within(e.path(), x)))
 }
 
 /// Count what a move of `from` into `to` would take. A missing `from` is an
 /// empty plan.
 pub fn plan_tree(from: &Path, to: &Path) -> TreePlan {
+    plan_tree_excluding(from, to, &[])
+}
+
+/// [`plan_tree`] skipping any subtree in `exclude` (such as MLX stores inside
+/// an earlier `Models` folder that have their own toggleable rows).
+pub fn plan_tree_excluding(from: &Path, to: &Path, exclude: &[PathBuf]) -> TreePlan {
     let mut plan = TreePlan { same_volume: same_volume(from, to), ..TreePlan::default() };
     if !from.is_dir() || is_link(from) {
         return plan;
     }
-    for entry in files_below(from) {
+    for entry in files_below_excluding(from, exclude) {
         let Ok(rel) = entry.path().strip_prefix(from) else { continue };
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         if std::fs::symlink_metadata(to.join(rel)).is_ok() {
@@ -383,6 +395,18 @@ pub fn move_tree(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, &Path),
 ) -> TreeReport {
+    move_tree_excluding(from, to, cancel, progress, &[])
+}
+
+/// [`move_tree`] skipping any subtree in `exclude` so an unticked child store
+/// inside `from` stays untouched.
+pub fn move_tree_excluding(
+    from: &Path,
+    to: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, &Path),
+    exclude: &[PathBuf],
+) -> TreeReport {
     let mut report = TreeReport::default();
     // A folder that is a link is not walked: its files are another folder's.
     if !from.is_dir() || is_link(from) {
@@ -393,7 +417,7 @@ pub fn move_tree(
         return report;
     }
     // The list first: the walk must not see the files it is moving away.
-    let files: Vec<PathBuf> = files_below(from).map(|e| e.into_path()).collect();
+    let files: Vec<PathBuf> = files_below_excluding(from, exclude).map(|e| e.into_path()).collect();
     // An absolute link into the folder may name it by its real path too.
     let from_real = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
     let old_roots: [&Path; 2] = [from, &from_real];
@@ -613,5 +637,82 @@ mod tests {
         let none = tmp.path().join("none");
         assert_eq!(plan_tree(&none, &tmp.path().join("x")).files, 0);
         assert_eq!(move_tree(&none, &tmp.path().join("x"), &no_cancel(), &mut |_, _| {}), TreeReport::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_root_is_never_walked_and_links_inside_move_without_reading_targets() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let external = tmp.path().join("external.bin");
+        put(&external, b"do-not-touch");
+
+        // A `from` root that is itself a symlink is an empty plan and an empty move.
+        let real_gallery = tmp.path().join("real-gallery");
+        put(&real_gallery.join("pic.png"), b"png");
+        let link_root = tmp.path().join("legacy-gallery-link");
+        symlink(&real_gallery, &link_root).unwrap();
+        assert_eq!(plan_tree(&link_root, &tmp.path().join("dest")).files, 0);
+        assert_eq!(move_tree(&link_root, &tmp.path().join("dest"), &no_cancel(), &mut |_, _| {}), TreeReport::default());
+        assert!(real_gallery.join("pic.png").is_file(), "the symlink target was not walked or removed");
+
+        // Cross-drive single symlink recreation via `across_drives`.
+        let single_link = tmp.path().join("src").join("ext.link");
+        std::fs::create_dir_all(single_link.parent().unwrap()).unwrap();
+        symlink(&external, &single_link).unwrap();
+        let single_dest = tmp.path().join("dst").join("ext.link");
+        assert!(matches!(across_drives(&single_link, &single_dest).unwrap(), FileMove::Moved(_)));
+        assert_eq!(std::fs::read_link(&single_dest).unwrap(), external);
+        assert!(!single_link.exists() && external.is_file());
+
+        // Tree move with HF-style relative link, internal absolute link, and external absolute link.
+        let (from, to) = (tmp.path().join("hf-old"), tmp.path().join("hf-new"));
+        put(&from.join("blobs").join("sha1"), b"weights");
+        std::fs::create_dir_all(from.join("snapshots").join("main")).unwrap();
+        symlink("../../blobs/sha1", from.join("snapshots").join("main").join("rel.safetensors")).unwrap();
+        symlink(from.join("blobs").join("sha1"), from.join("snapshots").join("main").join("abs-in.safetensors")).unwrap();
+        symlink(&external, from.join("snapshots").join("main").join("abs-out.safetensors")).unwrap();
+
+        let report = move_tree(&from, &to, &no_cancel(), &mut |_, _| {});
+        assert_eq!((report.moved_files, report.failed_count), (4, 0));
+        assert_eq!(std::fs::read_link(to.join("snapshots").join("main").join("rel.safetensors")).unwrap(), Path::new("../../blobs/sha1"));
+        assert_eq!(std::fs::read_link(to.join("snapshots").join("main").join("abs-in.safetensors")).unwrap(), to.join("blobs").join("sha1"));
+        assert_eq!(std::fs::read_link(to.join("snapshots").join("main").join("abs-out.safetensors")).unwrap(), external);
+        assert_eq!(std::fs::read(&external).unwrap(), b"do-not-touch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leave_link_turns_an_emptied_gallery_folder_into_a_link_and_leaves_non_empty_ones_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old-images"), tmp.path().join("Gallery").join("images"));
+        put(&old.join("sub").join("a.png"), b"png");
+        let report = move_tree(&old, &new, &no_cancel(), &mut |_, _| {});
+        assert_eq!(report.moved_files, 1);
+        assert!(leave_link(&old, &new), "empty old gallery tree becomes a link to new");
+        assert!(std::fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(old.join("sub").join("a.png")).unwrap(), b"png");
+
+        // When a file remains (e.g. conflict kept), leave_link refuses to replace the folder.
+        let (kept_old, kept_new) = (tmp.path().join("kept-old"), tmp.path().join("kept-new"));
+        put(&kept_old.join("x.png"), b"1");
+        put(&kept_new.join("x.png"), b"2");
+        assert!(!leave_link(&kept_old, &kept_new));
+        assert!(!std::fs::symlink_metadata(&kept_old).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn plan_and_move_excluding_skip_child_stores_with_their_own_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("old-Models"), tmp.path().join("new-Models"));
+        put(&from.join("chat.gguf"), b"gguf");
+        put(&from.join("mflux").join("pack.bin"), b"mflux");
+        let exclude = vec![from.join("mflux")];
+        assert_eq!(plan_tree_excluding(&from, &to, &exclude).files, 1);
+        let report = move_tree_excluding(&from, &to, &no_cancel(), &mut |_, _| {}, &exclude);
+        assert_eq!(report.moved_files, 1);
+        assert!(to.join("chat.gguf").is_file());
+        assert!(from.join("mflux").join("pack.bin").is_file(), "unticked child store stays in place");
+        assert!(!to.join("mflux").exists());
     }
 }

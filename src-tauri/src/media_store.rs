@@ -981,6 +981,64 @@ mod tests {
         assert!(SCRATCH.iter().all(|name| NOT_STOCK.contains(name)));
     }
 
+    #[test]
+    fn pick_root_keeps_legacy_until_moved_and_uses_portable_once_empty_or_stocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy-mflux");
+        let models = tmp.path().join("Models");
+        // No configured models_root -> legacy.
+        assert_eq!(pick_root(None, "mflux", &legacy), legacy);
+        // Configured models_root + empty legacy -> starts directly in <M>/mflux.
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+        // Scratch-only in legacy still counts as empty stock.
+        put(legacy.join(".hf-cache").join("part"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+        // Real stock in legacy + empty <M>/mflux -> keeps reading legacy ("for new files only").
+        put(legacy.join("qwen-image-2.1-8bit").join("manifest.json"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), legacy);
+        // Once stock arrives in <M>/mflux -> switches whole to <M>/mflux.
+        put(models.join("mflux").join("qwen-image-2.1-8bit").join("manifest.json"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+    }
+
+    #[test]
+    fn mlx_store_place_ids_and_finder_alias_guard_behave_exact() {
+        assert_eq!(MlxStore::from_place_id("mlx:mflux"), Some(MlxStore::Mflux));
+        assert_eq!(MlxStore::from_place_id("mlx-video"), Some(MlxStore::Video));
+        assert_eq!(MlxStore::from_place_id("mlx:hf-home"), Some(MlxStore::HfHome));
+        assert_eq!(MlxStore::from_place_id("loras"), Some(MlxStore::Loras));
+        assert_eq!(MlxStore::from_place_id("mlx:mlx-lama"), Some(MlxStore::Lama));
+        assert_eq!(MlxStore::from_place_id("acestep"), Some(MlxStore::Acestep));
+        assert_eq!(MlxStore::from_place_id("mlx:mesh3d"), Some(MlxStore::Mesh3d));
+        assert_eq!(MlxStore::from_place_id("unknown"), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let apple_double = tmp.path().join("._lora.safetensors");
+        std::fs::write(&apple_double, b"not real").unwrap();
+        assert!(not_a_model(&apple_double), "AppleDouble sidecar is rejected");
+
+        let zero = tmp.path().join("empty.safetensors");
+        std::fs::write(&zero, b"").unwrap();
+        assert!(not_a_model(&zero), "0-byte file is rejected");
+
+        let alias = tmp.path().join("alias.safetensors");
+        let mut alias_bytes = FINDER_ALIAS_MAGIC.to_vec();
+        alias_bytes.extend_from_slice(&[0u8; 64]);
+        std::fs::write(&alias, &alias_bytes).unwrap();
+        assert!(not_a_model(&alias), "16-byte macOS Finder alias is rejected");
+
+        let real = tmp.path().join("real.safetensors");
+        std::fs::write(&real, b"\x08\x00\x00\x00\x00\x00\x00\x00{}weights").unwrap();
+        assert!(!not_a_model(&real), "real safetensors file is accepted");
+
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("snap.safetensors");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(!not_a_model(&link), "HF snapshot symlink to real blob is accepted");
+        }
+    }
+
     // ── The guard ─────────────────────────────────────────────────────
 
     /// The cache folder of the system is asked for in `os_paths` and used

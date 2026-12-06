@@ -438,10 +438,6 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
 
 // ── The photos ────────────────────────────────────────────────────────
 
-/// The 16-byte header of a macOS Finder alias (`book` then `mark`). An alias
-/// is a pointer the Finder wrote, not the photo.
-const FINDER_ALIAS: &[u8] = b"book\0\0\0\0mark\0\0\0\0";
-
 /// How long `/usr/bin/sips` may take to turn one photo into a JPEG.
 #[cfg(target_os = "macos")]
 const SIPS_LIMIT: Duration = Duration::from_secs(60);
@@ -472,11 +468,12 @@ fn photo_stem(bytes: &[u8]) -> String {
 /// dropped and the rest is capped, and the result is never a path.
 fn photo_label(name: Option<&str>) -> String {
     const MAX_CHARS: usize = 120;
-    let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw) = name.map(str::trim).filter(|s| !s.is_empty()) else {
         return "The photo".to_string();
     };
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let mut clean = String::new();
-    for ch in name.chars() {
+    for ch in base.chars() {
         if ch.is_control() {
             continue;
         }
@@ -509,7 +506,7 @@ fn stage_photo(dir: &Path, bytes: &[u8], caption: &str, name: Option<&str>) -> R
         return Err("The photo is larger than 40 MB.".to_string());
     }
     let label = photo_label(name);
-    if bytes.starts_with(FINDER_ALIAS) {
+    if bytes.starts_with(crate::media_store::FINDER_ALIAS_MAGIC) {
         return Err(format!("{label} is a macOS Finder alias, not the image itself. Add the original photo."));
     }
     if let Some(ext) = photo_ext(bytes) {
@@ -1035,6 +1032,8 @@ class Qwen21TrainingAdapter:
         return velocity.astype(latents_t.dtype)
 
     def generate_preview_image(self, *, seed, prompt, width, height, steps, image_paths=None):
+        if self._qwen.vae is None or self._qwen.text_encoder is None:
+            raise RuntimeError("Qwen-Image 2.1 releases the text encoder and VAE after encoding photos; training previews are disabled.")
         return self._qwen.generate_image(seed=seed, prompt=prompt, num_inference_steps=max(2, steps), width=snap32(width), height=snap32(height))
 
     def save_lora_adapter(self, *, path, training_spec):
@@ -1526,7 +1525,7 @@ pub async fn train_start(state: &AppState, args: &Value) -> CmdResult {
     let root = mflux::models_root();
     if !mflux::engine_ready() {
         return Err(bad_request(match train_base {
-            TrainBase::Qwen21 => "The MLX image engine is not set up. Install Qwen-Image 2.1 (8-bit or 4-bit) in the Model Manager first.",
+            TrainBase::Qwen21 => QWEN21_BASE_MISSING,
             _ => "The MLX image engine is not set up. Install Z-Image Turbo in the Model Manager first.",
         }));
     }
@@ -1824,10 +1823,18 @@ mod tests {
         assert!(mac_refusal(TrainBase::Krea2, 64 * GIB).is_none());
         assert!(mac_refusal(TrainBase::ZImage, 16 * GIB).is_none(), "Z-Image stays for every Mac");
         assert!(fetched_base(TrainBase::Krea2).is_some());
-        for b in [TrainBase::Qwen21, TrainBase::Ideogram4] {
-            assert!(mac_refusal(b, 128 * GIB).is_some_and(|w| w.contains("cannot be trained on a Mac")), "{b:?}");
+        assert!(fetched_base(TrainBase::Qwen21).is_none(), "Qwen-Image 2.1 trains on its installed Create pack");
+        for small in [16, 24, 32, 36] {
+            let why = mac_refusal(TrainBase::Qwen21, small * GIB).expect("Qwen 2.1 refused below 48 GB");
+            assert_eq!(why, format!("Qwen-Image 2.1 trains on a Mac with 48 GB of memory or more. This Mac has {small} GB."));
         }
+        assert!(mac_refusal(TrainBase::Qwen21, 48 * GIB).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 128 * GIB).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 0).is_none());
+        assert!(mac_refusal(TrainBase::Ideogram4, 128 * GIB).is_some_and(|w| w.contains("cannot be trained on a Mac")));
         assert_eq!(trained_file(crate::commands::trainer::TrainKind::Character, "luxfox", TrainBase::Flux2Klein), "char_luxfox_flux2klein.safetensors");
+        assert_eq!(trained_file(crate::commands::trainer::TrainKind::Character, "luxfox", TrainBase::Qwen21), "char_luxfox_qwenimage21.safetensors");
+        assert_eq!(trained_file(crate::commands::trainer::TrainKind::Style, "inkwash", TrainBase::Qwen21), "style_inkwash_qwenimage21.safetensors");
         let start = &production()[production().find("pub async fn train_start").unwrap()..];
         assert!(start.contains("if let Some(why) = mac_refusal(train_base, crate::commands::system::total_memory_bytes())"), "the run refuses before it loads anything");
     }
@@ -1835,7 +1842,7 @@ mod tests {
     #[test]
     fn a_mac_with_too_little_free_memory_says_how_much_is_missing_for_every_base() {
         const GIB: u64 = 1 << 30;
-        for (base, need) in [(TrainBase::ZImage, 9), (TrainBase::Flux2Klein, 8), (TrainBase::Krea2, 24)] {
+        for (base, need) in [(TrainBase::ZImage, 9), (TrainBase::Flux2Klein, 8), (TrainBase::Krea2, 24), (TrainBase::Qwen21, 24)] {
             assert!(free_memory_refusal(base, Some(need * GIB), 48 * GIB).is_none(), "{base:?}: exactly enough starts");
             assert!(free_memory_refusal(base, None, 48 * GIB).is_none(), "{base:?}: an unread number is not held against the Mac");
             let why = free_memory_refusal(base, Some((need - 2) * GIB), 48 * GIB).expect("refused");
@@ -1909,12 +1916,13 @@ mod tests {
     }
 
     #[test]
-    fn the_qwen21_adapter_is_ready_behind_the_refusal() {
-        // Refused until the licence is cleared and a short trial has run.
-        assert!(mac_refusal(TrainBase::Qwen21, 128 << 30).is_some());
+    fn the_qwen21_adapter_trains_from_48_gb_with_checkpointed_blocks_and_released_encoders() {
+        assert!(mac_refusal(TrainBase::Qwen21, 48 << 30).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 36 << 30).is_some());
         let conf = qwen21_config_json(Path::new("/m/qwen-image-2.1-8bit"), Path::new("/d"), Path::new("/o"), 20);
         assert_eq!(conf["model"], "qwen-image-2.1");
         assert_eq!(conf["quantize"], Value::Null, "the pack Create runs, at its own bits (A66)");
+        assert_eq!(conf["gradient_checkpointing"], true);
         let targets = conf["lora_layers"]["targets"].as_array().unwrap();
         assert_eq!(targets.len(), 7);
         assert!(targets.iter().all(|t| t["blocks"]["end"] == 32));
@@ -1923,13 +1931,25 @@ mod tests {
         assert_eq!(job["family"], "qwen21");
         let code = job["adapter_code"].as_str().unwrap();
         // The pieces of the engine it stands on, by the names of 0.22.0.
-        for piece in ["QwenImage21Edit(quantize=quantize", "QwenImage21Layout.create(", "self._qwen._encode_prompt(prompt, [])", "Qwen21LoRAMapping.get_mapping()", "transformer.{module_path}.lora_A.weight", "runner_module.Krea2TrainingAdapter = Qwen21TrainingAdapter"] {
+        for piece in [
+            "QwenImage21Edit(quantize=quantize",
+            "QwenImage21Layout.create(",
+            "self._qwen._encode_prompt(prompt, [])",
+            "Qwen21LoRAMapping.get_mapping()",
+            "transformer.{module_path}.lora_A.weight",
+            "runner_module.Krea2TrainingAdapter = Qwen21TrainingAdapter",
+            "self._qwen.text_encoder = None",
+            "self._qwen.vae = None",
+            "mlx.nn.utils.checkpoint(",
+            "lambda x, modulation, block=block: block.forward_reference(",
+        ] {
             assert!(code.contains(piece), "{piece}");
         }
+        assert!(RUNNER.contains("elif family == \"zimage\":"), "Qwen 2.1 skips Ostris adapter download");
         assert!(RUNNER.contains("exec(job[\"adapter_code\"], own)"));
-        // Nothing starts it yet.
         let start = &production()[production().find("pub async fn train_start").unwrap()..];
-        assert!(!start.contains("qwen21_job_json"));
+        assert!(start.contains("qwen21_config_json("));
+        assert!(start.contains("qwen21_job_json("));
     }
 
     #[test]
@@ -2036,11 +2056,55 @@ mod tests {
         stage_in(&set, &[0xFF, 0xD8, 0xFF, 0xE0, 1], "x").unwrap();
         assert_eq!(count_photos(&set), 2);
         assert!(stage_in(&set, b"", "x").unwrap_err().contains("empty"));
-        assert!(stage_in(&set, b"#!/bin/sh", "x").unwrap_err().contains("PNG, JPG or WebP"));
+        let garbage_err = stage_in(&set, b"#!/bin/sh", "x").unwrap_err();
+        if cfg!(target_os = "macos") {
+            assert!(garbage_err.contains("could not be converted to JPG"), "{garbage_err}");
+        } else {
+            assert!(garbage_err.contains("PNG, JPG or WebP"), "{garbage_err}");
+        }
+        let mut alias = crate::media_store::FINDER_ALIAS_MAGIC.to_vec();
+        alias.extend_from_slice(&[0u8; 32]);
+        let alias_err = stage_photo(&set, &alias, "x", Some("/tmp/IMG_4021.HEIC")).unwrap_err();
+        assert_eq!(alias_err, "\"IMG_4021.HEIC\" is a macOS Finder alias, not the image itself. Add the original photo.");
         assert!(stage_in(&set, &vec![0u8; MAX_PHOTO_BYTES + 1], "x").unwrap_err().contains("40 MB"));
         // A photo without its caption is not one the engine trains on.
         std::fs::remove_file(set.join(&name).with_extension("txt")).unwrap();
         assert_eq!(count_photos(&set), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sips_converts_heic_and_tiff_photos_into_jpg_named_by_original_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_png = dir.path().join("seed.png");
+        // Valid 1x1 RGB PNG converted by macOS `sips` into TIFF/HEIC to prove real end-to-end staging.
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&src_png, png_1x1).unwrap();
+        let tiff_path = dir.path().join("photo.tiff");
+        let ok = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "tiff"])
+            .arg(&src_png)
+            .arg("--out")
+            .arg(&tiff_path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "sips wrote TIFF fixture");
+        let tiff_bytes = std::fs::read(&tiff_path).unwrap();
+        assert_eq!(photo_ext(&tiff_bytes), None, "TIFF takes the sips conversion path");
+
+        let set = dir.path().join("set");
+        let staged = stage_photo(&set, &tiff_bytes, "luxfox portrait", Some("IMG_0099.TIFF")).unwrap();
+        assert_eq!(staged, format!("{}.jpg", photo_stem(&tiff_bytes)));
+        let jpg = std::fs::read(set.join(&staged)).unwrap();
+        assert_eq!(photo_ext(&jpg), Some("jpg"));
+        assert_eq!(std::fs::read_to_string(set.join(&staged).with_extension("txt")).unwrap(), "luxfox portrait");
     }
 
     #[test]

@@ -6198,12 +6198,26 @@ fn start_bundled_embed_blocking(
 
     stop_embed_locked(state);
 
-    let ports = embed_port_candidates(preferred);
-    let selected = first_usable_port(&ports, |p| port_is_bindable(p) && !engine_healthy(p));
+    let candidates = embed_port_candidates(preferred);
+    let selected = first_usable_port(&candidates, |p| port_is_bindable(p) && !engine_healthy(p));
     if selected != Some(preferred) {
-        tracing::warn!(target: "engine", preferred, selected = ?selected, "preferred embeddings port is already in use or unavailable");
+        if engine_healthy(preferred) {
+            tracing::warn!(
+                target: "engine",
+                preferred,
+                selected = ?selected,
+                "Port {preferred} is already serving another llama-server that this app does not manage (likely left over from a previous session or crash); embeddings will walk to another port"
+            );
+        } else {
+            tracing::warn!(
+                target: "engine",
+                preferred,
+                selected = ?selected,
+                "preferred embeddings port is already in use or unavailable"
+            );
+        }
     }
-    let port = selected.ok_or_else(|| no_free_port_message(preferred, ports.last().copied().unwrap_or(preferred)))?;
+    let port = selected.ok_or_else(|| no_free_port_message(preferred, candidates.last().copied().unwrap_or(preferred)))?;
 
     let candidates = engine_binary_candidates(app);
     let binary = pick_engine_binary(&candidates).ok_or_else(|| {
@@ -6886,6 +6900,20 @@ mod phone_tests {
         assert_eq!(first_usable_port(&embed, |_| false), None);
         // At the top of the range the walk ends instead of wrapping.
         assert!(embed_port_candidates(u16::MAX).iter().all(|p| *p >= DEFAULT_EMBED_PORT));
+    }
+
+    #[test]
+    fn a_desktop_embed_start_walks_past_a_held_8128_and_reports_the_port() {
+        let embed = body_of("#[cfg(desktop)]\nfn start_bundled_embed_blocking(");
+        assert!(embed.contains("start_gate(&crate::commands::process::EMBED_START)"));
+        let stop = embed.find("stop_embed_locked(state);").expect("stop own server first");
+        let walk = embed
+            .find("first_usable_port(&candidates, |p| port_is_bindable(p) && !engine_healthy(p))")
+            .expect("desktop embed walks past bound or foreign-healthy ports");
+        assert!(stop < walk, "our own embed server stops before probing candidates");
+        assert!(embed.contains("embed_port_candidates(preferred)"));
+        assert!(embed.contains("build_embed_args(&model_path, port)"));
+        assert!(embed.contains("\"port\": port,"), "the answer reports the port actually bound");
     }
 
     #[test]

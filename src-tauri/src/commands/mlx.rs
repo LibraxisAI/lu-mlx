@@ -2995,12 +2995,6 @@ pub(crate) fn sidecar_alive() -> bool {
     sidecar().is_alive()
 }
 
-/// For Settings → Storage: an image is being made, in the sidecar or by the
-/// second engine. Its files must not move from under it.
-pub(crate) fn image_busy() -> bool {
-    sidecar_at_an_image() || mflux::busy()
-}
-
 /// End the image sidecar of THIS app that no handle reaches any more: one an
 /// earlier run of this app left behind after ending hard, or one this process
 /// started and lost the handle of. Returns the pids it stopped.

@@ -180,8 +180,21 @@ pub(crate) fn gallery_dir(sub: &str, legacy: PathBuf) -> PathBuf {
     }
 }
 
-/// The four gallery folders of the Mac where they are now, by sub.
-fn mac_gallery_now() -> Vec<(String, PathBuf)> {
+/// If `active` is already at or inside `to` (for instance right after choosing
+/// `root` "for new files only"), check `legacy` so unmoved stock in the old
+/// folder is still planned and movable.
+fn move_source(active: PathBuf, legacy: PathBuf, to: &Path) -> PathBuf {
+    if storage_move::is_within(&active, to) || storage_move::is_within(&real_path(&active), &real_path(to)) {
+        legacy
+    } else {
+        active
+    }
+}
+
+/// The four gallery folders of the Mac for planning a move to `root`.
+fn mac_gallery_for(root: &Path) -> Vec<(String, PathBuf)> {
+    let config = crate::os_paths::config_root();
+    let gallery = root.join(GALLERY_SUB);
     GALLERY_SUBS
         .iter()
         .zip([
@@ -190,7 +203,7 @@ fn mac_gallery_now() -> Vec<(String, PathBuf)> {
             crate::commands::music::outputs_root(),
             crate::commands::mesh3d::outputs_root(),
         ])
-        .map(|(sub, dir)| (sub.to_string(), dir))
+        .map(|(sub, active)| (sub.to_string(), move_source(active, config.join(sub), &gallery.join(sub))))
         .collect()
 }
 
@@ -199,6 +212,18 @@ fn mac_stores_now() -> Vec<(String, PathBuf)> {
     crate::media_store::MlxStore::ALL
         .iter()
         .map(|store| (store.id().to_string(), crate::media_store::portable_root(*store)))
+        .collect()
+}
+
+/// Every store of the Mac's engines for planning a move to `root`.
+fn mac_stores_for(root: &Path) -> Vec<(String, PathBuf)> {
+    let models = root.join(MODELS_SUB);
+    crate::media_store::MlxStore::ALL
+        .iter()
+        .map(|store| {
+            let id = store.id();
+            (id.to_string(), move_source(crate::media_store::portable_root(*store), store.legacy_root(), &models.join(id)))
+        })
         .collect()
 }
 
@@ -317,13 +342,6 @@ fn status_now(app: &AppHandle, state: &AppState) -> StorageStatus {
     let json = read_json(&crate::os_paths::app_config_json());
     let comfy = local_comfy(state);
     let mut places = vec![place("models", &model_folder())];
-    if let Some(comfy) = &comfy {
-        let user = crate::commands::comfy_user_paths::UserComfyPaths::discover(comfy);
-        let downloads = user.write_dir("checkpoints").unwrap_or_else(|| comfy.join("models").join("checkpoints"));
-        let downloads = downloads.parent().map(Path::to_path_buf).unwrap_or(downloads);
-        places.push(place("comfyModels", &downloads));
-        places.push(place("gallery", &user.output_dir_or(comfy)));
-    }
     let mlx_here = cfg!(target_os = "macos");
     if mlx_here {
         for (id, dir) in mac_stores_now() {
@@ -333,6 +351,12 @@ fn status_now(app: &AppHandle, state: &AppState) -> StorageStatus {
         // lives in the storage folder, the app's config folder before.
         let images = crate::commands::mlx::images_root();
         places.push(place("gallery", images.parent().unwrap_or(&images)));
+    } else if let Some(comfy) = &comfy {
+        let user = crate::commands::comfy_user_paths::UserComfyPaths::discover(comfy);
+        let downloads = user.write_dir("checkpoints").unwrap_or_else(|| comfy.join("models").join("checkpoints"));
+        let downloads = downloads.parent().map(Path::to_path_buf).unwrap_or(downloads);
+        places.push(place("comfyModels", &downloads));
+        places.push(place("gallery", &user.output_dir_or(comfy)));
     }
     let defaults = crate::commands::runtime_folder::defaults(app);
     if let Some(voice) = runtime_root::current(Kind::Voice, &runtime_root::roots(), &defaults) {
@@ -567,13 +591,28 @@ pub fn mac_items_for(
 }
 
 /// `items` with the Mac's items in their rows: after the models and the
-/// gallery of ComfyUI, before the runtime. A store that lies inside a folder
-/// that moves already (an earlier models root that is also the model folder
-/// of Settings) goes with that folder and is not counted a second time.
+/// gallery of ComfyUI, before the runtime. When an earlier `modelFolder` is
+/// also the previous `models_root`, its child `mlx:*` subtrees are excluded
+/// from `modelFolder` so each MLX store keeps its own independent row and
+/// unticking one never carries it inside `modelFolder`.
 fn with_mac_items(items: Vec<ItemPlan>, mac: Vec<ItemPlan>) -> Vec<ItemPlan> {
-    let (runtime, mut out): (Vec<ItemPlan>, Vec<ItemPlan>) = items.into_iter().partition(|i| i.group == "runtime");
-    let carried: Vec<PathBuf> = out.iter().map(|i| PathBuf::from(&i.from)).collect();
-    out.extend(mac.into_iter().filter(|m| !carried.iter().any(|c| storage_move::is_within(Path::new(&m.from), c))));
+    let (runtime, base): (Vec<ItemPlan>, Vec<ItemPlan>) = items.into_iter().partition(|i| i.group == "runtime");
+    let mlx_froms: Vec<PathBuf> = mac.iter().filter(|m| m.id.starts_with("mlx:")).map(|m| PathBuf::from(&m.from)).collect();
+    let mut out: Vec<ItemPlan> = Vec::new();
+    for mut item in base {
+        if item.id == "modelFolder" {
+            let from = PathBuf::from(&item.from);
+            let exclude: Vec<PathBuf> = mlx_froms.iter().filter(|m| m.as_path() != from.as_path() && storage_move::is_within(m, &from)).cloned().collect();
+            if !exclude.is_empty() {
+                item.plan = storage_move::plan_tree_excluding(&from, Path::new(&item.to), &exclude);
+                if item.plan.files == 0 && item.plan.conflicts == 0 {
+                    continue;
+                }
+            }
+        }
+        out.push(item);
+    }
+    out.extend(mac);
     out.extend(runtime);
     out
 }
@@ -591,7 +630,7 @@ fn mlx_busy_reason(state: &AppState) -> Option<String> {
     ];
     let reason = if crate::commands::mlx::train::busy() {
         "A character is being trained on this Mac. Let the training finish or stop it, then move the files."
-    } else if crate::commands::mlx::image_busy() {
+    } else if crate::commands::mlx::image_engine_busy() {
         "An image is being made. Let it finish or cancel it, then move the files."
     } else if state.video_process().lock().map(|child| child.is_some()).unwrap_or(true) {
         "A video is being made. Let it finish or cancel it, then move the files."
@@ -705,7 +744,7 @@ fn plan_now(app: &AppHandle, state: &AppState, raw_root: &str, shared: Option<bo
     )?;
     let items = if shared { shared_items(items, &shared_gallery(&root, &this_machine_folder())) } else { items };
     let mac = cfg!(target_os = "macos");
-    let items = if mac { with_mac_items(items, mac_items_for(&root, &mac_stores_now(), &mac_gallery_now(), shared)?) } else { items };
+    let items = if mac { with_mac_items(items, mac_items_for(&root, &mac_stores_for(&root), &mac_gallery_for(&root), shared)?) } else { items };
     let cross_bytes: u64 = items.iter().map(|i| i.plan.cross_bytes).sum();
     let drive = drive_of(&root);
     let enough_space = drive.as_ref().map(|d| d.free >= cross_bytes.saturating_add(SPARE_BYTES)).unwrap_or(true);
@@ -951,7 +990,7 @@ pub async fn storage_apply(
         // it is at an image.
         if mac && crate::media_store::portable_root(crate::media_store::MlxStore::HfHome) != hf_before {
             let _ = blocking(|| {
-                if crate::commands::mlx::sidecar_alive() && !crate::commands::mlx::image_busy() {
+                if crate::commands::mlx::sidecar_alive() && !crate::commands::mlx::image_engine_busy() {
                     crate::commands::mlx::stop_sidecar();
                 }
                 Ok(())
@@ -984,6 +1023,12 @@ pub async fn storage_apply(
         .await;
     }
 
+    let model_exclude: Vec<PathBuf> = plan
+        .items
+        .iter()
+        .filter(|i| i.id.starts_with("mlx:"))
+        .map(|i| PathBuf::from(&i.from))
+        .collect();
     let files: Vec<ItemPlan> = plan.items.iter().filter(|i| !skip.contains(&i.id) && i.group != "runtime").cloned().collect();
     let all_total: u64 = files.iter().map(|i| i.plan.bytes).sum();
     let moved = {
@@ -997,8 +1042,13 @@ pub async fn storage_apply(
                     break;
                 }
                 let (from, to) = (PathBuf::from(&item.from), PathBuf::from(&item.to));
+                let exclude: Vec<PathBuf> = if mac && item.id == "modelFolder" {
+                    model_exclude.iter().filter(|m| m.as_path() != from.as_path() && storage_move::is_within(m, &from)).cloned().collect()
+                } else {
+                    Vec::new()
+                };
                 let base = all_done;
-                let report = storage_move::move_tree(&from, &to, &CANCEL, &mut |done, file| {
+                let report = storage_move::move_tree_excluding(&from, &to, &CANCEL, &mut |done, file| {
                     if last.elapsed() >= std::time::Duration::from_millis(250) {
                         last = std::time::Instant::now();
                         let _ = app.emit(
@@ -1013,7 +1063,7 @@ pub async fn storage_apply(
                             },
                         );
                     }
-                });
+                }, &exclude);
                 all_done = base + report.moved_bytes;
                 // A gallery folder of the Mac that the move left empty becomes
                 // a link to its new place: the gallery's history keeps the old
@@ -1427,5 +1477,75 @@ mod tests {
         assert_eq!(python_of(&laptop), Some(laptop.defaults.data_dir.join("python")));
         assert!(runtime_root::read_roots(&laptop.config).history.iter().all(|p| !p.starts_with(&share)), "not in the earlier folders either");
         assert!(share.join(RUNTIME_SUB).join("python").join(crate::private_python::COMPLETE_MARKER).is_file(), "STUDIO's Python is left alone");
+    }
+
+    #[test]
+    fn choose_in_writes_models_root_in_lockstep_on_macos_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("External").join("LU");
+        let machine = pc(tmp.path(), "MAC", "id-mac-1");
+        let (models, _, _) = choose_in(&root, false, false, &machine.config, &machine.defaults, &machine.me).unwrap();
+        let json = read_json(&machine.config);
+        assert_eq!(path_key(&json, STORAGE_ROOT_KEY), Some(root.clone()));
+        assert_eq!(path_key(&json, custom_models::REMEMBERED_ROOT_KEY), Some(models.clone()));
+        if cfg!(target_os = "macos") {
+            assert_eq!(path_key(&json, MODELS_ROOT_KEY), Some(models));
+        } else {
+            assert_eq!(path_key(&json, MODELS_ROOT_KEY), None);
+        }
+    }
+
+    #[test]
+    fn mac_items_for_plans_mlx_and_gallery_skips_links_and_drops_gallery_when_shared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old_mflux = tmp.path().join("data").join("mlx").join("mflux");
+        put(&old_mflux.join("pack").join("weights.safetensors"), b"12345");
+        let old_loras = tmp.path().join("data").join("loras");
+        std::fs::create_dir_all(&old_loras).unwrap(); // empty -> skipped
+        let old_images = tmp.path().join("config").join("images");
+        put(&old_images.join("mlx-1.png"), b"png");
+        let root = tmp.path().join("Drive").join("LU");
+
+        let stores = vec![("mflux".to_string(), old_mflux.clone()), ("loras".to_string(), old_loras)];
+        let gallery = vec![("images".to_string(), old_images.clone())];
+
+        let planned = mac_items_for(&root, &stores, &gallery, false).unwrap();
+        let ids: Vec<&str> = planned.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["mlx:mflux", "gallery:images"]);
+        assert_eq!(planned[0].group, "mlxModels");
+        assert_eq!(PathBuf::from(&planned[0].to), root.join("Models").join("mflux"));
+        assert_eq!(planned[1].group, "gallery");
+        assert_eq!(PathBuf::from(&planned[1].to), root.join("Gallery").join("images"));
+
+        // Shared folder omits gallery:* items on macOS.
+        let shared_plan = mac_items_for(&root, &stores, &gallery, true).unwrap();
+        assert_eq!(shared_plan.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["mlx:mflux"]);
+
+        // Choosing a folder inside a source is refused.
+        assert!(mac_items_for(&old_mflux.join("sub"), &stores, &gallery, false).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_gallery = tmp.path().join("link-images");
+            std::os::unix::fs::symlink(&old_images, &link_gallery).unwrap();
+            let with_link = mac_items_for(&root, &[], &[("images".to_string(), link_gallery)], false).unwrap();
+            assert!(with_link.is_empty(), "a symlink source is never re-planned");
+        }
+    }
+
+    #[test]
+    fn with_mac_items_excludes_mlx_subtrees_from_an_earlier_models_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prev_models = tmp.path().join("OldDrive").join("LU").join("Models");
+        put(&prev_models.join("chat.gguf"), b"gguf");
+        put(&prev_models.join("mflux").join("pack.safetensors"), b"mflux-bytes");
+        let next_root = tmp.path().join("NewDrive").join("LU");
+
+        let base = items_for(&next_root, &tmp.path().join("empty-engine"), Some(&prev_models), None, None, &[]).unwrap();
+        let mac = mac_items_for(&next_root, &[("mflux".to_string(), prev_models.join("mflux"))], &[], false).unwrap();
+        let merged = with_mac_items(base, mac);
+        assert_eq!(merged.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["modelFolder", "mlx:mflux"]);
+        assert_eq!(merged[0].plan.files, 1, "modelFolder counts only chat.gguf, not mflux");
+        assert_eq!(merged[1].plan.files, 1, "mlx:mflux keeps its own row");
     }
 }
