@@ -47,7 +47,7 @@ interface Props {
 
 export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, onEdit }: Props) {
   const storage = useMacStorage()
-  const place = storage.status?.places.find((p) => p.id === 'mlx:loras')
+  const place = Array.isArray(storage.status?.places) ? storage.status.places.find((p) => p.id === 'mlx:loras') : undefined
   const activeDir = place?.path || folder.dir
   const openSettingsAt = useUIStore((s) => s.openSettingsAt)
   // C41: names, notes and hidden marks, the same store the other lane uses.
@@ -83,14 +83,14 @@ export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, 
       <FolderOpen size={ICON_SM} className="shrink-0 text-gray-400 dark:text-gray-500" />
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium text-gray-900 dark:text-gray-100">LoRA folder</p>
-        {activeDir && <code className="block mt-0.5 t-micro font-mono break-all select-text text-gray-600 dark:text-gray-300">{activeDir}</code>}
+        <p className="mt-0.5 t-micro font-mono break-all select-text text-gray-500 dark:text-gray-400">{activeDir || 'In the data folder of the app'}</p>
         {place ? (
-          <p className="t-micro text-gray-500 dark:text-gray-400" title={onSystemDrive(place.drive) ? 'On this Mac’s system drive' : undefined}>
-            {driveLine(place.drive)}
+          <p className="t-micro text-gray-500 dark:text-gray-400" data-testid="mac-lora-drive" title={onSystemDrive(place.drive) ? 'On this Mac’s system drive' : undefined}>
+            {driveLine(place.drive)}{onSystemDrive(place.drive) ? ' · A storage folder on another drive keeps the system drive free.' : ''}
           </p>
         ) : storage.error && <p className="t-micro text-gray-500 dark:text-gray-400">{storage.error}</p>}
       </div>
-      <button type="button" onClick={openFolder} className="lu-control shrink-0">
+      <button type="button" onClick={openFolder} className="lu-tonal shrink-0">
         <FolderOpen size={ICON_SM} /> Open folder
       </button>
       <button type="button" className="lu-control shrink-0" onClick={() => openSettingsAt({ tab: 'backends', section: 'storage' })}>

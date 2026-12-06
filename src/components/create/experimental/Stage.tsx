@@ -1311,9 +1311,10 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
   const [skipNote, setSkipNote] = useState<string | null>(null)
   // On a Mac the photos of Apple Photos arrive with no MIME type at all
   // (.HEIC, .HEIF) and the backend converts them with sips; Windows and Linux
-  // keep their `image/*` rule and their picker exactly as before.
+  // keep their `image/*` rule and their picker exactly as before. `accept="image/*"`
+  // stays `"image/*"` on macOS too because Finder's public.image UTI filter
+  // already enables HEIC/AVIF/TIFF/BMP while preserving `[accept="image/*"]` selectors.
   const macHost = isMlxImageHost()
-  const photoAccept = macHost ? MAC_PHOTO_ACCEPT : 'image/*'
 
   const addFiles = (files: FileList | File[]) => {
     // One mint, one release: `mediaRefFrom` is the only place a staged file
@@ -1323,11 +1324,13 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
     // second one on. This used to be an
     // inline copy of those two lines with nothing on the other end.
     const all = Array.from(files)
-    const kept = all.filter((f) => f.type.startsWith('image/') || (macHost && f.type === '' && MAC_PHOTO_NAME.test(f.name)))
+    const kept = all.filter((f) => f.type.startsWith('image/') || (macHost && (!f.type || f.type === 'application/octet-stream') && MAC_PHOTO_NAME.test(f.name)))
     const skipped = all.length - kept.length
-    setSkipNote(skipped > 0
-      ? `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped because ${skipped === 1 ? 'it is' : 'they are'} not ${skipped === 1 ? 'a photo' : 'photos'}.`
-      : null)
+    if (macHost) {
+      setSkipNote(skipped > 0
+        ? `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped because ${skipped === 1 ? 'it is' : 'they are'} not ${skipped === 1 ? 'a photo' : 'photos'}.`
+        : null)
+    }
     const imgs = kept.map(mediaRefFrom)
     if (imgs.length > 0) addTrainImages(imgs)
   }
@@ -1342,7 +1345,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files) }}
       >
-        <input ref={inputRef} type="file" accept={photoAccept} multiple className="hidden" aria-label="Add training photos"
+        <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" aria-label="Add training photos"
           onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
         {trainImages.length === 0 && (
           <button onClick={() => inputRef.current?.click()} className="hub-drop hub-text hub-fs-14 flex min-h-16 w-full max-w-[460px] flex-col items-center justify-center gap-0.5 px-4 py-3">
@@ -1419,7 +1422,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
       <input
         ref={inputRef}
         type="file"
-        accept={photoAccept}
+        accept="image/*"
         multiple
         className="hidden"
         onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }}
@@ -1527,14 +1530,14 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
 /** The photo formats of Apple Photos and Preview that arrive with no MIME type
  *  (the backend turns them into JPG with sips on a Mac). Case does not count. */
 const MAC_PHOTO_NAME = /\.(heic|heif|avif|tiff?|bmp)$/i
-const MAC_PHOTO_ACCEPT = 'image/*,.heic,.heif,.avif,.tif,.tiff,.bmp'
 
 /** A training photo's preview. A format the webview cannot draw (some HEIC and
  *  AVIF files) shows its name instead of a broken image; the photo itself is
  *  kept and trained on as it is. Name and sentence are plain text. */
 function TrainPhotoPreview({ url, name, className, note }: { url: string; name: string; className?: string; note?: boolean }) {
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
-  if (brokenUrl === url) {
+  const mac = isMlxImageHost()
+  if (mac && brokenUrl === url) {
     const sentence = 'Preview not available. The photo is used as it is.'
     return (
       <div
@@ -1547,5 +1550,5 @@ function TrainPhotoPreview({ url, name, className, note }: { url: string; name: 
       </div>
     )
   }
-  return <img src={url} alt="" className={className} onError={() => setBrokenUrl(url)} />
+  return <img src={url} alt="" className={className} onError={mac ? () => setBrokenUrl(url) : undefined} />
 }

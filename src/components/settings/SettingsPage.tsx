@@ -2431,7 +2431,7 @@ export function SettingsPage() {
             <IdleUnloadSetting />
           </Section>
 
-          <Section title="Storage">
+          <Section title="Storage" defaultOpen={entryFocus?.section === 'storage'}>
             <HowtoRow topic="storage" />
             <HowtoRow topic="gguf-file" />
             {/* Discord "Storage Management": one folder for the models, the

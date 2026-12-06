@@ -18,6 +18,16 @@ export function characterFamily(file: string): { family: ModelType; label: strin
 }
 
 const fileOf = (name: string) => name.replace(/^.*[\\/]/, '').toLowerCase()
+const squash = (name: string) => fileOf(name).replace(/[\s_-]+/g, '')
+
+function qwen21Rank(name: string): number | null {
+  const s = squash(name)
+  if (!s.includes('qwenimage2.1') && !fileOf(name).includes('qwen_image_2_1')) return null
+  if (s.includes('8bit')) return 0
+  if (s.includes('turbo')) return 1
+  if (s.includes('4bit')) return 2
+  return 3
+}
 
 /** The family a listed model belongs to for a character. A Mac lists FLUX.2
  *  Klein under Create's 1024 px value set ('sdxl', see `mlxModelType`) and
@@ -46,9 +56,20 @@ export function characterBaseModel<T extends ListedModel>(file: string, list: T[
       ?? fitting[0]
       ?? null
   }
+  if (base === 'qwenimage21') {
+    const ranked = fitting.flatMap((m) => {
+      const rank = qwen21Rank(m.name)
+      return rank === null ? [] : [{ m, rank }]
+    })
+    const picked = ranked.find((row) => row.m.name === current)
+    if (picked) return picked.m
+    ranked.sort((a, b) => a.rank - b.rank)
+    return ranked[0]?.m ?? null
+  }
   const runsOn = trainBase(base).runsOn
-  return fitting.find((m) => m.name === current && fileOf(m.name).startsWith(runsOn))
-    ?? fitting.find((m) => fileOf(m.name).startsWith(runsOn))
+  const isBase = (m: T) => fileOf(m.name).startsWith(runsOn) || squash(m.name).startsWith(squash(runsOn))
+  return fitting.find((m) => m.name === current && isBase(m))
+    ?? fitting.find(isBase)
     ?? fitting.find((m) => m.name === current)
     ?? fitting[0]
     ?? null

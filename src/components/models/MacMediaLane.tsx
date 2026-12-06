@@ -31,7 +31,7 @@ import { MAC_IMAGE_SETUP_SIZE, MAC_MUSIC_ENGINE_SIZE, MAC_VIDEO_ENGINE_SIZE } fr
 import { installedRowMatchesSearch } from '../../lib/model-search'
 import { memoryNeedGb } from '../../lib/mac-memory-fit'
 import { withDetail } from '../../lib/error-text'
-import { driveLine, onSystemDrive, placeLabel } from '../../lib/storage-folder'
+import { driveLine, macPlaceRows, onSystemDrive, placeRowParts } from '../../lib/storage-folder'
 import type { MlxCatalogModel, MlxKind, MlxLane, MlxMedia } from '../../hooks/useMlxMedia'
 import { mlxPercent, mlxProgressDetail, mlxProgressText } from '../../lib/mlx-progress'
 
@@ -153,8 +153,11 @@ export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
     <Hinweis ton="fehler" onDismiss={() => media.clearError(kind)}>{lane.error}</Hinweis>
   )
 
-  const places = storage.status?.places.filter((p) => STORAGE_PLACES[kind].includes(p.id)) ?? []
-  async function openFolder(id: PlaceId) {
+  const places = Array.isArray(storage.status?.places)
+    ? storage.status.places.filter((p) => STORAGE_PLACES[kind].includes(p.id))
+    : []
+  const placeRows = places.length > 0 ? macPlaceRows(places, storage.status?.modelsRoot) : []
+  async function openFolder(id: string) {
     setFolderError(null)
     try {
       await openMlxLoraFolder(id)
@@ -163,25 +166,26 @@ export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
     }
   }
 
-  const storageBar = (
-    <div className="space-y-2">
+  const storageBar = placeRows.length > 0 && (
+    <div className="space-y-2" data-testid="mac-storage-bar">
       <div className="lu-tile flex flex-wrap items-start gap-2 px-3.5 py-2.5">
         <div className="min-w-0 flex-1 space-y-1.5">
-          {places.map((place) => (
-            <div key={place.id} className="flex flex-wrap items-center gap-2">
+          {placeRows.map((row) => (
+            <div key={row.key} className="flex flex-wrap items-center gap-2" data-place={row.ids.join(' ')}>
               <div className="min-w-0 flex-1">
-                <p className="t-micro font-medium text-gray-700 dark:text-gray-200">{placeLabel(place.id)}</p>
-                <code className="block t-micro font-mono break-all select-text text-gray-600 dark:text-gray-300">{place.path}</code>
-                <p className="t-micro text-gray-500 dark:text-gray-400" title={onSystemDrive(place.drive) ? 'On this Mac’s system drive' : undefined}>
-                  {driveLine(place.drive)}
+                <p className="t-micro font-medium text-gray-700 dark:text-gray-200">
+                  {row.label}{row.parts.length > 1 ? ` · ${placeRowParts(row)}` : ''}
+                </p>
+                <code className="block t-micro font-mono break-all select-text text-gray-600 dark:text-gray-300">{row.path}</code>
+                <p className="t-micro text-gray-500 dark:text-gray-400" title={onSystemDrive(row.drive) ? 'On this Mac’s system drive' : undefined}>
+                  {driveLine(row.drive)}{onSystemDrive(row.drive) ? ' · A storage folder on another drive keeps the system drive free.' : ''}
                 </p>
               </div>
-              <button type="button" className="lu-control shrink-0" onClick={() => { void openFolder(place.id) }} aria-label={`Open folder for ${placeLabel(place.id)}`}>
+              <button type="button" className="lu-control shrink-0" onClick={() => { void openFolder(row.ids[0]) }} aria-label={`Open folder for ${row.label}`}>
                 <FolderOpen size={ICON_SM} /> Open folder
               </button>
             </div>
           ))}
-          {places.length === 0 && <p className="t-micro text-gray-500 dark:text-gray-400">{storage.error || 'Model storage'}</p>}
         </div>
         <button type="button" className="lu-control shrink-0" onClick={() => openSettingsAt({ tab: 'backends', section: 'storage' })}>
           Change storage folder

@@ -42,6 +42,14 @@ const ENGINE_SETUP: Record<'image' | 'video', string> = {
   video: `Not set up. A one-time setup of ${MAC_VIDEO_ENGINE_SIZE}.`,
 }
 
+/** Open the Storage section on the AI Backends tab if folded, and scroll to it. */
+export function revealStorageSection() {
+  const id = sectionAnchorId('Storage')
+  const section = document.getElementById(id)
+  section?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click()
+  section?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 export function MlxMediaSettings() {
   const media = useMlxMedia(true)
   const loras = useMlxLoras(true)
@@ -86,12 +94,13 @@ export function MlxMediaSettings() {
 
   /** The storage folder is set in the Storage section of this tab. */
   const changeStorageFolder = () => {
-    document.getElementById(sectionAnchorId('Storage'))?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    revealStorageSection()
   }
 
   // The stores of the MLX engines and the gallery, as Settings → Storage has
   // them. Side by side in the models folder they read as one row.
-  const storagePlaces = (storage.status?.places ?? []).filter((p) => p.id.startsWith('mlx:') || p.id === 'gallery')
+  const allPlaces = Array.isArray(storage.status?.places) ? storage.status.places : []
+  const storagePlaces = allPlaces.filter((p) => p.id.startsWith('mlx:') || p.id === 'gallery')
   const storageRows = storagePlaces.length > 0 ? macPlaceRows(storagePlaces, storage.status?.modelsRoot) : []
 
   const engineState = (kind: 'image' | 'video'): string => {
@@ -183,7 +192,7 @@ export function MlxMediaSettings() {
           <p className={ROW_TEXT} data-resident={loadedRepo ? 'true' : 'false'}>
             {loadedRepo
               ? `${loadedRepo} is loaded and holds memory: unified memory of this Mac, which every other app shares. The engine lets go of it on its own after a while; Free memory hands it back now without stopping the engine.`
-              : 'No image model is held in unified memory right now.'}
+              : 'No image model is held in memory right now.'}
           </p>
         </div>
         <button onClick={() => { void freeMemory() }} className="lu-control shrink-0" disabled={!loadedRepo || freeing}>

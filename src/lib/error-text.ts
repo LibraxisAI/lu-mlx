@@ -19,7 +19,7 @@
  */
 
 /** A Tauri bridge tag in front of a sentence we can show on its own. */
-const BRIDGE_PREFIX = /^\[(bad_request|internal|not_found)\] /
+const BRIDGE_PREFIX = /^\[(?:bad_request|internal|not_found)\]\s*/
 
 function thrownText(e: unknown): string {
   if (e == null) return ''

@@ -825,7 +825,9 @@ export function useCreate() {
       }
       const missing = st && (st.memoryRefusal ?? macTrainMissing(st, state.trainBase))
       if (missing) {
-        setError(st.memoryRefusal ?? `${missing} Install it in the Model Manager, then start the training again.`)
+        setError(st.memoryRefusal ?? (state.trainBase === 'qwenimage21'
+          ? missing
+          : `${missing} Install it in the Model Manager, then start the training again.`))
         return
       }
     }
@@ -1496,7 +1498,7 @@ export function useCreate() {
       let macSkippedNote: string | null = null
       if (selectedLoras.length && takesMlxLoras(state.imageModelList, effImageModel)) {
         const listedLoras = await listMlxLoras().then((l) => l.loras.map((f) => f.name)).catch(() => null)
-        const pick = lorasForRun(selectedLoras, listedLoras, listed?.type ?? 'unknown')
+        const pick = lorasForRun(selectedLoras, listedLoras, listed?.loraFamily ?? listed?.type ?? 'unknown')
         if (listedLoras && pick.missing.length) useCreateStore.getState().keepListedLoras(listedLoras)
         macSkippedNote = skippedLorasLine(pick.missing, pick.otherModel)?.replace('models/loras', 'the LoRA folder') ?? null
         runLoras = pick.use

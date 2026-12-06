@@ -65,7 +65,8 @@ export async function clearMacTrainSet(set: string): Promise<void> {
 }
 
 export async function stageMacTrainPhoto(set: string, bytes: number[] | Uint8Array, caption: string, name?: string): Promise<{ staged: string }> {
-  return invokeMedia<{ staged: string }>('mlx_train_stage', { set, data: bytesToBase64(bytes), caption, name })
+  const trimmed = name?.trim()
+  return invokeMedia<{ staged: string }>('mlx_train_stage', { set, data: bytesToBase64(bytes), caption, ...(trimmed ? { name: trimmed } : {}) })
 }
 
 /** `trigger` is the name the file is made of (`char_<trigger>_zimage`, or
