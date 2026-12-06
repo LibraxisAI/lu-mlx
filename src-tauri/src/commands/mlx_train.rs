@@ -522,7 +522,7 @@ fn stage_photo(dir: &Path, bytes: &[u8], caption: &str, name: Option<&str>) -> R
         }
         let stem = photo_stem(bytes);
         let jpeg = sips_to_jpeg(dir, bytes, &stem, &label)?;
-        return write_staged(dir, &stem, "jpg", &jpeg, caption);
+        write_staged(dir, &stem, "jpg", &jpeg, caption)
     }
     #[cfg(not(target_os = "macos"))]
     {

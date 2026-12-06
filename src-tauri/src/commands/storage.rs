@@ -1048,7 +1048,7 @@ pub async fn storage_apply(
                     Vec::new()
                 };
                 let base = all_done;
-                let report = storage_move::move_tree_excluding(&from, &to, &CANCEL, &mut |done, file| {
+                let mut emit_progress = |done: u64, file: &Path| {
                     if last.elapsed() >= std::time::Duration::from_millis(250) {
                         last = std::time::Instant::now();
                         let _ = app.emit(
@@ -1063,7 +1063,12 @@ pub async fn storage_apply(
                             },
                         );
                     }
-                }, &exclude);
+                };
+                let report = if exclude.is_empty() {
+                    storage_move::move_tree(&from, &to, &CANCEL, &mut emit_progress)
+                } else {
+                    storage_move::move_tree_excluding(&from, &to, &CANCEL, &mut emit_progress, &exclude)
+                };
                 all_done = base + report.moved_bytes;
                 // A gallery folder of the Mac that the move left empty becomes
                 // a link to its new place: the gallery's history keeps the old
