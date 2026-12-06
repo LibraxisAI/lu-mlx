@@ -9,7 +9,7 @@ export type View = 'chat' | 'models' | 'settings' | 'create' | 'benchmark' | 'vo
 
 /** Which collapsible section of the Settings page a deep link wants open.
  *  Only sections a hint elsewhere in the app sends people to. */
-export type SettingsSection = 'comfyui' | 'comfyui-nodes'
+export type SettingsSection = 'comfyui' | 'comfyui-nodes' | 'storage'
 
 /** Where a "go to Settings" button wants to land. Nebenbefund 3 of the R8
  *  re-measure: the ComfyUI empty state says "press Start under ComfyUI (Image
@@ -223,7 +223,7 @@ interface UIState {
    *  NARROW_VIEWPORT_WIDTH. Never persisted itself; partialize writes its
    *  values in place of the narrow ones. */
   narrowStash: NarrowStash | null
-  /** Read once by SettingsPage when it mounts, then cleared. Never persisted:
+  /** Consumed by SettingsPage, then cleared. Never persisted:
    *  it describes one navigation, not a preference. */
   settingsFocus: SettingsFocus | null
   /** Counts the sends that were tried with no chat model picked. The model

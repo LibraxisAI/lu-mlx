@@ -63,7 +63,7 @@ import { ChatbotImporter } from '../import/ChatbotImporter'
 import { ProviderSettings } from './ProviderConfig'
 import { BuiltinEngineSettings } from './BuiltinEngineSettings'
 import { IdleUnloadSetting } from './IdleUnloadSetting'
-import { MlxMediaSettings } from './MlxMediaSettings'
+import { MlxMediaSettings, revealStorageSection } from './MlxMediaSettings'
 import { CustomNodesSettings } from './CustomNodesSettings'
 import { useProviderStore } from '../../stores/providerStore'
 import { useComfyInstallStore, comfySectionShouldOpen } from '../../stores/comfyInstallStore'
@@ -1812,12 +1812,14 @@ export function SettingsPage() {
   // initial value, so a focus that vanished from the store on the next render
   // would fold the section straight back up (Nebenbefund 3, R8 re-measure).
   const [entryFocus] = useState(() => useUIStore.getState().settingsFocus)
+  const storageFocus = useUIStore((s) => s.settingsFocus?.section === 'storage' ? s.settingsFocus : null)
   // C22: a button that sends the user to a section opens it, whatever the
   // memory of this session says about it. Once, before the sections mount.
   useState(() => {
-    const titles: Record<string, string> = { comfyui: 'ComfyUI (Image & Video)', 'comfyui-nodes': 'ComfyUI node packs' }
+    const titles: Record<string, string> = { comfyui: 'ComfyUI (Image & Video)', 'comfyui-nodes': 'ComfyUI node packs', storage: 'Storage' }
     const title = entryFocus?.section ? titles[entryFocus.section] : undefined
-    if (title) usePageMemoryStore.getState().forgetSettingsSection(title)
+    if (title === 'Storage') usePageMemoryStore.getState().setSettingsSection(title, true)
+    else if (title) usePageMemoryStore.getState().forgetSettingsSection(title)
     return null
   })
   // C22: where the page was scrolled to, put back on the next visit of the
@@ -1835,7 +1837,10 @@ export function SettingsPage() {
     return () => el.removeEventListener('scroll', save)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  useEffect(() => { useUIStore.getState().clearSettingsFocus() }, [])
+  useEffect(() => {
+    const ui = useUIStore.getState()
+    if (ui.settingsFocus?.section !== 'storage') ui.clearSettingsFocus()
+  }, [])
   // The node pack section sits below the long ComfyUI section, so a button
   // that sends the user there (the workflow import) also scrolls to it.
   useEffect(() => {
@@ -1853,6 +1858,20 @@ export function SettingsPage() {
       ? stored
       : 'general'
   })
+  useEffect(() => {
+    if (!storageFocus) return
+    if (tab !== storageFocus.tab) {
+      setTab(storageFocus.tab)
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      const ui = useUIStore.getState()
+      if (ui.settingsFocus !== storageFocus) return
+      revealStorageSection()
+      ui.clearSettingsFocus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [storageFocus, tab])
   useEffect(() => {
     if (typeof window !== 'undefined') {
       // Level (a): silent on purpose. This only remembers which tab was open
