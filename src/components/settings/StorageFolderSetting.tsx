@@ -17,16 +17,20 @@ import {
   type StorageProgress,
   type StorageStatus,
 } from '../../api/storage'
+import { openMlxLoraFolder } from '../../api/mlx-loras'
 import {
-  GROUP_LABEL,
-  PLACE_LABEL,
+  STORAGE_CHANGED_EVENT,
   driveLine,
   enoughSpace,
+  groupLabel,
   groupLine,
   groupsOf,
   layoutLines,
+  macPlaceRows,
   moveConfirmText,
   onSystemDrive,
+  placeLabel,
+  placeRowParts,
   progressLine,
   reportHasProblems,
   reportLines,
@@ -39,6 +43,7 @@ import { moveOutcomeLine } from '../../lib/runtime-folder'
 import { syncCustomModelDir } from '../../lib/custom-model-dir'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { HINWEIS_TEXT } from '../../lib/hinweis'
+import { detailOf } from '../../lib/error-text'
 
 function errorText(e: unknown): string {
   if (typeof e === 'string') return e
@@ -50,8 +55,15 @@ const BUTTON =
   'px-2.5 py-1 rounded-md t-micro font-medium bg-white dark:bg-white/10 text-gray-800 dark:text-white hover:bg-gray-100 dark:hover:bg-white/15 border border-gray-200 dark:border-white/15 transition-colors disabled:opacity-50'
 
 /** The other rows of the section read their state on mount; this tells them
- *  to read it again after the folder changed. */
-export const STORAGE_CHANGED_EVENT = 'lu-storage-changed'
+ *  to read it again after the folder changed. It lives in lib/storage-folder
+ *  so the hooks of the Mac (useMacStorage, useMlxLoras) need no component. */
+export { STORAGE_CHANGED_EVENT }
+
+/** The places Finder can show (`place_folder` in mlx_loras.rs). The voice
+ *  engine and Python are not among them. */
+function openable(id: string): boolean {
+  return id === 'models' || id === 'gallery' || id.startsWith('mlx:')
+}
 
 export function StorageFolderSetting() {
   const [status, setStatus] = useState<StorageStatus | null>(null)
@@ -150,30 +162,61 @@ export function StorageFolderSetting() {
   const space = plan ? spaceLine(plan, wanted) : null
   const nothingToMove = plan ? groups.every((g) => off.has(g.group)) : true
   const working = busy !== null
+  // The Mac: its MLX stores and its gallery are places of their own, and the
+  // folder holds them all (commands/storage.rs, `mlx_here`).
+  const mac = !!status?.mlxHere
+
+  function reveal(id: string) {
+    setError(null)
+    openMlxLoraFolder(id).catch((e) => setError(detailOf(e) || 'The folder did not open in Finder.'))
+  }
 
   return (
     <div className="space-y-2 py-1" data-testid="storage-folder-setting">
       <p className="t-micro font-semibold text-gray-700 dark:text-gray-300">Storage folder</p>
       <div className="t-micro text-gray-500 leading-relaxed">
-        One folder for everything LU downloads and makes: the models of the LU Engine{status?.comfyHere ? ' and ComfyUI' : ''}, {status?.comfyHere ? 'the gallery, ' : ''}the voice engine and LU&apos;s own Python. Pick a folder on another drive to keep the system drive free. LU shows what it would move before anything happens.
+        {mac ? (
+          <>One folder for everything LU downloads and makes on this Mac: the models of the LU Engine, the Apple MLX image, video, music and 3D models with their LoRAs, the gallery, the voice engine and LU&apos;s own Python. Pick a folder on another drive to keep the system drive free. LU shows what it would move before anything happens.</>
+        ) : (
+          <>One folder for everything LU downloads and makes: the models of the LU Engine{status?.comfyHere ? ' and ComfyUI' : ''}, {status?.comfyHere ? 'the gallery, ' : ''}the voice engine and LU&apos;s own Python. Pick a folder on another drive to keep the system drive free. LU shows what it would move before anything happens.</>
+        )}
       </div>
 
       {status && sharedWithLine(status.sharedWith) && (
         <p className={`t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`} data-testid="storage-shared-with">{sharedWithLine(status.sharedWith)}</p>
       )}
 
-      {status && (
+      {status && !mac && (
         <ul className="space-y-1" data-testid="storage-places">
           {status.places.map((p) => (
             <li key={p.id} className="t-micro leading-relaxed">
-              <span className="font-semibold text-gray-600 dark:text-gray-400">{PLACE_LABEL[p.id]}</span>
+              <span className="font-semibold text-gray-600 dark:text-gray-400">{placeLabel(p.id)}</span>
               <code className="block font-mono text-gray-400 break-all select-text">{p.path}</code>
               <span className={onSystemDrive(p.drive) ? 'text-gray-600 dark:text-gray-300' : HINWEIS_TEXT.ruhig}>{driveLine(p.drive)}</span>
             </li>
           ))}
-          {!status.comfyHere && (
-            <li className="t-micro text-gray-500 leading-relaxed">On this Mac the gallery and the image and video engines keep their own folders.</li>
-          )}
+        </ul>
+      )}
+
+      {/* The Mac: the stores of its engines that share the models folder read
+          as one row; one still in its old folder has a row of its own. */}
+      {status && mac && (
+        <ul className="space-y-1" data-testid="storage-places" data-mac="true">
+          {macPlaceRows(status.places, status.modelsRoot).map((row) => (
+            <li key={row.key} className="t-micro leading-relaxed flex items-start gap-2" data-place={row.ids.join(' ')}>
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold text-gray-600 dark:text-gray-400">{row.label}</span>
+                {row.parts.length > 1 && <span className="block text-gray-500">{placeRowParts(row)}</span>}
+                <code className="block font-mono text-gray-400 break-all select-text">{row.path}</code>
+                <span className={onSystemDrive(row.drive) ? 'text-gray-600 dark:text-gray-300' : HINWEIS_TEXT.ruhig}>{driveLine(row.drive)}</span>
+              </div>
+              {openable(row.ids[0]) && (
+                <button onClick={() => reveal(row.ids[0])} disabled={working} className={`${BUTTON} shrink-0`} aria-label={`Open ${row.label} in Finder`}>
+                  Open
+                </button>
+              )}
+            </li>
+          ))}
         </ul>
       )}
 
@@ -210,7 +253,7 @@ export function StorageFolderSetting() {
         <span>
           <span className="font-semibold text-gray-600 dark:text-gray-400">Other computers use this folder too</span>
           <span className="block">
-            For a network share or a drive several computers reach. They share the models. LU&apos;s Python and the voice engine stay on each computer{status?.comfyHere ? ', and each computer gets its own gallery folder' : ''}. Two computers never download the same file at once: the second one waits and uses the first one&apos;s file.
+            For a network share or a drive several computers reach. They share the models. LU&apos;s Python and the voice engine stay on each computer{status?.comfyHere ? ', and each computer gets its own gallery folder' : mac ? ', and so does the gallery of this Mac' : ''}. Two computers never download the same file at once: the second one waits and uses the first one&apos;s file.
           </span>
           {plan && plan.sharedWith.length > 0 && (
             <span className={`block ${HINWEIS_TEXT.ruhig}`}>{sharedWithLine(plan.sharedWith)} So it is on.</span>
@@ -224,7 +267,7 @@ export function StorageFolderSetting() {
         <div className="space-y-2 rounded-md border border-white/8 p-2" data-testid="storage-plan">
           <div className="t-micro text-gray-500 leading-relaxed">
             <p className="font-semibold text-gray-600 dark:text-gray-400">New downloads and pictures go to</p>
-            {layoutLines(plan).map((l) => <code key={l} className="block font-mono text-gray-400 break-all select-text">{l}</code>)}
+            {layoutLines(plan, mac).map((l) => <code key={l} className="block font-mono text-gray-400 break-all select-text">{l}</code>)}
             <p>{driveLine(plan.drive)}</p>
           </div>
           {groups.length > 0 ? (
@@ -243,12 +286,12 @@ export function StorageFolderSetting() {
                       else next.add(g.group)
                       setOff(next)
                     }}
-                    aria-label={GROUP_LABEL[g.group]}
+                    aria-label={groupLabel(g.group, mac)}
                   />
                   <span>
-                    <span className="font-semibold text-gray-600 dark:text-gray-400">{GROUP_LABEL[g.group]}</span>
+                    <span className="font-semibold text-gray-600 dark:text-gray-400">{groupLabel(g.group, mac)}</span>
                     {g.items.map((i) => <code key={i.id} className="block font-mono text-gray-400 break-all select-text">{i.from}</code>)}
-                    <span className="block">{groupLine(g)}</span>
+                    <span className="block">{groupLine(g, mac)}</span>
                   </span>
                 </label>
               ))}
@@ -278,7 +321,7 @@ export function StorageFolderSetting() {
           )}
           {confirming && (
             <div className="space-y-1.5" data-testid="storage-confirm">
-              <p className="t-micro text-gray-500 leading-relaxed">{moveConfirmText(plan, isWindows())}</p>
+              <p className="t-micro text-gray-500 leading-relaxed">{moveConfirmText(plan, isWindows(), mac)}</p>
               <div className="flex gap-2">
                 <button onClick={() => void apply(true)} className={BUTTON} data-testid="storage-move-now">Move now</button>
                 <button onClick={() => setConfirming(false)} className="px-2.5 py-1 rounded-md t-micro text-gray-500">Cancel</button>
@@ -306,7 +349,7 @@ export function StorageFolderSetting() {
       {applied && (
         <ul className="space-y-1" data-testid="storage-report">
           <li className={`t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`}>From now on LU puts new files in {applied.root}.</li>
-          {reportLines(applied).map((l) => (
+          {reportLines(applied, mac).map((l) => (
             <li key={l} className={`t-micro leading-relaxed ${reportHasProblems(applied) ? HINWEIS_TEXT.fehler : HINWEIS_TEXT.ruhig}`}>{l}</li>
           ))}
           {applied.runtime.map((o) => (

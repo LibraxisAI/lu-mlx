@@ -1384,6 +1384,13 @@ fn scan_gguf_dir(
         if !is_gguf {
             continue;
         }
+        // An AppleDouble shadow (`._model.gguf`, written beside every file on
+        // a drive formatted for Windows), an empty file or a Finder alias has
+        // the ending and no model in it. Listed, it was a card that
+        // llama-server refused with "failed to load model".
+        if crate::media_store::not_a_model(&path) {
+            continue;
+        }
         // Vision projectors live next to their model and are GGUFs too, but
         // they are not chat models. Listing them would put a file in the
         // picker that llama-server cannot serve.
@@ -1434,13 +1441,16 @@ fn scan_gguf_dir(
 
 /// App-owned models directory for the built-in engine. With a configured
 /// models root (config.json `models_root` / `LU_MODELS_ROOT`) this is
-/// `<models_root>/builtin-models`; otherwise the legacy
-/// `{data_dir}/Locally Uncensored/models`. Created on demand so the first
-/// download / scan just works on a fresh box. This is the same path
+/// `<models_root>/builtin-models` once that holds the models or the legacy
+/// folder (`os_paths::builtin_models_dir()`) holds none; while the GGUFs are
+/// still in the legacy folder and were not moved, that folder stays the one
+/// (`media_store::pick_root`), so a models root chosen "for new files only"
+/// hides no installed model. Created on demand so the first download / scan
+/// just works on a fresh box. This is the same path
 /// `detect_model_path("builtin")` returns.
 pub fn builtin_models_dir() -> Result<PathBuf, String> {
     let dir = match crate::os_paths::configured_models_root() {
-        Some(root) => root.join("builtin-models"),
+        Some(root) => crate::media_store::pick_root(Some(&root), "builtin-models", &crate::os_paths::builtin_models_dir()),
         None => {
             // A phone has no HOME and no XDG folders, so `dirs` answers None there
             // and this check would refuse every model command. The phone folder
@@ -2475,13 +2485,12 @@ pub(crate) fn first_usable_port(candidates: &[u16], usable: impl Fn(u16) -> bool
     candidates.iter().copied().find(|p| usable(*p))
 }
 
-/// The ports the embeddings server of a phone may use, in the order it tries
+/// The ports the embeddings server may use, in the order it tries
 /// them: the preferred one first, then a bounded walk that starts above the
 /// last port the chat engine may walk to, so the two never take each other's
 /// place. iOS check of package 17, N-1: the desktop app on the same Mac held
 /// 8128, and the simulator could not read a single document. A taken port is
 /// a different port, as for the chat engine (GH #118).
-#[cfg_attr(not(mobile), allow(dead_code))]
 pub(crate) fn embed_port_candidates(preferred: u16) -> Vec<u16> {
     let engine = engine_port_candidates(DEFAULT_ENGINE_PORT);
     let above = engine.iter().copied().max().unwrap_or(DEFAULT_ENGINE_PORT);
@@ -6167,7 +6176,7 @@ fn start_bundled_embed_blocking(
     port: Option<u16>,
 ) -> Result<serde_json::Value, String> {
     let _gate = crate::commands::process::start_gate(&crate::commands::process::EMBED_START);
-    let port = port.unwrap_or(DEFAULT_EMBED_PORT);
+    let preferred = port.unwrap_or(DEFAULT_EMBED_PORT);
 
     if !Path::new(&model_path).exists() {
         return Err(format!("Embedding model file not found: {model_path}"));
@@ -6189,14 +6198,26 @@ fn start_bundled_embed_blocking(
 
     stop_embed_locked(state);
 
-    // Same stranger-on-the-port refusal as the chat engine (see there for the
-    // full story): a health answer on a port we hold no child for is an
-    // orphan/foreign server, and spawning against it only looks like success.
-    if engine_healthy(port) {
-        return Err(format!(
-            "Port {port} is already serving another llama-server that this app does not manage (likely left over from a previous session or crash). Quit that process or reboot, then try again."
-        ));
+    let candidates = embed_port_candidates(preferred);
+    let selected = first_usable_port(&candidates, |p| port_is_bindable(p) && !engine_healthy(p));
+    if selected != Some(preferred) {
+        if engine_healthy(preferred) {
+            tracing::warn!(
+                target: "engine",
+                preferred,
+                selected = ?selected,
+                "Port {preferred} is already serving another llama-server that this app does not manage (likely left over from a previous session or crash); embeddings will walk to another port"
+            );
+        } else {
+            tracing::warn!(
+                target: "engine",
+                preferred,
+                selected = ?selected,
+                "preferred embeddings port is already in use or unavailable"
+            );
+        }
     }
+    let port = selected.ok_or_else(|| no_free_port_message(preferred, candidates.last().copied().unwrap_or(preferred)))?;
 
     let candidates = engine_binary_candidates(app);
     let binary = pick_engine_binary(&candidates).ok_or_else(|| {
@@ -6879,6 +6900,20 @@ mod phone_tests {
         assert_eq!(first_usable_port(&embed, |_| false), None);
         // At the top of the range the walk ends instead of wrapping.
         assert!(embed_port_candidates(u16::MAX).iter().all(|p| *p >= DEFAULT_EMBED_PORT));
+    }
+
+    #[test]
+    fn a_desktop_embed_start_walks_past_a_held_8128_and_reports_the_port() {
+        let embed = body_of("#[cfg(desktop)]\nfn start_bundled_embed_blocking(");
+        assert!(embed.contains("start_gate(&crate::commands::process::EMBED_START)"));
+        let stop = embed.find("stop_embed_locked(state);").expect("stop own server first");
+        let walk = embed
+            .find("first_usable_port(&candidates, |p| port_is_bindable(p) && !engine_healthy(p))")
+            .expect("desktop embed walks past bound or foreign-healthy ports");
+        assert!(stop < walk, "our own embed server stops before probing candidates");
+        assert!(embed.contains("embed_port_candidates(preferred)"));
+        assert!(embed.contains("build_embed_args(&model_path, port)"));
+        assert!(embed.contains("\"port\": port,"), "the answer reports the port actually bound");
     }
 
     #[test]

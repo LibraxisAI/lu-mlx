@@ -21,6 +21,11 @@
 //! Windows and Linux are left exactly as they were: there the two engines do
 //! not run at all, and `cache_dir()` is not a folder the system clears.
 //!
+//! With a models root (`models_root` in `config.json`, which Settings →
+//! Storage writes as `<folder>/Models` on a Mac) every heavy store of the
+//! Mac's engines has a folder of its own below it ([`MlxStore`]). Which of
+//! the two places a store is read from is decided whole, by [`pick_root`].
+//!
 //! `os_paths::cache_dir()` is called from this file and from nowhere else. A
 //! test below holds that, so that the next store does not start out in the
 //! folder this one had to be moved out of.
@@ -55,6 +60,155 @@ impl Store {
             Store::Mflux => ["mlx", "mflux"],
         }
     }
+
+    /// The same store among the ones the models root can hold.
+    fn portable(self) -> MlxStore {
+        match self {
+            Store::Video => MlxStore::Video,
+            Store::Mflux => MlxStore::Mflux,
+        }
+    }
+}
+
+// ── The models root ───────────────────────────────────────────────────
+
+/// Every store of the Mac's engines that can live under the models root
+/// (`os_paths::configured_models_root()`, written by Settings → Storage as
+/// `<folder>/Models`), each in a folder of its own below it. The venvs, the
+/// helper scripts and the run folders never go there: a venv carries absolute
+/// shebangs and would break on the first move.
+///
+/// Apart from [`Store`] on purpose: that one is the move out of the cache
+/// folder at the start of the app, and its tests hold its two members.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MlxStore {
+    /// The packs of the second image engine (`image_mflux.rs`).
+    Mflux,
+    /// The models of the video engines (`video.rs`).
+    Video,
+    /// `HF_HOME` of the image sidecar (`mlx.rs`).
+    HfHome,
+    /// The LoRA folder (`mlx_loras.rs`).
+    Loras,
+    /// The weights of Erase (`mlx_erase.rs`), `big-lama.pt`.
+    Lama,
+    /// The checkpoints of the music engine (`music.rs`).
+    Acestep,
+    /// The weights of the 3D engine (`mesh3d.rs`, TripoSR).
+    Mesh3d,
+    /// The weights of the second 3D engine (`mesh3d_sf3d.rs`, Stable Fast 3D).
+    /// Separate from [`MlxStore::Mesh3d`] because both write `config.yaml`.
+    Mesh3dSf3d,
+}
+
+impl MlxStore {
+    /// In the order Settings → Storage lists them.
+    pub(crate) const ALL: [MlxStore; 8] = [
+        MlxStore::Mflux,
+        MlxStore::Video,
+        MlxStore::HfHome,
+        MlxStore::Loras,
+        MlxStore::Lama,
+        MlxStore::Acestep,
+        MlxStore::Mesh3d,
+        MlxStore::Mesh3dSf3d,
+    ];
+
+    /// Its folder under the models root, and its name in the interface
+    /// (`mlx:<id>`).
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            MlxStore::Mflux => "mflux",
+            MlxStore::Video => "mlx-video",
+            MlxStore::HfHome => "hf-home",
+            MlxStore::Loras => "loras",
+            MlxStore::Lama => "mlx-lama",
+            MlxStore::Acestep => "acestep",
+            MlxStore::Mesh3d => "mesh3d",
+            MlxStore::Mesh3dSf3d => "mesh3d-sf3d",
+        }
+    }
+
+    /// The store an id from the interface names: `mlx:mflux` and `mflux` are
+    /// the same store. Anything else is none.
+    pub(crate) fn from_place_id(raw: &str) -> Option<MlxStore> {
+        let id = raw.trim();
+        let id = id.strip_prefix("mlx:").unwrap_or(id);
+        MlxStore::ALL.into_iter().find(|store| store.id() == id)
+    }
+
+    /// Where the store was before there was a models root, and where it stays
+    /// while its stock is there and has not been moved.
+    pub(crate) fn legacy_root(self) -> PathBuf {
+        let data = crate::os_paths::data_dir();
+        match self {
+            MlxStore::Mflux => active_root(Store::Mflux),
+            MlxStore::Video => active_root(Store::Video),
+            MlxStore::HfHome => data.join("mlx").join("cache"),
+            MlxStore::Loras => data.join("loras"),
+            MlxStore::Lama => data.join("mlx").join("lama"),
+            MlxStore::Acestep => data.join("acestep").join("checkpoints"),
+            MlxStore::Mesh3d => data.join("mesh3d").join("weights"),
+            MlxStore::Mesh3dSf3d => data.join("mesh3d-sf3d").join("weights"),
+        }
+    }
+}
+
+/// Where a store under the models root is read and written: `<models>/<id>`
+/// when a models root is set and either that folder holds stock already or
+/// the old place holds none; the old place otherwise. Whole, as
+/// [`Bases::active_root`]: never a part here and a part there. A user who
+/// chose a folder "for new files only" keeps reading what is in the old place
+/// until it is moved, and an empty store starts in the new place. Pure apart
+/// from two folder listings, so a test hands in every input.
+pub(crate) fn pick_root(configured: Option<&Path>, id: &str, legacy: &Path) -> PathBuf {
+    match configured {
+        Some(models) => {
+            let here = models.join(id);
+            if has_stock(&here) || !has_stock(legacy) {
+                here
+            } else {
+                legacy.to_path_buf()
+            }
+        }
+        None => legacy.to_path_buf(),
+    }
+}
+
+/// [`pick_root`] for one of the app's stores, with the models root of the
+/// app's `config.json`.
+pub(crate) fn portable_root(store: MlxStore) -> PathBuf {
+    pick_root(crate::os_paths::configured_models_root().as_deref(), store.id(), &store.legacy_root())
+}
+
+/// The first sixteen bytes of a macOS Finder alias (a bookmark file). Finder
+/// makes one where the user Option-Command-drags a model into a folder, and
+/// the alias carries the model's name and ending with a kilobyte of bookmark
+/// data in it.
+pub(crate) const FINDER_ALIAS_MAGIC: &[u8; 16] = b"book\0\0\0\0mark\0\0\0\0";
+
+/// A file in a model folder that is not a model whatever its name says: the
+/// AppleDouble shadow a Mac writes beside every file on a drive formatted for
+/// Windows (`._model.safetensors`), an empty file (a download that never got
+/// its first byte), and a Finder alias. Each read as a model put a broken
+/// entry in the picker, and a run ended in the engine's own error about a
+/// header. Follows a link, as a hub snapshot is one; a file that cannot be
+/// read at all is left to the reader that follows, which says so in its
+/// words.
+pub(crate) fn not_a_model(path: &Path) -> bool {
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("._")) {
+        return true;
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => return true,
+        Ok(meta) if !meta.is_file() => return false,
+        Ok(_) => {}
+        Err(_) => return false,
+    }
+    let mut head = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok_and(|()| &head == FINDER_ALIAS_MAGIC)
 }
 
 /// What lies in a store's folder without being stock: download scratch, and
@@ -137,9 +291,15 @@ pub(crate) fn scratch_root(store: Store) -> PathBuf {
 /// The scratch folder for a store that was handed over as `root`: the app's
 /// own when `root` is the app's store, `root` itself for any other folder
 /// (a test's). On Windows and Linux the two are the same folder.
+///
+/// The store under the models root (`<models>/mflux`, `<models>/mlx-video`)
+/// is the app's store too: its download scratch, the engine's own cache and
+/// the training sets and runs stay in the app's cache folder and never land
+/// among the models on the other drive.
 pub(crate) fn scratch_beside(root: &Path, store: Store) -> PathBuf {
     let bases = Bases::of_this_app();
-    if root == bases.stock_root(store) || root == bases.scratch_root(store) {
+    let portable = crate::os_paths::configured_models_root().map(|models| models.join(store.portable().id()));
+    if root == bases.stock_root(store) || root == bases.scratch_root(store) || portable.as_deref() == Some(root) {
         bases.scratch_root(store)
     } else {
         root.to_path_buf()
@@ -825,6 +985,68 @@ mod tests {
         assert_eq!(settle_in(&bases, Store::Mflux), Outcome::Nothing);
         assert!(!bases.stock_root(Store::Mflux).exists());
         assert!(SCRATCH.iter().all(|name| NOT_STOCK.contains(name)));
+    }
+
+    #[test]
+    fn pick_root_keeps_legacy_until_moved_and_uses_portable_once_empty_or_stocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("legacy-mflux");
+        let models = tmp.path().join("Models");
+        // No configured models_root -> legacy.
+        assert_eq!(pick_root(None, "mflux", &legacy), legacy);
+        // Configured models_root + empty legacy -> starts directly in <M>/mflux.
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+        // Scratch-only in legacy still counts as empty stock.
+        put(legacy.join(".hf-cache").join("part"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+        // Real stock in legacy + empty <M>/mflux -> keeps reading legacy ("for new files only").
+        put(legacy.join("qwen-image-2.1-8bit").join("manifest.json"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), legacy);
+        // Once stock arrives in <M>/mflux -> switches whole to <M>/mflux.
+        put(models.join("mflux").join("qwen-image-2.1-8bit").join("manifest.json"));
+        assert_eq!(pick_root(Some(&models), "mflux", &legacy), models.join("mflux"));
+    }
+
+    #[test]
+    fn mlx_store_place_ids_and_finder_alias_guard_behave_exact() {
+        assert_eq!(MlxStore::from_place_id("mlx:mflux"), Some(MlxStore::Mflux));
+        assert_eq!(MlxStore::from_place_id("mlx-video"), Some(MlxStore::Video));
+        assert_eq!(MlxStore::from_place_id("mlx:hf-home"), Some(MlxStore::HfHome));
+        assert_eq!(MlxStore::from_place_id("loras"), Some(MlxStore::Loras));
+        assert_eq!(MlxStore::from_place_id("mlx:mlx-lama"), Some(MlxStore::Lama));
+        assert_eq!(MlxStore::from_place_id("acestep"), Some(MlxStore::Acestep));
+        assert_eq!(MlxStore::from_place_id("mlx:mesh3d"), Some(MlxStore::Mesh3d));
+        assert_eq!(MlxStore::from_place_id("mlx:mesh3d-sf3d"), Some(MlxStore::Mesh3dSf3d));
+        assert_eq!(MlxStore::from_place_id("mesh3d-sf3d"), Some(MlxStore::Mesh3dSf3d));
+        assert_eq!(MlxStore::from_place_id("unknown"), None);
+        assert_eq!(MlxStore::Mesh3dSf3d.legacy_root(), crate::os_paths::data_dir().join("mesh3d-sf3d").join("weights"));
+        assert_ne!(MlxStore::Mesh3d.id(), MlxStore::Mesh3dSf3d.id());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let apple_double = tmp.path().join("._lora.safetensors");
+        std::fs::write(&apple_double, b"not real").unwrap();
+        assert!(not_a_model(&apple_double), "AppleDouble sidecar is rejected");
+
+        let zero = tmp.path().join("empty.safetensors");
+        std::fs::write(&zero, b"").unwrap();
+        assert!(not_a_model(&zero), "0-byte file is rejected");
+
+        let alias = tmp.path().join("alias.safetensors");
+        let mut alias_bytes = FINDER_ALIAS_MAGIC.to_vec();
+        alias_bytes.extend_from_slice(&[0u8; 64]);
+        std::fs::write(&alias, &alias_bytes).unwrap();
+        assert!(not_a_model(&alias), "16-byte macOS Finder alias is rejected");
+
+        let real = tmp.path().join("real.safetensors");
+        std::fs::write(&real, b"\x08\x00\x00\x00\x00\x00\x00\x00{}weights").unwrap();
+        assert!(!not_a_model(&real), "real safetensors file is accepted");
+
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("snap.safetensors");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(!not_a_model(&link), "HF snapshot symlink to real blob is accepted");
+        }
     }
 
     // ── The guard ─────────────────────────────────────────────────────

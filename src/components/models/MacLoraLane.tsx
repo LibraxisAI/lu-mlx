@@ -18,10 +18,14 @@ import { ModalActions, ModalButton } from '../ui/ModalActions'
 import { ICON_SM } from '../ui/icon-size'
 import { formatBytes } from '../../lib/formatters'
 import { installedRowMatchesSearch } from '../../lib/model-search'
+import { withDetail } from '../../lib/error-text'
+import { driveLine, onSystemDrive } from '../../lib/storage-folder'
 import { deleteMlxLora, mlxLoraAlphaNote, mlxLoraKeysNote, openMlxLoraFolder, MLX_LORAS_CHANGED, MAC_LORA_MODELS } from '../../api/mlx-loras'
+import { useMacStorage } from '../../hooks/useMacStorage'
 import type { MlxLoraFolder } from '../../hooks/useMlxLoras'
 import { useLoraNotesStore } from '../../stores/loraNotesStore'
 import { usePageMemoryStore } from '../../stores/pageMemoryStore'
+import { useUIStore } from '../../stores/uiStore'
 import { LoraRowActions, LoraRowDetails, LoraRowName, ShowHiddenLoras, useLoraRowMenu } from './LoraManager'
 
 /** Where a LoRA is used. The names are the labels Create shows: the drawer
@@ -42,6 +46,10 @@ interface Props {
 }
 
 export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, onEdit }: Props) {
+  const storage = useMacStorage()
+  const place = Array.isArray(storage.status?.places) ? storage.status.places.find((p) => p.id === 'mlx:loras') : undefined
+  const activeDir = place?.path || folder.dir
+  const openSettingsAt = useUIStore((s) => s.openSettingsAt)
   // C41: names, notes and hidden marks, the same store the other lane uses.
   const notes = useLoraNotesStore((s) => s.notes)
   const showHidden = usePageMemoryStore((s) => s.lorasShowHidden)
@@ -50,7 +58,7 @@ export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, 
 
   const openFolder = () => {
     setError(null)
-    openMlxLoraFolder().catch((e) => setError(e instanceof Error ? e.message : String(e)))
+    openMlxLoraFolder('mlx:loras').catch((e) => setError(withDetail('Could not open the LoRA folder.', e)))
   }
 
   // W33: right click on a row. Delete opens the same confirmation as the button.
@@ -71,14 +79,22 @@ export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, 
   /** The folder and the way into it. Both views carry it: it is the answer
    *  to "where do I put a file" and to "where did my download go". */
   const folderRow = (
-    <div className="lu-tile flex items-center gap-3 px-3.5 py-2.5" data-testid="mac-lora-folder">
+    <div className="lu-tile flex flex-wrap items-center gap-2 px-3.5 py-2.5" data-testid="mac-lora-folder">
       <FolderOpen size={ICON_SM} className="shrink-0 text-gray-400 dark:text-gray-500" />
       <div className="min-w-0 flex-1">
         <p className="text-xs font-medium text-gray-900 dark:text-gray-100">LoRA folder</p>
-        <p className="mt-0.5 t-micro font-mono break-all text-gray-500 dark:text-gray-400">{folder.dir || 'In the data folder of the app'}</p>
+        <p className="mt-0.5 t-micro font-mono break-all select-text text-gray-500 dark:text-gray-400">{activeDir || 'In the data folder of the app'}</p>
+        {place ? (
+          <p className="t-micro text-gray-500 dark:text-gray-400" data-testid="mac-lora-drive" title={onSystemDrive(place.drive) ? 'On this Mac’s system drive' : undefined}>
+            {driveLine(place.drive)}{onSystemDrive(place.drive) ? ' · A storage folder on another drive keeps the system drive free.' : ''}
+          </p>
+        ) : storage.error && <p className="t-micro text-gray-500 dark:text-gray-400">{storage.error}</p>}
       </div>
-      <button onClick={openFolder} className="lu-tonal shrink-0">
+      <button type="button" onClick={openFolder} className="lu-tonal shrink-0">
         <FolderOpen size={ICON_SM} /> Open folder
+      </button>
+      <button type="button" className="lu-control shrink-0" onClick={() => openSettingsAt({ tab: 'backends', section: 'storage' })}>
+        Change storage folder
       </button>
     </div>
   )
@@ -98,7 +114,7 @@ export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, 
           A LoRA is a .safetensors file in the LoRA folder. Put your own there, paste a link below, or search CivitAI: what you pick lands in that folder. {MAC_LORA_USE_HINT}
         </p>
         {folderRow}
-        <LoraLinkPanel mac destDir={folder.dir || undefined} installed={folder.loras.map((l) => l.name)} />
+        <LoraLinkPanel mac destDir={activeDir || undefined} installed={folder.loras.map((l) => l.name)} />
         <CivitaiSearchPanel
           modelType="LORA"
           title="Search CivitAI for Qwen-Image 2.1 LoRAs"
@@ -106,7 +122,7 @@ export function MacLoraLane({ folder, tab, search, searchSubmitToken, onGetNew, 
           search={search}
           searchSubmitToken={searchSubmitToken}
           baseModel={MAC_LORA_BASE_MODEL}
-          destDir={folder.dir || undefined}
+          destDir={activeDir || undefined}
           installed={folder.loras}
         />
         <p className="t-micro leading-relaxed text-gray-500 dark:text-gray-400">

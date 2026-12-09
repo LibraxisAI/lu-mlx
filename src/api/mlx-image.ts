@@ -572,9 +572,11 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
         // Only what the backend says takes a stack gets one in Create.
         ...(m.loras === true ? { mlxLoras: true } : {}),
         // 3.1.4: a FLUX.2 Klein character runs on the Klein pack, a Krea 2
-        // character on the Krea 2 Turbo pack.
+        // character on the Krea 2 Turbo pack, and a Qwen-Image 2.1 character
+        // on the 2.1 packs (never Qwen-Image 2512).
         ...(m.id.startsWith('flux2') ? { loraFamily: 'flux2' as const } : {}),
         ...(m.id.startsWith('krea-2') ? { loraFamily: 'krea2' as const } : {}),
+        ...(m.id.startsWith('qwen-image-2.1') ? { loraFamily: 'qwenimage' as const } : {}),
       } satisfies ClassifiedModel
     })
 }

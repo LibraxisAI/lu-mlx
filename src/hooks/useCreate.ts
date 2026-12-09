@@ -138,6 +138,7 @@ import {
 } from '../api/mlx-image'
 import { anyImageEngineReady, editCanvas, imageLaneModels, installedMlxEnhancers, macEditCanvas, macEditSide, takesMlxLoras } from '../lib/image-engines'
 import { characterBaseModel, characterRunBlock } from '../lib/character-base'
+import { detailOf, reasonOr } from '../lib/error-text'
 import {
   CHAIN_STEP_IMAGE, CHAIN_STEP_VIDEO, CharacterChainCancelled, characterLoraFile, characterStartImage,
   isLocalCharacter, listLocalCharacters, withTriggerWord,
@@ -273,9 +274,9 @@ async function runLocalThreeD(state: CreateState, seed: number, abortRef: { curr
     } else if (name === 'WorkflowUnavailableError') {
       // Checked before the run (a ComfyUI too old for the graph, a missing
       // node): the sentence says what to do, a "failed" in front would not.
-      useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+      useCreateStore.getState().setError(detailOf(e))
     } else {
-      useCreateStore.getState().setError(`3D failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(`3D failed: ${detailOf(e)}`)
     }
   } finally {
     if (abortRef.current === own) abortRef.current = null
@@ -385,7 +386,7 @@ async function speakLocally(text: string, abortRef: { current: AbortController |
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'AbortError')) {
       const miss = (e as { miss?: PocketMiss } | null)?.miss
-      useCreateStore.getState().setError(miss ? speechMissLine(miss) : `Speaking failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(miss ? speechMissLine(miss) : `Speaking failed: ${detailOf(e)}`)
     }
   } finally {
     useCreateStore.getState().setIsGenerating(false)
@@ -435,7 +436,7 @@ async function addSoundLocally(prompt: string, seed: number, abortRef: { current
     })
   } catch (e) {
     if (!(e instanceof AddSoundCancelled)) {
-      useCreateStore.getState().setError(`Add Sound failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(`Add Sound failed: ${detailOf(e)}`)
     }
   } finally {
     useCreateStore.getState().setIsGenerating(false)
@@ -728,7 +729,7 @@ export function useCreate() {
       }
     } catch (err) {
       console.error('[useCreate] Failed to fetch models:', err)
-      setModelLoadError(`Failed to load models: ${err instanceof Error ? err.message : 'ComfyUI API error'}`)
+      setModelLoadError(`Failed to load models: ${reasonOr(err, 'ComfyUI API error')}`)
     }
   }, [])
 
@@ -824,7 +825,9 @@ export function useCreate() {
       }
       const missing = st && (st.memoryRefusal ?? macTrainMissing(st, state.trainBase))
       if (missing) {
-        setError(st.memoryRefusal ?? `${missing} Install it in the Model Manager, then start the training again.`)
+        setError(st.memoryRefusal ?? (state.trainBase === 'qwenimage21'
+          ? missing
+          : `${missing} Install it in the Model Manager, then start the training again.`))
         return
       }
     }
@@ -867,7 +870,15 @@ export function useCreate() {
         const caption = kind === 'style'
           ? buildStyleCaption(state.trainStyleTrigger ? trigger : '', state.trainCaptions[img.name])
           : buildTrainCaption(trigger, state.trainCaptions[img.name])
-        await stageTrainingImage(setId, img.name, bytes, caption)
+        // The photo's name is the label the backend puts in a refusal. One
+        // failed photo stops the run: staging the rest would start training
+        // on a short set and report "Add at least 4 photos" instead.
+        try {
+          await stageTrainingImage(setId, img.name, bytes, caption)
+        } catch (photoError) {
+          setError(reasonOr(photoError, 'Training could not start.'))
+          return
+        }
         n += 1
         setProgress(2 + Math.round((n / staged.length) * 5), `Staging photos (${n}/${staged.length})...`)
       }
@@ -944,6 +955,10 @@ export function useCreate() {
             // on there, with its strength slider (P8).
             const file = trainedLoraFile('style', trigger, state.trainBase)
             store.setIntent('image')
+            if (mac && state.trainBase === 'qwenimage21') {
+              const model = characterBaseModel(file, store.imageModelList, store.imageModel)
+              if (model) store.setImageModel(model.name, model.type)
+            }
             if (!useCreateStore.getState().selectedLoras.some((l) => l.name === file)) store.toggleLora(file)
           } else {
             store.setCharacterTab('use')
@@ -965,7 +980,7 @@ export function useCreate() {
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Training could not start.')
+      setError(reasonOr(e, 'Training could not start.'))
     } finally {
       trainingActive.current = false
       useCreateStore.getState().setIsGenerating(false)
@@ -1274,7 +1289,7 @@ export function useCreate() {
         setProgress(100, 'Complete!')
       } catch (e) {
         if (!own.signal.aborted) {
-          useCreateStore.getState().setError(`Remove Background failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Remove Background failed: ${detailOf(e)}`)
         }
       } finally {
         if (abortRef.current === own) {
@@ -1322,7 +1337,7 @@ export function useCreate() {
         setProgress(100, 'Complete!')
       } catch (e) {
         if (!own.signal.aborted) {
-          useCreateStore.getState().setError(`Erase failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Erase failed: ${detailOf(e)}`)
         }
       } finally {
         if (abortRef.current === own) {
@@ -1377,7 +1392,7 @@ export function useCreate() {
         setProgress(100, 'Complete!')
       } catch (e) {
         if (!own.signal.aborted) {
-          useCreateStore.getState().setError(`Enhance failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Enhance failed: ${detailOf(e)}`)
         }
       } finally {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
@@ -1483,7 +1498,7 @@ export function useCreate() {
       let macSkippedNote: string | null = null
       if (selectedLoras.length && takesMlxLoras(state.imageModelList, effImageModel)) {
         const listedLoras = await listMlxLoras().then((l) => l.loras.map((f) => f.name)).catch(() => null)
-        const pick = lorasForRun(selectedLoras, listedLoras, listed?.type ?? 'unknown')
+        const pick = lorasForRun(selectedLoras, listedLoras, listed?.loraFamily ?? listed?.type ?? 'unknown')
         if (listedLoras && pick.missing.length) useCreateStore.getState().keepListedLoras(listedLoras)
         macSkippedNote = skippedLorasLine(pick.missing, pick.otherModel)?.replace('models/loras', 'the LoRA folder') ?? null
         runLoras = pick.use
@@ -1604,7 +1619,7 @@ export function useCreate() {
       } catch (e) {
         // Cancel ends the engine's process, and its last word is not an error.
         if (!own.signal.aborted) {
-          const msg = e instanceof Error ? e.message : String(e)
+          const msg = detailOf(e)
           useCreateStore.getState().setError(`Generation failed: ${msg}`)
         }
       } finally {
@@ -1691,7 +1706,7 @@ export function useCreate() {
         try {
           startImage = source.filename || await stageStartImage(await blobFromUrl(source.url))
         } catch (e) {
-          setError(`Could not prepare the start image: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the start image: ${detailOf(e)}`)
           return
         }
       }
@@ -1701,7 +1716,7 @@ export function useCreate() {
         try {
           voice = await stageVoice(state.audioInput.blob)
         } catch (e) {
-          setError(`Could not prepare the voice: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the voice: ${detailOf(e)}`)
           return
         }
       }
@@ -1712,7 +1727,7 @@ export function useCreate() {
         if (!status.installedModels.includes(catalogId)) { setError(`The local video model "${mlxModel}" isn't downloaded yet.`); return }
         if (motionRun && !status.motionInstalled) { setError('Motion Control is not installed yet. Use Download & install above, then Create again.'); return }
       } catch (e) {
-        setError(`Local video status check failed: ${e instanceof Error ? e.message : String(e)}`)
+        setError(`Local video status check failed: ${detailOf(e)}`)
         return
       }
       // The motion video goes to disk the same way as the start image.
@@ -1721,7 +1736,7 @@ export function useCreate() {
         try {
           motionVideo = await stageMotionVideo(state.videoInput.blob)
         } catch (e) {
-          setError(`Could not prepare the motion video: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the motion video: ${detailOf(e)}`)
           return
         }
       }
@@ -1790,7 +1805,7 @@ export function useCreate() {
           ...(motionVideo ? { motionVideo } : {}),
         })
       } catch (e) {
-        useCreateStore.getState().setError(`Failed to start: ${e instanceof Error ? e.message : String(e)}`)
+        useCreateStore.getState().setError(`Failed to start: ${detailOf(e)}`)
         useCreateStore.getState().setIsGenerating(false)
         abortRef.current = null
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
@@ -1866,13 +1881,13 @@ export function useCreate() {
               }
               setTimeout(tick, 2000)
             } catch (e) {
-              reject(e instanceof Error ? e : new Error(String(e)))
+              reject(e instanceof Error ? e : new Error(detailOf(e) || String(e)))
             }
           }
           tick()
         })
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
+        const msg = detailOf(e)
         if (msg !== 'Cancelled') useCreateStore.getState().setError(`Generation failed: ${msg}`)
       } finally {
         useCreateStore.getState().setIsGenerating(false)
@@ -1937,7 +1952,7 @@ export function useCreate() {
         })
       } catch (e) {
         if (!(e instanceof MusicRunCancelled)) {
-          useCreateStore.getState().setError(`Generation failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Generation failed: ${detailOf(e)}`)
         }
       } finally {
         useCreateStore.getState().setIsGenerating(false)
@@ -2596,7 +2611,7 @@ export function useCreate() {
                   workflow = await buildDynamicWorkflow(genParams, imageModelType)
                   setProgress(10, 'VHS installed, generating MP4...')
                 } catch (instErr) {
-                  setError(`Failed to install VHS_VideoCombine: ${instErr instanceof Error ? instErr.message : String(instErr)}. You can install it manually in ComfyUI Manager.`)
+                  setError(`Failed to install VHS_VideoCombine: ${detailOf(instErr)}. You can install it manually in ComfyUI Manager.`)
                   setIsGenerating(false)
                   return
                 }
@@ -2696,7 +2711,7 @@ export function useCreate() {
       try {
         promptId = await submitWorkflow(workflow, CLIENT_ID, livePreview ? { previewMethod: 'auto' } : {})
       } catch (err) {
-        setError(`Failed to submit: ${err instanceof Error ? err.message : String(err)}`)
+        setError(`Failed to submit: ${detailOf(err)}`)
         setIsGenerating(false)
         return
       }
@@ -3153,7 +3168,7 @@ export function useCreate() {
       // A stall verdict is LU giving up, not ComfyUI: what it still delivers
       // goes to the gallery, and the stall line goes away with it.
       if (lateLook && toGallery) {
-        const errorShown = `Generation failed: ${err instanceof Error ? err.message : String(err)}`
+        const errorShown = `Generation failed: ${detailOf(err)}`
         const add = toGallery
         collectLateResult(lateLook, {
           getHistory,
@@ -3169,7 +3184,7 @@ export function useCreate() {
         // never started, and the reason says what it would have needed.
         useCreateStore.getState().setError(`Not started. ${err.message}`)
       } else {
-        const raw = err instanceof Error ? err.message : String(err)
+        const raw = detailOf(err)
         // A85: torch's allocator line never reaches the user. It says the
         // processor ran out of memory, and the plan says by how much.
         const msg = isCpuAllocatorError(raw)
@@ -3242,7 +3257,7 @@ export function useCreate() {
         after.setThreeDWay('image')
         after.setSource(ref)
       } catch (e) {
-        after.setError(e instanceof Error ? e.message : String(e))
+        after.setError(detailOf(e))
       }
       return
     }
@@ -3296,7 +3311,7 @@ export function useCreate() {
         }, frames)
       } catch (e) {
         if (!(e instanceof MacScenesStopped) || e.message !== 'Stopped.') {
-          useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+          useCreateStore.getState().setError(detailOf(e))
         }
       } finally {
         useCreateStore.getState().setSceneRun(null)
@@ -3362,7 +3377,7 @@ export function useCreate() {
           })
         } catch (e) {
           if (!(e instanceof LongRunStopped) || e.message !== 'Stopped.') {
-            useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+            useCreateStore.getState().setError(detailOf(e))
           }
         } finally {
           if (scenes) useCreateStore.getState().setSceneRun(null)
@@ -3506,7 +3521,7 @@ export function useCreate() {
       if (own.signal.aborted) return
       await runOnce({ source: start, selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { stepLabel: CHAIN_STEP_VIDEO })
     } catch (e) {
-      if (!(e instanceof CharacterChainCancelled)) useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+      if (!(e instanceof CharacterChainCancelled)) useCreateStore.getState().setError(detailOf(e))
     } finally {
       if (chainAbort.current === own) chainAbort.current = null
       useCreateStore.getState().setIsGenerating(false)

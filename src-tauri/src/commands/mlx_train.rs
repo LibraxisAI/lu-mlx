@@ -252,6 +252,10 @@ const KREA2_LAYERS: [&str; 8] = [
 /// Turbo pack's own 32 GB (a picture with it peaked at 16.8 GB, `mlx.rs`).
 pub(crate) const KREA2_MIN_RAM_GB: u32 = 48;
 
+/// The smallest Mac Qwen-Image 2.1 trains on. The free-memory floor below
+/// is a separate, unmeasured number and stays at Krea 2's 24 GB.
+pub(crate) const QWEN21_MIN_RAM_GB: u32 = 48;
+
 /// The bases a Mac trains: Z-Image (the Turbo pack), FLUX.2 Klein and
 /// Krea 2 (the bases they fetch once; Krea 2 from 48 GB of memory). The
 /// others are refused with their reason. `total_bytes` is the Mac's memory,
@@ -264,7 +268,11 @@ fn mac_refusal(base: TrainBase, total_bytes: u64) -> Option<String> {
             (total_bytes > 0 && have < KREA2_MIN_RAM_GB)
                 .then(|| format!("Krea 2 trains on a Mac with {KREA2_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."))
         }
-        TrainBase::Qwen21 => Some("Qwen-Image 2.1 cannot be trained on a Mac: the Mac's image engine (mflux 0.22) has no trainer for it.".into()),
+        TrainBase::Qwen21 => {
+            let have = (total_bytes as f64 / 1_073_741_824.0).round() as u32;
+            (total_bytes > 0 && have < QWEN21_MIN_RAM_GB)
+                .then(|| format!("Qwen-Image 2.1 trains on a Mac with {QWEN21_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."))
+        }
         TrainBase::Ideogram4 => Some("Ideogram 4 cannot be trained on a Mac: the Mac's image engine has no trainer for it.".into()),
     }
 }
@@ -328,6 +336,15 @@ fn base_pack(root: &Path) -> Option<&'static Pack> {
     BASES.into_iter().find(|p| mflux::pack_complete(&root.join(p.dir)))
 }
 
+/// The Qwen-Image 2.1 pack a run trains on: the first complete one, 8-bit
+/// first (its dir is also what Qwen-Image 2.1 Turbo 8-bit installs).
+fn qwen21_pack(root: &Path) -> Option<&'static Pack> {
+    [&mflux::QWEN21_8BIT, &mflux::QWEN21_4BIT].into_iter().find(|p| mflux::pack_complete(&root.join(p.dir)))
+}
+
+const QWEN21_BASE_MISSING: &str = "Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Install it in the Model Manager first.";
+const ZIMAGE_BASE_MISSING: &str = "Training on this Mac needs Z-Image Turbo, about 6 GB. Install it in the Model Manager first.";
+
 /// The file a run writes: a character's, as the Windows trainer names it
 /// (`parseLocalCharacterLora` in `src/api/trainer.ts`), or since 3.0.9 (P8)
 /// a style's (`TrainKind::output_name`).
@@ -352,14 +369,15 @@ fn memory_refusal(total_bytes: u64) -> Option<String> {
 ///   86 % before the run to 42 % at the lowest, 21.1 GB. The 2-minute
 ///   readings may have missed the peak, so 24.
 /// - Z-Image, measured 15.10.2026 (see `MIN_RAM_GB`): about 7 GB, so 9.
+/// - Qwen-Image 2.1, NOT measured: the same 24 as Krea 2. The Mac itself
+///   must have `QWEN21_MIN_RAM_GB`; this number is only the free floor.
 /// - FLUX.2 Klein, NOT measured: transformer, encoder and the rest of its
 ///   base at 8 bits come to about half of the 16 GB of files, so 8.
 fn free_memory_need_gb(base: TrainBase) -> u64 {
     match base {
-        TrainBase::Krea2 => 24,
+        TrainBase::Krea2 | TrainBase::Qwen21 => 24,
         TrainBase::Flux2Klein => 8,
-        // The others are refused before this is asked.
-        TrainBase::ZImage | TrainBase::Qwen21 | TrainBase::Ideogram4 => 9,
+        TrainBase::ZImage | TrainBase::Ideogram4 => 9,
     }
 }
 
@@ -387,9 +405,21 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
     let train_base = TrainBase::from_arg(a.train_base.as_deref());
     let root = mflux::models_root();
     let base = base_pack(&root);
+    let qwen21 = qwen21_pack(&root);
+    let (base_dir_name, base_missing): (Option<&str>, Option<&str>) = match train_base {
+        TrainBase::Qwen21 => (qwen21.map(|p| p.dir), qwen21.is_none().then_some(QWEN21_BASE_MISSING)),
+        TrainBase::ZImage => (base.map(|p| p.dir), base.is_none().then_some(ZIMAGE_BASE_MISSING)),
+        _ => (base.map(|p| p.dir), None),
+    };
+    let fetched_base_json = if train_base == TrainBase::Qwen21 {
+        Value::Null
+    } else {
+        fetched_base(train_base).map(|b| json!({ "label": b.label, "ready": b.ready(&root), "bytes": b.bytes() })).unwrap_or(Value::Null)
+    };
     Ok(json!({
         "engineReady": mflux::engine_ready(),
-        "base": base.map(|p| p.dir),
+        "base": base_dir_name,
+        "baseMissing": base_missing,
         "adapterReady": adapter_ready(&root),
         "adapterBytes": ADAPTER_BYTES,
         "minRamGB": MIN_RAM_GB,
@@ -398,19 +428,22 @@ pub fn train_status(_state: &AppState, args: &Value) -> CmdResult {
         "trainBase": train_base.suffix(),
         "trainBaseRefusal": mac_refusal(train_base, crate::commands::system::total_memory_bytes()),
         "krea2MinRamGB": KREA2_MIN_RAM_GB,
+        "qwen21MinRamGB": QWEN21_MIN_RAM_GB,
         // The base the picked model fetches on its first run: whether it is
-        // here, how much it is and what it is called. None for Z-Image.
-        "fetchedBase": fetched_base(train_base).map(|b| json!({
-            "label": b.label,
-            "ready": b.ready(&root),
-            "bytes": b.bytes(),
-        })),
+        // here, how much it is and what it is called. None for Z-Image and
+        // for Qwen-Image 2.1, which trains on the pack Create runs.
+        "fetchedBase": fetched_base_json,
     }))
 }
 
 // ── The photos ────────────────────────────────────────────────────────
 
-/// What a photo is, read from its first bytes.
+/// How long `/usr/bin/sips` may take to turn one photo into a JPEG.
+#[cfg(target_os = "macos")]
+const SIPS_LIMIT: Duration = Duration::from_secs(60);
+
+/// What a photo is, read from its first bytes. PNG, JPG and WebP stay on
+/// the zero-process path; anything else is a conversion on a Mac.
 fn photo_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
@@ -423,6 +456,36 @@ fn photo_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The file stem: the first 12 bytes of the SHA-256 of the original bytes,
+/// so the same drop twice is one photo. A conversion keeps this stem, not a
+/// hash of the JPEG `sips` wrote.
+fn photo_stem(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The name in an error, quoted, or "The photo". Control characters are
+/// dropped and the rest is capped, and the result is never a path.
+fn photo_label(name: Option<&str>) -> String {
+    const MAX_CHARS: usize = 120;
+    let Some(raw) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "The photo".to_string();
+    };
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let mut clean = String::new();
+    for ch in base.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        clean.push(ch);
+        if clean.chars().count() >= MAX_CHARS {
+            break;
+        }
+    }
+    let clean = clean.trim();
+    if clean.is_empty() { "The photo".to_string() } else { format!("\"{clean}\"") }
+}
+
 fn set_dir(root: &Path, set: &str) -> Result<PathBuf, String> {
     let set = crate::commands::trainer::sanitize_component(set);
     if set.is_empty() {
@@ -432,27 +495,133 @@ fn set_dir(root: &Path, set: &str) -> Result<PathBuf, String> {
 }
 
 /// Write one photo and its caption into a set. The name is the hash of the
-/// photo, so the same photo twice is one photo, and two photos whose names
-/// differ only in characters a file name cannot hold stay two.
-fn stage_in(dir: &Path, bytes: &[u8], caption: &str) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+/// original bytes, so the same photo twice is one photo. `name` is only the
+/// words in an error. PNG, JPG and WebP are stored as they arrived. On a Mac
+/// any other file is turned into a JPEG first; elsewhere it is refused.
+fn stage_photo(dir: &Path, bytes: &[u8], caption: &str, name: Option<&str>) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("The photo is empty.".to_string());
     }
     if bytes.len() > MAX_PHOTO_BYTES {
         return Err("The photo is larger than 40 MB.".to_string());
     }
-    let ext = photo_ext(bytes).ok_or("The photo is not a PNG, JPG or WebP file.")?;
-    if count_photos(dir) >= MAX_PHOTOS {
-        return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+    let label = photo_label(name);
+    if bytes.starts_with(crate::media_store::FINDER_ALIAS_MAGIC) {
+        return Err(format!("{label} is a macOS Finder alias, not the image itself. Add the original photo."));
     }
-    let stem: String = Sha256::digest(bytes).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    if let Some(ext) = photo_ext(bytes) {
+        if count_photos(dir) >= MAX_PHOTOS {
+            return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+        }
+        return write_staged(dir, &photo_stem(bytes), ext, bytes, caption);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if count_photos(dir) >= MAX_PHOTOS {
+            return Err(format!("A character trains on at most {MAX_PHOTOS} photos."));
+        }
+        let stem = photo_stem(bytes);
+        let jpeg = sips_to_jpeg(dir, bytes, &stem, &label)?;
+        write_staged(dir, &stem, "jpg", &jpeg, caption)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = label;
+        Err("The photo is not a PNG, JPG or WebP file.".to_string())
+    }
+}
+
+/// The three-argument entry the tests call, with no display name.
+#[cfg(test)]
+fn stage_in(dir: &Path, bytes: &[u8], caption: &str) -> Result<String, String> {
+    stage_photo(dir, bytes, caption, None)
+}
+
+fn write_staged(dir: &Path, stem: &str, ext: &str, bytes: &[u8], caption: &str) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder for the photos: {}", os_error::english(&e)))?;
-    std::fs::write(dir.join(format!("{stem}.{ext}")), bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
+    let photo = dir.join(format!("{stem}.{ext}"));
+    std::fs::write(&photo, bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
     // The engine pairs every photo with the text file of the same name, and
     // a photo without one is not trained on.
-    std::fs::write(dir.join(format!("{stem}.txt")), caption.trim()).map_err(|e| format!("Could not write the caption: {}", os_error::english(&e)))?;
+    std::fs::write(photo.with_extension("txt"), caption.trim()).map_err(|e| format!("Could not write the caption: {}", os_error::english(&e)))?;
     Ok(format!("{stem}.{ext}"))
+}
+
+/// A file removed when this value is dropped, including on an early return.
+#[cfg(target_os = "macos")]
+struct ScratchFile(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Turn bytes `sips` understands into JPEG bytes. The temps live in the set
+/// folder and are removed on every exit. A failure is the one sentence, with
+/// no text from `sips` itself.
+#[cfg(target_os = "macos")]
+fn sips_to_jpeg(dir: &Path, bytes: &[u8], stem: &str, label: &str) -> Result<Vec<u8>, String> {
+    let fail = || format!("{label} could not be converted to JPG. It may be damaged. Export it as JPG or PNG and add it again.");
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder for the photos: {}", os_error::english(&e)))?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let input = ScratchFile(dir.join(format!(".{stem}.{id}.sips-in")));
+    let output = ScratchFile(dir.join(format!(".{stem}.{id}.sips-out.jpg")));
+    std::fs::write(&input.0, bytes).map_err(|e| format!("Could not write the photo: {}", os_error::english(&e)))?;
+    let mut cmd = Command::new("/usr/bin/sips");
+    cmd.arg("-s")
+        .arg("format")
+        .arg("jpeg")
+        .arg("-s")
+        .arg("formatOptions")
+        .arg("95")
+        .arg(&input.0)
+        .arg("--out")
+        .arg(&output.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::debug!("photo conversion: {}", os_error::english(&e));
+            return Err(fail());
+        }
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= SIPS_LIMIT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::debug!("photo conversion timed out");
+                return Err(fail());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::debug!("photo conversion: {}", os_error::english(&e));
+                return Err(fail());
+            }
+        }
+    };
+    if !status.success() {
+        return Err(fail());
+    }
+    let jpeg = match std::fs::read(&output.0) {
+        Ok(jpeg) => jpeg,
+        Err(e) => {
+            tracing::debug!("photo conversion: {}", os_error::english(&e));
+            return Err(fail());
+        }
+    };
+    if jpeg.is_empty() || !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err(fail());
+    }
+    Ok(jpeg)
 }
 
 fn count_photos(dir: &Path) -> usize {
@@ -475,13 +644,16 @@ struct StageArgs {
     /// The photo as base64, without a `data:` prefix.
     data: String,
     caption: String,
+    /// The original file name, quoted in an error and never used as a path.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 pub fn train_stage(_state: &AppState, args: &Value) -> CmdResult {
     let a: StageArgs = serde_json::from_value(args.clone()).map_err(|e| bad_request(e.to_string()))?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(a.data.as_bytes()).map_err(|_| bad_request("The photo could not be read."))?;
     let dir = set_dir(&mflux::models_root(), &a.set).map_err(bad_request)?;
-    let staged = stage_in(&dir, &bytes, &a.caption).map_err(bad_request)?;
+    let staged = stage_photo(&dir, &bytes, &a.caption, a.name.as_deref()).map_err(bad_request)?;
     Ok(json!({ "staged": staged }))
 }
 
@@ -642,9 +814,7 @@ fn fetched_job_json(base: &FetchedBase, root: &Path, config: &Path, work: &Path,
 }
 
 /// The job of a Qwen-Image 2.1 run: the pack Create runs, and LU's own
-/// adapter for it (`QWEN21_ADAPTER`). Not used while `mac_refusal` refuses
-/// the model.
-#[cfg_attr(not(test), allow(dead_code))]
+/// adapter for it (`QWEN21_ADAPTER`).
 fn qwen21_job_json(config: &Path, work: &Path, output: &Path, photos: usize) -> Value {
     json!({
         "family": "qwen21",
@@ -695,7 +865,7 @@ try:
                 snapshot_download(repo_id=job["base_repo"], revision=job["base_revision"], allow_patterns=job["base_patterns"], local_dir=job["base_dir"])
             finally:
                 arrived.set()
-    else:
+    elif family == "zimage":
         adapter = Path(job["adapter_dir"]) / job["adapter_file"]
         if not adapter.is_file():
             say(phase="adapter")
@@ -733,31 +903,23 @@ except Exception as e:
     raise
 "#;
 
-/// 3.1.4, prepared and not switched on (the Zentrale, 27.11.2026): the
-/// engine has no trainer for Qwen-Image 2.1 (mflux 0.22 to 0.24), so LU
-/// brings its own adapter over the engine's Qwen-Image 2.1 model, built like
-/// the engine's Krea 2 adapter: plain flow matching, the base frozen and
-/// quantized as the pack is, a LoRA on attention and MLP of every block.
-/// The character is trained on the pack Create makes the pictures with (8 or
-/// 4 bits, A66). What is read from the engine at 0.22.0:
-///   - `QwenImage21Edit` loads a pack and makes an image from text when it
-///     is given no reference image (`variants/edit/qwen_image_21_edit.py`);
-///   - a step: `transformer(latents, embeds, timestep, layout, None)`, the
-///     timestep the sigma, the output the velocity `noise - clean`, which is
-///     what the trainer's loss expects (the Euler update of the same file);
-///   - the layout comes from the prompt's image slots and the latent grid
-///     (`QwenImage21Layout.create`), the grid's token count a multiple of 4;
-///   - LoRA keys `transformer.transformer_blocks.{n}.<layer>.lora_A/B.weight`,
-///     which the engine's Qwen-Image 2.1 mapping reads for a picture
-///     (`weights/qwen21_lora_mapping.py`).
-///
-/// The engine's runner knows no such adapter; the run hands it this one in
-/// the place of Krea 2's, for this process only. Gradient checkpointing has
-/// no switch in this transformer; whether a run fits a 48 GB Mac is the
-/// first thing the short trial measures, before Qwen 2.1 is switched on.
+/// Qwen-Image 2.1 adapter over the engine's own model (mflux 0.22.0).
+/// The pack Create runs stays quantized; a LoRA sits on attention and the
+/// image MLP of every block. `QwenImage21Transformer.__call__` runs
+/// `forward_reference`, and that loop calls `mx.eval` after every block,
+/// which drops the backward graph. The training step repeats the uncached
+/// forward without that evaluation and checkpoints each block, so the seven
+/// LoRA targets receive a gradient. After the photos are encoded,
+/// `freeze_base` drops the text encoder, the processor and the VAE. The
+/// free-memory floor is provisional and matches Krea 2; the Mac floor is
+/// `QWEN21_MIN_RAM_GB`. The runner knows no such adapter, so the run hands
+/// it this one in the place of Krea 2's, for this process only.
 const QWEN21_ADAPTER: &str = r#"
+import gc
 import mlx.core as mx
+import mlx.nn.utils
 import numpy as np
+from mlx import nn
 from PIL import Image
 from mflux.models.common.config.config import Config
 from mflux.models.common.config.model_config import ModelConfig
@@ -765,6 +927,7 @@ from mflux.models.common.lora.mapping.lora_loader import LoRALoader
 from mflux.models.common.training.utils import TrainingUtil
 from mflux.models.qwen21.latent_creator.qwen_image21_latent_creator import QwenImage21LatentCreator
 from mflux.models.qwen21.model.qwen21_transformer.qwen21_layout import QwenImage21Layout
+from mflux.models.qwen21.model.qwen21_transformer.qwen21_transformer_block import Qwen21TransformerBlock
 from mflux.models.qwen21.variants.edit.qwen_image_21_edit import QwenImage21Edit
 from mflux.models.qwen21.weights.qwen21_lora_mapping import Qwen21LoRAMapping
 from mflux.utils.exif_orientation import open_oriented
@@ -778,6 +941,7 @@ def snap32(n):
 class Qwen21TrainingAdapter:
     def __init__(self, *, model_config, quantize, model_path=None):
         self._model_config = ModelConfig.qwen_image_21()
+        self._gradient_checkpointing = False
         self._qwen = QwenImage21Edit(quantize=quantize, model_path=model_path, model_config=self._model_config)
 
     def model(self):
@@ -797,17 +961,32 @@ class Qwen21TrainingAdapter:
         )
 
     def freeze_base(self):
-        self._qwen.vae.freeze()
-        self._qwen.transformer.freeze()
-        if getattr(self._qwen, "text_encoder", None) is not None:
-            self._qwen.text_encoder.freeze()
+        # Encode has finished. Freeze what is still loaded, then drop the
+        # text encoder, the processor and the VAE before gradients exist.
+        for part in (
+            getattr(self._qwen, "vae", None),
+            getattr(self._qwen, "transformer", None),
+            getattr(self._qwen, "text_encoder", None),
+        ):
+            if part is not None:
+                part.freeze()
+        self._qwen.text_encoder = None
+        self._qwen.processor = None
+        cache = getattr(self._qwen, "prompt_cache", None)
+        if cache is not None:
+            cache.clear()
+        self._qwen.vae = None
+        gc.collect()
+        mx.clear_cache()
 
     def set_gradient_checkpointing(self, enabled):
-        pass
+        enabled = bool(enabled)
+        self._gradient_checkpointing = enabled
+        self._qwen.transformer.gradient_checkpointing = enabled
 
     def encode_data(self, *, data_id, image_path, prompt, width, height, input_image_path=None):
         width, height = snap32(width), snap32(height)
-        image = open_oriented(image_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        image = open_oriented(image_path).convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
         pixels = mx.array(np.asarray(image).astype(np.float32) / 127.5 - 1).transpose(2, 0, 1)[None]
         clean = QwenImage21LatentCreator.pack_latents(self._qwen.vae.encode(pixels)).astype(mx.float32)
         embeds, slots = self._qwen._encode_prompt(prompt, [])
@@ -819,11 +998,42 @@ class Qwen21TrainingAdapter:
         h, w = (int(v) for v in np.asarray(cond["grid"]).reshape(-1)[:2])
         layout = QwenImage21Layout.create(cond["slots"], [(1, h, w)], self._qwen.transformer.axes)
         embeds = cond["embeds"]
-        timestep = sigmas[t].reshape(1).astype(embeds.dtype)
-        velocity = self._qwen.transformer(latents_t.astype(embeds.dtype), embeds, timestep, layout, None)
+        # The same cast generate_image uses: 0..1000, then back to 0..1.
+        timestep = (sigmas[t : t + 1] * 1000).astype(embeds.dtype) / 1000
+        transformer = self._qwen.transformer
+        hidden_states = latents_t.astype(embeds.dtype)
+        # Uncached forward_reference. No mx.eval inside the block loop: that
+        # call severs autograd. No cache, no step skip, no padding mask.
+        images = transformer.img_in(hidden_states)
+        text = transformer.txt_in(embeds)
+        x = mx.concatenate(
+            [text, mx.zeros((text.shape[0], layout.target_tokens // 4, text.shape[-1]), dtype=text.dtype)], axis=1
+        )
+        x = x[:, layout.repeat_indices]
+        x[:, layout.image_indices] = images
+        target_mask = layout.target_mask
+        rope = layout.rope
+        timestep_rows = mx.concatenate([timestep.astype(x.dtype).reshape(-1), mx.zeros((1,), dtype=x.dtype)])
+        time = transformer.time_text_embed(timestep_rows, x.dtype)
+        modulation = transformer.modulation(time)
+        for block in transformer.transformer_blocks:
+            if self._gradient_checkpointing:
+                # Default argument binds this block. A bare closure would
+                # recompute every block as the last one on the way back.
+                step = mlx.nn.utils.checkpoint(
+                    block,
+                    lambda x, modulation, block=block: block.forward_reference(x, modulation, target_mask, layout, rope)[0],
+                )
+                x = step(x, modulation)
+            else:
+                x = block.forward_reference(x, modulation, target_mask, layout, rope)[0]
+        scale = Qwen21TransformerBlock.select_rows(transformer.norm_out.linear(nn.silu(time)), target_mask)
+        velocity = transformer.proj_out(transformer.norm_out(x, scale))[:, -layout.target_tokens :]
         return velocity.astype(latents_t.dtype)
 
     def generate_preview_image(self, *, seed, prompt, width, height, steps, image_paths=None):
+        if self._qwen.vae is None or self._qwen.text_encoder is None:
+            raise RuntimeError("Qwen-Image 2.1 releases the text encoder and VAE after encoding photos; training previews are disabled.")
         return self._qwen.generate_image(seed=seed, prompt=prompt, num_inference_steps=max(2, steps), width=snap32(width), height=snap32(height))
 
     def save_lora_adapter(self, *, path, training_spec):
@@ -868,8 +1078,7 @@ const QWEN21_BLOCKS: u32 = 32;
 const QWEN21_LAYERS: [&str; 7] = ["attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0", "img_mlp.proj", "img_mlp.gate_layer", "img_mlp.out"];
 
 /// The Qwen-Image 2.1 config, for the pack Create runs (`model_path`), held
-/// at its own bits. Not used while `mac_refusal` refuses the model.
-#[cfg_attr(not(test), allow(dead_code))]
+/// at its own bits.
 fn qwen21_config_json(model_path: &Path, data: &Path, out: &Path, epochs: u32) -> Value {
     let targets: Vec<Value> = QWEN21_LAYERS
         .iter()
@@ -1315,12 +1524,20 @@ pub async fn train_start(state: &AppState, args: &Value) -> CmdResult {
     let fetched = fetched_base(train_base);
     let root = mflux::models_root();
     if !mflux::engine_ready() {
-        return Err(bad_request("The MLX image engine is not set up. Install Z-Image Turbo in the Model Manager first."));
+        return Err(bad_request(match train_base {
+            TrainBase::Qwen21 => QWEN21_BASE_MISSING,
+            _ => "The MLX image engine is not set up. Install Z-Image Turbo in the Model Manager first.",
+        }));
     }
     // Z-Image trains on the Turbo pack Create runs; FLUX.2 Klein and Krea 2
     // on their base, which the run fetches itself when it is not there.
     let base_dir = if let Some(b) = fetched {
         b.dir_in(&root)
+    } else if train_base == TrainBase::Qwen21 {
+        match qwen21_pack(&root) {
+            Some(p) => root.join(p.dir),
+            None => return Err(bad_request(QWEN21_BASE_MISSING)),
+        }
     } else {
         match base_pack(&root) {
             Some(p) => root.join(p.dir),
@@ -1387,14 +1604,16 @@ pub async fn train_start(state: &AppState, args: &Value) -> CmdResult {
             let conf = for_kind(match train_base {
                 TrainBase::Flux2Klein => flux2_config_json(&base_dir, &data, &checkpoints, epochs),
                 TrainBase::Krea2 => krea2_config_json(&base_dir, &data, &checkpoints, epochs),
+                TrainBase::Qwen21 => qwen21_config_json(&base_dir, &data, &checkpoints, epochs),
                 _ => config_json(&base_dir, &data, &checkpoints, epochs),
             }, kind);
             std::fs::write(&config, conf.to_string())
         })
         .and_then(|_| {
-            let job = match fetched {
-                Some(b) => fetched_job_json(b, &root, &config, &work, &output, photos),
-                None => job_json(&root, &config, &work, &output, photos),
+            let job = match (train_base, fetched) {
+                (TrainBase::Qwen21, _) => qwen21_job_json(&config, &work, &output, photos),
+                (_, Some(b)) => fetched_job_json(b, &root, &config, &work, &output, photos),
+                (_, None) => job_json(&root, &config, &work, &output, photos),
             };
             std::fs::write(&job_file, job.to_string())
         });
@@ -1604,10 +1823,18 @@ mod tests {
         assert!(mac_refusal(TrainBase::Krea2, 64 * GIB).is_none());
         assert!(mac_refusal(TrainBase::ZImage, 16 * GIB).is_none(), "Z-Image stays for every Mac");
         assert!(fetched_base(TrainBase::Krea2).is_some());
-        for b in [TrainBase::Qwen21, TrainBase::Ideogram4] {
-            assert!(mac_refusal(b, 128 * GIB).is_some_and(|w| w.contains("cannot be trained on a Mac")), "{b:?}");
+        assert!(fetched_base(TrainBase::Qwen21).is_none(), "Qwen-Image 2.1 trains on its installed Create pack");
+        for small in [16, 24, 32, 36] {
+            let why = mac_refusal(TrainBase::Qwen21, small * GIB).expect("Qwen 2.1 refused below 48 GB");
+            assert_eq!(why, format!("Qwen-Image 2.1 trains on a Mac with 48 GB of memory or more. This Mac has {small} GB."));
         }
+        assert!(mac_refusal(TrainBase::Qwen21, 48 * GIB).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 128 * GIB).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 0).is_none());
+        assert!(mac_refusal(TrainBase::Ideogram4, 128 * GIB).is_some_and(|w| w.contains("cannot be trained on a Mac")));
         assert_eq!(trained_file(crate::commands::trainer::TrainKind::Character, "luxfox", TrainBase::Flux2Klein), "char_luxfox_flux2klein.safetensors");
+        assert_eq!(trained_file(crate::commands::trainer::TrainKind::Character, "luxfox", TrainBase::Qwen21), "char_luxfox_qwenimage21.safetensors");
+        assert_eq!(trained_file(crate::commands::trainer::TrainKind::Style, "inkwash", TrainBase::Qwen21), "style_inkwash_qwenimage21.safetensors");
         let start = &production()[production().find("pub async fn train_start").unwrap()..];
         assert!(start.contains("if let Some(why) = mac_refusal(train_base, crate::commands::system::total_memory_bytes())"), "the run refuses before it loads anything");
     }
@@ -1615,7 +1842,7 @@ mod tests {
     #[test]
     fn a_mac_with_too_little_free_memory_says_how_much_is_missing_for_every_base() {
         const GIB: u64 = 1 << 30;
-        for (base, need) in [(TrainBase::ZImage, 9), (TrainBase::Flux2Klein, 8), (TrainBase::Krea2, 24)] {
+        for (base, need) in [(TrainBase::ZImage, 9), (TrainBase::Flux2Klein, 8), (TrainBase::Krea2, 24), (TrainBase::Qwen21, 24)] {
             assert!(free_memory_refusal(base, Some(need * GIB), 48 * GIB).is_none(), "{base:?}: exactly enough starts");
             assert!(free_memory_refusal(base, None, 48 * GIB).is_none(), "{base:?}: an unread number is not held against the Mac");
             let why = free_memory_refusal(base, Some((need - 2) * GIB), 48 * GIB).expect("refused");
@@ -1689,12 +1916,13 @@ mod tests {
     }
 
     #[test]
-    fn the_qwen21_adapter_is_ready_behind_the_refusal() {
-        // Refused until the licence is cleared and a short trial has run.
-        assert!(mac_refusal(TrainBase::Qwen21, 128 << 30).is_some());
+    fn the_qwen21_adapter_trains_from_48_gb_with_checkpointed_blocks_and_released_encoders() {
+        assert!(mac_refusal(TrainBase::Qwen21, 48 << 30).is_none());
+        assert!(mac_refusal(TrainBase::Qwen21, 36 << 30).is_some());
         let conf = qwen21_config_json(Path::new("/m/qwen-image-2.1-8bit"), Path::new("/d"), Path::new("/o"), 20);
         assert_eq!(conf["model"], "qwen-image-2.1");
         assert_eq!(conf["quantize"], Value::Null, "the pack Create runs, at its own bits (A66)");
+        assert_eq!(conf["gradient_checkpointing"], true);
         let targets = conf["lora_layers"]["targets"].as_array().unwrap();
         assert_eq!(targets.len(), 7);
         assert!(targets.iter().all(|t| t["blocks"]["end"] == 32));
@@ -1703,13 +1931,25 @@ mod tests {
         assert_eq!(job["family"], "qwen21");
         let code = job["adapter_code"].as_str().unwrap();
         // The pieces of the engine it stands on, by the names of 0.22.0.
-        for piece in ["QwenImage21Edit(quantize=quantize", "QwenImage21Layout.create(", "self._qwen._encode_prompt(prompt, [])", "Qwen21LoRAMapping.get_mapping()", "transformer.{module_path}.lora_A.weight", "runner_module.Krea2TrainingAdapter = Qwen21TrainingAdapter"] {
+        for piece in [
+            "QwenImage21Edit(quantize=quantize",
+            "QwenImage21Layout.create(",
+            "self._qwen._encode_prompt(prompt, [])",
+            "Qwen21LoRAMapping.get_mapping()",
+            "transformer.{module_path}.lora_A.weight",
+            "runner_module.Krea2TrainingAdapter = Qwen21TrainingAdapter",
+            "self._qwen.text_encoder = None",
+            "self._qwen.vae = None",
+            "mlx.nn.utils.checkpoint(",
+            "lambda x, modulation, block=block: block.forward_reference(",
+        ] {
             assert!(code.contains(piece), "{piece}");
         }
+        assert!(RUNNER.contains("elif family == \"zimage\":"), "Qwen 2.1 skips Ostris adapter download");
         assert!(RUNNER.contains("exec(job[\"adapter_code\"], own)"));
-        // Nothing starts it yet.
         let start = &production()[production().find("pub async fn train_start").unwrap()..];
-        assert!(!start.contains("qwen21_job_json"));
+        assert!(start.contains("qwen21_config_json("));
+        assert!(start.contains("qwen21_job_json("));
     }
 
     #[test]
@@ -1816,11 +2056,55 @@ mod tests {
         stage_in(&set, &[0xFF, 0xD8, 0xFF, 0xE0, 1], "x").unwrap();
         assert_eq!(count_photos(&set), 2);
         assert!(stage_in(&set, b"", "x").unwrap_err().contains("empty"));
-        assert!(stage_in(&set, b"#!/bin/sh", "x").unwrap_err().contains("PNG, JPG or WebP"));
+        let garbage_err = stage_in(&set, b"#!/bin/sh", "x").unwrap_err();
+        if cfg!(target_os = "macos") {
+            assert!(garbage_err.contains("could not be converted to JPG"), "{garbage_err}");
+        } else {
+            assert!(garbage_err.contains("PNG, JPG or WebP"), "{garbage_err}");
+        }
+        let mut alias = crate::media_store::FINDER_ALIAS_MAGIC.to_vec();
+        alias.extend_from_slice(&[0u8; 32]);
+        let alias_err = stage_photo(&set, &alias, "x", Some("/tmp/IMG_4021.HEIC")).unwrap_err();
+        assert_eq!(alias_err, "\"IMG_4021.HEIC\" is a macOS Finder alias, not the image itself. Add the original photo.");
         assert!(stage_in(&set, &vec![0u8; MAX_PHOTO_BYTES + 1], "x").unwrap_err().contains("40 MB"));
         // A photo without its caption is not one the engine trains on.
         std::fs::remove_file(set.join(&name).with_extension("txt")).unwrap();
         assert_eq!(count_photos(&set), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sips_converts_heic_and_tiff_photos_into_jpg_named_by_original_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_png = dir.path().join("seed.png");
+        // Valid 1x1 RGB PNG converted by macOS `sips` into TIFF/HEIC to prove real end-to-end staging.
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&src_png, png_1x1).unwrap();
+        let tiff_path = dir.path().join("photo.tiff");
+        let ok = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "tiff"])
+            .arg(&src_png)
+            .arg("--out")
+            .arg(&tiff_path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "sips wrote TIFF fixture");
+        let tiff_bytes = std::fs::read(&tiff_path).unwrap();
+        assert_eq!(photo_ext(&tiff_bytes), None, "TIFF takes the sips conversion path");
+
+        let set = dir.path().join("set");
+        let staged = stage_photo(&set, &tiff_bytes, "luxfox portrait", Some("IMG_0099.TIFF")).unwrap();
+        assert_eq!(staged, format!("{}.jpg", photo_stem(&tiff_bytes)));
+        let jpg = std::fs::read(set.join(&staged)).unwrap();
+        assert_eq!(photo_ext(&jpg), Some("jpg"));
+        assert_eq!(std::fs::read_to_string(set.join(&staged).with_extension("txt")).unwrap(), "luxfox portrait");
     }
 
     #[test]
@@ -1968,5 +2252,13 @@ mod tests {
     fn quitting_and_starting_the_app_end_a_training() {
         assert!(include_str!("../state.rs").contains("crate::commands::mlx::train::stop();"));
         assert!(include_str!("../lib.rs").contains("commands::mlx::train::reap_orphaned_run()"));
+    }
+
+    #[test]
+    fn qwen21_adapter_encodes_rgba_for_the_four_channel_vae() {
+        // QwenImage21VAE.encoder.conv_in has weight shape (96, 3, 3, 4) in mflux 0.22.0
+        // (matching QwenImage21Edit.generate_image). Passing RGB crashes mx.conv2d at step 0.
+        assert!(QWEN21_ADAPTER.contains("open_oriented(image_path).convert(\"RGBA\")"));
+        assert!(!QWEN21_ADAPTER.contains("open_oriented(image_path).convert(\"RGB\")"));
     }
 }

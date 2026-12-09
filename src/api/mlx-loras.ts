@@ -37,9 +37,16 @@ export async function listMlxLoras(): Promise<MlxLoraListing> {
   return { dir: listing?.dir ?? '', loras: Array.isArray(listing?.loras) ? listing.loras : [] }
 }
 
-/** Show the LoRA folder in Finder. It is made first if it is not there. */
-export async function openMlxLoraFolder(): Promise<void> {
-  await invokeMedia('mlx_loras_open_folder')
+/**
+ * Show the LoRA folder in Finder. It is made first if it is not there.
+ *
+ * `placeId` opens another folder of Settings → Storage instead (`mlx:mflux`,
+ * `mlx:mlx-video`, `mlx:hf-home`, `mlx:loras`, `mlx:mlx-lama`, `mlx:acestep`,
+ * `mlx:mesh3d`, `gallery`, `models`). Rust resolves it from the active roots
+ * (`place_folder` in mlx_loras.rs); no path is ever sent from here.
+ */
+export async function openMlxLoraFolder(placeId?: string): Promise<void> {
+  await invokeMedia('mlx_loras_open_folder', placeId ? { placeId } : {})
 }
 
 /** Take one file out of the LoRA folder. It moves to the Trash. */

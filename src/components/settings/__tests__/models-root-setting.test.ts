@@ -59,4 +59,27 @@ describe('ModelsRootSetting', () => {
     expect(backendCall).toHaveBeenCalledWith('pick_folder')
     expect(backendCall).toHaveBeenCalledWith('set_models_root', { path: '/Volumes/Other/models' })
   })
+
+  it('refreshes on lu-storage-changed and cancels uncommitted draft overwrite on unmount', async () => {
+    let storedPath = '/workspace/lu-models'
+    backendCall.mockImplementation(async (cmd: string, args?: { path?: string }) => {
+      if (cmd === 'get_models_root') return { path: storedPath }
+      if (cmd === 'set_models_root') return { status: 'saved', path: args?.path || null }
+      throw new Error(`unexpected command ${cmd}`)
+    })
+    const view = render(createElement(ModelsRootSetting))
+    await settle()
+    const field = screen.getByLabelText('Models folder') as HTMLInputElement
+    // User types a draft without blurring, then Settings -> Storage applies a new folder:
+    fireEvent.change(field, { target: { value: '/tmp/stale-draft' } })
+    storedPath = '/Volumes/External/LU/Models'
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('lu-storage-changed'))
+    })
+    await settle()
+    expect(field.value).toBe('/Volumes/External/LU/Models')
+    expect(screen.getByTestId('models-root-synced').textContent).toContain('Set together with the storage folder above.')
+    view.unmount()
+    expect(backendCall).not.toHaveBeenCalledWith('set_models_root', { path: '/tmp/stale-draft' })
+  })
 })

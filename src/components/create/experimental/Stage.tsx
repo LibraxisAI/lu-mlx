@@ -36,6 +36,7 @@ import { GALLERY_DRAG_TYPE, fetchGalleryItemBlob } from './galleryUrl'
 import { useComfyMedia } from './useComfyMedia'
 import { InstallCancelled } from '../../../lib/bundle-install'
 import { isMlxImageHost } from '../../../api/mlx-image'
+import { detailOf } from '../../../lib/error-text'
 import { isMlxImageModel } from '../../../lib/mlx-model-name'
 import { bundleForVideoIntent } from '../../../api/comfyui'
 import { getVideoBundles, checkBundlesOnDisk } from '../../../api/discover'
@@ -264,7 +265,7 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
         if (pasteInto === 'source') setPastedSource(ref)
         else addPastedReference(ref)
       } catch (err) {
-        setPasteError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+        setPasteError(`Could not load the image: ${detailOf(err)}`)
       }
     })()
   })
@@ -500,7 +501,7 @@ function InputSlot() {
       const file = new File([blob], item.filename || 'source.png', { type: blob.type || 'image/png' })
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load that gallery image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load that gallery image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -520,7 +521,7 @@ function InputSlot() {
     try {
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -597,7 +598,7 @@ function InputSlot() {
                 setLoading(true)
                 setError(null)
                 void loadPhotosAsReferences(c.name, c.photos)
-                  .catch((err: unknown) => setError(`Could not load the photos: ${err instanceof Error ? err.message : String(err)}`))
+                  .catch((err: unknown) => setError(`Could not load the photos: ${detailOf(err)}`))
                   .finally(() => setLoading(false))
               }}
             />
@@ -825,7 +826,7 @@ function ChangeImageButton({ onChange }: { onChange: (r: Awaited<ReturnType<type
     try {
       onChange(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     }
   }
   return (
@@ -1305,6 +1306,16 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
     setDescribing(null)
   }
 
+  // What was left out of the last drop or pick, said once under the photos so
+  // a file never disappears without a word.
+  const [skipNote, setSkipNote] = useState<string | null>(null)
+  // On a Mac the photos of Apple Photos arrive with no MIME type at all
+  // (.HEIC, .HEIF) and the backend converts them with sips; Windows and Linux
+  // keep their `image/*` rule and their picker exactly as before. `accept="image/*"`
+  // stays `"image/*"` on macOS too because Finder's public.image UTI filter
+  // already enables HEIC/AVIF/TIFF/BMP while preserving `[accept="image/*"]` selectors.
+  const macHost = isMlxImageHost()
+
   const addFiles = (files: FileList | File[]) => {
     // One mint, one release: `mediaRefFrom` is the only place a staged file
     // gets a blob: URL, and `addTrainImages` gives back every ref it does not
@@ -1312,9 +1323,15 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
     // Two different photos under one name both stay: the store numbers the
     // second one on. This used to be an
     // inline copy of those two lines with nothing on the other end.
-    const imgs = Array.from(files)
-      .filter((f) => f.type.startsWith('image/'))
-      .map(mediaRefFrom)
+    const all = Array.from(files)
+    const kept = all.filter((f) => f.type.startsWith('image/') || (macHost && (!f.type || f.type === 'application/octet-stream') && MAC_PHOTO_NAME.test(f.name)))
+    const skipped = all.length - kept.length
+    if (macHost) {
+      setSkipNote(skipped > 0
+        ? `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped because ${skipped === 1 ? 'it is' : 'they are'} not ${skipped === 1 ? 'a photo' : 'photos'}.`
+        : null)
+    }
+    const imgs = kept.map(mediaRefFrom)
     if (imgs.length > 0) addTrainImages(imgs)
   }
 
@@ -1343,11 +1360,12 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
             onPick={(c) => sendPhotosToStudio(c.name, c.photos)}
           />
         )}
+        {skipNote && <div role="status" className="hub-muted hub-fs-125 max-w-[460px] text-center" data-testid="train-skip-note">{skipNote}</div>}
         {tour}
         {trainImages.length > 0 && <div className="hub-train-photos">
           {trainImages.map((img) => (
             <div key={img.name} className="hub-train-photo group">
-              <img src={img.url} alt="" />
+              <TrainPhotoPreview url={img.url} name={img.name} note />
               <button
                 onClick={() => removeTrainImage(img.name)}
                 className="lu-on-dark absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
@@ -1375,7 +1393,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
             <div className="grid w-full grid-cols-2 gap-x-3 gap-y-1.5">
               {trainImages.map((img) => (
                 <div key={img.name} className="flex items-center gap-2">
-                  <img src={img.url} alt="" className="h-7 w-7 shrink-0 rounded object-cover" />
+                  <TrainPhotoPreview url={img.url} name={img.name} className="h-7 w-7 shrink-0 rounded object-cover" />
                   <input
                     value={trainCaptions[img.name] ?? ''}
                     onChange={(e) => setTrainCaption(img.name, e.target.value)}
@@ -1426,6 +1444,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
         title={(c) => `Add the ${c.photos.length} photos of ${c.name}`}
         onPick={(c) => sendPhotosToStudio(c.name, c.photos)}
       />
+      {skipNote && <div role="status" className="t-label text-gray-500 text-center shrink-0" data-testid="train-skip-note">{skipNote}</div>}
       {tour && <div className="flex justify-center shrink-0">{tour}</div>}
       {trainImages.length === 0 ? null : (
         <>
@@ -1459,7 +1478,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
               {trainImages.map((img) => (
                 <div key={img.name} className="flex flex-col gap-1">
                   <div className="relative group aspect-square rounded-lg overflow-hidden bg-white/[0.03] border border-white/[0.06]">
-                    <img src={img.url} alt="" className="w-full h-full object-cover" />
+                    <TrainPhotoPreview url={img.url} name={img.name} note className="w-full h-full object-cover" />
                     <button
                       onClick={() => removeTrainImage(img.name)}
                       className="lu-on-dark absolute top-1 right-1 p-1 rounded-md bg-black/60 text-gray-300 opacity-0 group-hover:opacity-100 hover:text-white transition-opacity"
@@ -1506,4 +1525,30 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
       )}
     </div>
   )
+}
+
+/** The photo formats of Apple Photos and Preview that arrive with no MIME type
+ *  (the backend turns them into JPG with sips on a Mac). Case does not count. */
+const MAC_PHOTO_NAME = /\.(heic|heif|avif|tiff?|bmp)$/i
+
+/** A training photo's preview. A format the webview cannot draw (some HEIC and
+ *  AVIF files) shows its name instead of a broken image; the photo itself is
+ *  kept and trained on as it is. Name and sentence are plain text. */
+function TrainPhotoPreview({ url, name, className, note }: { url: string; name: string; className?: string; note?: boolean }) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
+  const mac = isMlxImageHost()
+  if (mac && brokenUrl === url) {
+    const sentence = 'Preview not available. The photo is used as it is.'
+    return (
+      <div
+        className={`flex flex-col items-center justify-center gap-0.5 overflow-hidden bg-white/[0.03] px-1 text-center ${className ?? 'h-full w-full'}`}
+        title={`${name}\n${sentence}`}
+        data-testid="train-photo-fallback"
+      >
+        <span className="w-full truncate text-[10px] leading-tight text-gray-400">{name}</span>
+        {note && <span className="text-[9px] leading-tight text-gray-500">{sentence}</span>}
+      </div>
+    )
+  }
+  return <img src={url} alt="" className={className} onError={mac ? () => setBrokenUrl(url) : undefined} />
 }

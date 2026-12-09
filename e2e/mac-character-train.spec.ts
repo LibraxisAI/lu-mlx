@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { tauriMockInit, DEFAULT_ASSISTANT_REPLY, DEFAULT_MODEL_NAME, type TauriMockOptions } from './support/tauri-mock'
 import { routeCloud, seedOnboardingDone, cloudSwitch } from './support/cloud-mock'
 import { mlxCalls, comfyCalls } from './support/recorded'
-import { openCharacterTraining } from './support/character-hub'
+import { openCharacterTraining, openTrainMore } from './support/character-hub'
 
 /**
  * Character training on a Mac (src-tauri/src/commands/mlx_train.rs,
@@ -175,4 +175,44 @@ test('mac: frames of a video go through Use frames for a character into the Mac 
   // The new character is one of the tabs of the stage of the Character area.
   await expect(page.getByRole('radio', { name: 'Character Studio', exact: true })).toHaveAttribute('aria-checked', 'true', { timeout: 20_000 })
   await expect(page.getByRole('tab', { name: /^foxclip/ })).toBeVisible({ timeout: 10_000 })
+})
+
+test('mac with Qwen-Image 2.1: accepts Apple Photos .HEIC files, skips non-photos with a notice, and trains a qwenimage21 character', async ({ page }) => {
+  const qwenMac: TauriMockOptions = {
+    ...MAC,
+    invokeOverrides: {
+      detect_gpus: [{ index: 0, name: 'Apple M4 Max', vendor: 'apple', vram_mib: 0, shared_memory_mib: 64 * 1024 }],
+    },
+    mlx: { engineInstalled: true, mfluxEngineInstalled: true, installedImages: ['z-image-turbo-4bit', 'qwen-image-2.1-8bit'], trainPolls: 2 },
+  }
+  await openTrainTab(page, qwenMac)
+  await openTrainMore(page)
+  await page.getByRole('button', { name: 'Base model to train for' }).click()
+  await page.getByRole('option', { name: /Qwen-Image 2\.1/ }).click()
+
+  const controls = page.getByTestId('mac-train-controls')
+  await expect(page.getByTestId('mac-train-hint')).not.toContainText('training adapter')
+  await controls.getByPlaceholder('Trigger word, e.g. davechar').fill('qwenfox')
+
+  // Drop 4 .HEIC files with empty MIME type + 1 non-photo .txt file:
+  await page.locator('input[type="file"][accept="image/*"]').first().setInputFiles([
+    { name: 'IMG_0001.HEIC', mimeType: '', buffer: Buffer.from('unrenderable-heic-bytes-1') },
+    { name: 'IMG_0002.HEIC', mimeType: '', buffer: Buffer.from('unrenderable-heic-bytes-2') },
+    { name: 'IMG_0003.HEIC', mimeType: '', buffer: Buffer.from('unrenderable-heic-bytes-3') },
+    { name: 'IMG_0004.HEIC', mimeType: '', buffer: Buffer.from('unrenderable-heic-bytes-4') },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('ignore') },
+  ])
+
+  await expect(page.getByTestId('train-skip-note').first()).toContainText('1 file was skipped')
+  await expect(controls).toContainText('4 of 100 photos')
+  await expect(page.getByTestId('train-photo-fallback').first()).toContainText('IMG_0001.HEIC', { timeout: 10_000 })
+
+  await page.getByRole('button', { name: 'Start training' }).last().click()
+  await expect.poll(async () => (await calls(page, 'mlx_train_start')).length, { timeout: 30_000 }).toBe(1)
+  const staged = await calls(page, 'mlx_train_stage')
+  expect(staged).toHaveLength(4)
+  expect(staged[0].raw.name).toBe('IMG_0001.HEIC')
+  const [start] = await calls(page, 'mlx_train_start')
+  expect(start.raw).toMatchObject({ set: 'qwenfox', trigger: 'qwenfox', trainBase: 'qwenimage21' })
+  await expect(page.getByRole('tab', { name: /^qwenfox/ })).toBeVisible({ timeout: 15_000 })
 })

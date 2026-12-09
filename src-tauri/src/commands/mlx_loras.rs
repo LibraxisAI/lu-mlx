@@ -21,9 +21,11 @@ use crate::commands::CmdResult;
 use crate::os_error;
 use crate::state::AppState;
 
-/// Where the LoRA files live: `loras` in the app's data folder.
+/// Where the LoRA files live: `loras` in the app's data folder, or
+/// `<models>/loras` under a models root once that holds the LoRAs or the old
+/// folder holds none (`media_store::pick_root`).
 pub(crate) fn loras_root() -> PathBuf {
-    crate::os_paths::data_dir().join("loras")
+    crate::media_store::portable_root(crate::media_store::MlxStore::Loras)
 }
 
 /// How deep the listing looks. A folder per model family or per author is
@@ -317,7 +319,11 @@ fn walk(real_root: &Path, dir: &Path, prefix: &str, depth: usize, out: &mut Vec<
             if depth + 1 < MAX_DEPTH {
                 walk(real_root, &real, &format!("{name}/"), depth + 1, out);
             }
-        } else if real.is_file() && is_safetensors(&file_name) {
+        } else if real.is_file() && is_safetensors(&file_name) && !crate::media_store::not_a_model(&real) {
+            // A Finder alias, an AppleDouble shadow (`._x.safetensors` on a
+            // drive formatted for Windows, which the dot above already
+            // skips) or an empty file has the ending and no header: listed,
+            // it was a LoRA the engine refused at the run.
             let bytes = std::fs::metadata(&real).map(|m| m.len()).unwrap_or(0);
             out.push(Listed { name, bytes, keys: read_header(&real).keys, alpha: read_alpha(&real) });
         }
@@ -392,9 +398,42 @@ pub fn mlx_loras(_state: &AppState, _args: &Value) -> CmdResult {
     Ok(listing(&ensure_root()?))
 }
 
-/// `mlx_loras_open_folder`: show the folder in Finder.
-pub fn mlx_loras_open_folder(_state: &AppState, _args: &Value) -> CmdResult {
-    let root = ensure_root()?;
+/// The folder an "Open folder" button of Settings → Storage names, by its
+/// id and nothing else: a path from the interface is never opened. No id, or
+/// `loras`, is the LoRA folder, as the command always opened. Every store is
+/// asked where it is right now, so the button opens the folder the engine
+/// reads, in the old place or below the models root. Made when missing, so
+/// Finder has something to show.
+fn place_folder(place: Option<&str>) -> Result<PathBuf, String> {
+    let id = place.map(str::trim).filter(|id| !id.is_empty()).unwrap_or("loras");
+    let dir = if let Some(store) = crate::media_store::MlxStore::from_place_id(id) {
+        crate::media_store::portable_root(store)
+    } else {
+        match id {
+            // The folder above the stills: `<folder>/Gallery` once the
+            // gallery lives in the chosen storage folder.
+            "gallery" => {
+                let images = crate::commands::mlx::images_root();
+                images.parent().map(Path::to_path_buf).unwrap_or(images)
+            }
+            // The model folder of Settings, as Settings → Storage shows it.
+            "models" => match crate::commands::custom_models::remembered_root() {
+                crate::commands::custom_models::RememberedRoot::Folder(dir) => PathBuf::from(dir),
+                _ => crate::os_paths::configured_models_root().unwrap_or_else(crate::os_paths::builtin_models_dir),
+            },
+            _ => return Err(crate::commands::bad_request(format!("LU has no folder called \"{id}\" to open."))),
+        }
+    };
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| crate::commands::internal(format!("cannot create {}: {}", dir.display(), os_error::english(&e))))?;
+    Ok(dir)
+}
+
+/// `mlx_loras_open_folder`: show the folder in Finder. `{}` is the LoRA
+/// folder; `{ placeId }` one of the folders of Settings → Storage
+/// (`mlx:<store>` or `<store>`, `gallery`, `models`).
+pub fn mlx_loras_open_folder(_state: &AppState, args: &Value) -> CmdResult {
+    let root = place_folder(args.get("placeId").and_then(|v| v.as_str()))?;
     #[cfg(target_os = "macos")]
     {
         let mut cmd = crate::process_util::hidden_command("open");

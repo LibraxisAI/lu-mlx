@@ -18,7 +18,11 @@ import { Check, Cpu, Download, FolderOpen, HardDrive, KeyRound, Layers, Loader2,
 import { mlxUnload, hfTokenPresent } from '../../api/mlx-image'
 import { useMlxMedia, type MlxLane } from '../../hooks/useMlxMedia'
 import { useMlxLoras } from '../../hooks/useMlxLoras'
+import { useMacStorage } from '../../hooks/useMacStorage'
 import { openMlxLoraFolder, MAC_LORA_MODELS } from '../../api/mlx-loras'
+import { detailOf } from '../../lib/error-text'
+import { driveLine, macPlaceRows, onSystemDrive, placeRowParts } from '../../lib/storage-folder'
+import { sectionAnchorId } from './settings-nav'
 import { useUIStore } from '../../stores/uiStore'
 import { useModelStore } from '../../stores/modelStore'
 import { mlxProgressText } from '../../lib/mlx-progress'
@@ -38,13 +42,25 @@ const ENGINE_SETUP: Record<'image' | 'video', string> = {
   video: `Not set up. A one-time setup of ${MAC_VIDEO_ENGINE_SIZE}.`,
 }
 
+/** Open the Storage section on the AI Backends tab if folded, and scroll to it. */
+export function revealStorageSection() {
+  const id = sectionAnchorId('Storage')
+  const section = document.getElementById(id)
+  section?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click()
+  section?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 export function MlxMediaSettings() {
   const media = useMlxMedia(true)
   const loras = useMlxLoras(true)
+  // The same paths and drives Settings → Storage shows, read again when the
+  // storage folder changes there.
+  const storage = useMacStorage()
   const setView = useUIStore((s) => s.setView)
   const setCategoryFilter = useModelStore((s) => s.setCategoryFilter)
   const [freeing, setFreeing] = useState(false)
   const [freeError, setFreeError] = useState<string | null>(null)
+  const [folderError, setFolderError] = useState<string | null>(null)
   const [tokenSet, setTokenSet] = useState<boolean | null>(null)
 
   useEffect(() => {
@@ -64,12 +80,28 @@ export function MlxMediaSettings() {
     try {
       await mlxUnload()
     } catch (e) {
-      setFreeError(e instanceof Error ? e.message : String(e))
+      setFreeError(detailOf(e) || 'The image engine did not let go of the memory. Try again in a moment.')
     } finally {
       await media.refresh()
       setFreeing(false)
     }
   }
+
+  const openFolder = (placeId: string) => {
+    setFolderError(null)
+    openMlxLoraFolder(placeId).catch((e) => setFolderError(detailOf(e) || 'The folder did not open in Finder.'))
+  }
+
+  /** The storage folder is set in the Storage section of this tab. */
+  const changeStorageFolder = () => {
+    revealStorageSection()
+  }
+
+  // The stores of the MLX engines and the gallery, as Settings → Storage has
+  // them. Side by side in the models folder they read as one row.
+  const allPlaces = Array.isArray(storage.status?.places) ? storage.status.places : []
+  const storagePlaces = allPlaces.filter((p) => p.id.startsWith('mlx:') || p.id === 'gallery')
+  const storageRows = storagePlaces.length > 0 ? macPlaceRows(storagePlaces, storage.status?.modelsRoot) : []
 
   const engineState = (kind: 'image' | 'video'): string => {
     if (kind === 'image') {
@@ -124,6 +156,7 @@ export function MlxMediaSettings() {
       {media.image.error && <Hinweis ton="fehler" onDismiss={() => media.clearError('image')}>{media.image.error}</Hinweis>}
       {media.video.error && <Hinweis ton="fehler" onDismiss={() => media.clearError('video')}>{media.video.error}</Hinweis>}
       {freeError && <Hinweis ton="fehler" onDismiss={() => setFreeError(null)}>{freeError}</Hinweis>}
+      {folderError && <Hinweis ton="fehler" onDismiss={() => setFolderError(null)}>{folderError}</Hinweis>}
 
       {engineRow('image', media.image)}
       {engineRow('video', media.video)}
@@ -156,9 +189,9 @@ export function MlxMediaSettings() {
         <MemoryStick size={ICON_SM} className="shrink-0 text-gray-400 dark:text-gray-500" />
         <div className="flex-1 min-w-0">
           <p className={ROW_TITLE}>Memory</p>
-          <p className={ROW_TEXT}>
+          <p className={ROW_TEXT} data-resident={loadedRepo ? 'true' : 'false'}>
             {loadedRepo
-              ? `${loadedRepo} is loaded and holds memory. The engine lets go of it on its own after a while.`
+              ? `${loadedRepo} is loaded and holds memory: unified memory of this Mac, which every other app shares. The engine lets go of it on its own after a while; Free memory hands it back now without stopping the engine.`
               : 'No image model is held in memory right now.'}
           </p>
         </div>
@@ -167,7 +200,32 @@ export function MlxMediaSettings() {
         </button>
       </div>
 
-      {videoEngine?.modelsRoot && (
+      {storageRows.length > 0 ? (
+        <div className={`${ROW} items-start`} data-mlx-row="storage">
+          <HardDrive size={ICON_SM} className="shrink-0 mt-0.5 text-gray-400 dark:text-gray-500" />
+          <div className="flex-1 min-w-0 space-y-1.5">
+            <p className={ROW_TITLE}>Storage</p>
+            {storageRows.map((row) => (
+              <div key={row.key} className="flex items-start gap-2" data-place={row.ids.join(' ')}>
+                <div className="flex-1 min-w-0">
+                  <p className={ROW_TEXT}>{row.label}{row.parts.length > 1 ? `: ${placeRowParts(row)}` : ''}</p>
+                  <p className="t-micro font-mono text-gray-600 dark:text-gray-300 break-all select-text">{row.path}</p>
+                  <p className={`t-micro ${onSystemDrive(row.drive) ? 'text-gray-600 dark:text-gray-300' : 'text-gray-500 dark:text-gray-400'}`}>{driveLine(row.drive)}</p>
+                </div>
+                <button onClick={() => openFolder(row.ids[0])} className="lu-control shrink-0" aria-label={`Open folder: ${row.label}`}>
+                  <FolderOpen size={ICON_SM} /> Open folder
+                </button>
+              </div>
+            ))}
+            {storageRows.some((r) => onSystemDrive(r.drive)) && (
+              <p className={ROW_TEXT}>On the system drive. A storage folder on another drive keeps it free.</p>
+            )}
+          </div>
+          <button onClick={changeStorageFolder} className="lu-control shrink-0">
+            Change storage folder
+          </button>
+        </div>
+      ) : videoEngine?.modelsRoot && (
         <div className={ROW} data-mlx-row="storage">
           <HardDrive size={ICON_SM} className="shrink-0 text-gray-400 dark:text-gray-500" />
           <div className="flex-1 min-w-0">
@@ -200,7 +258,7 @@ export function MlxMediaSettings() {
           {loras.dir && <p className="t-micro font-mono text-gray-600 dark:text-gray-300 break-all">{loras.dir}</p>}
         </div>
         <button
-          onClick={() => { setFreeError(null); openMlxLoraFolder().catch((e) => setFreeError(e instanceof Error ? e.message : String(e))) }}
+          onClick={() => openFolder('mlx:loras')}
           className="lu-control shrink-0"
         >
           <FolderOpen size={ICON_SM} /> Open folder

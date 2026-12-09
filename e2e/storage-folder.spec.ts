@@ -123,3 +123,110 @@ test('Storage folder: where things are, the plan, the confirmation, the report',
   await report.scrollIntoViewIfNeeded()
   await page.screenshot({ path: `${SHOTS}/storage-4-report.png` })
 })
+
+test('macOS Storage folder: unifies MLX stores + Gallery, opens Finder places, and removes legacy defeatist copy', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 })
+  await page.addInitScript(tauriMockInit, { assistantReply: DEFAULT_ASSISTANT_REPLY, modelName: DEFAULT_MODEL_NAME, platform: 'mac' as const })
+  await page.addInitScript(({ GB }) => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> }
+      __macStorageCalls: Array<{ cmd: string; args: unknown }>
+    }
+    w.__macStorageCalls = []
+    const sys = { mount: '/', free: 55 * GB, total: 500 * GB, system: true }
+    const ext = { mount: '/Volumes/External', free: 900 * GB, total: 2000 * GB, system: false }
+    const tree = (files: number, bytes: number) => ({ files, bytes, crossBytes: bytes, sameVolume: false, conflicts: 0 })
+    const invoke = w.__TAURI_INTERNALS__.invoke
+    let modelsRoot: string | null = null
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) => {
+      if (cmd.startsWith('storage_') || cmd === 'mlx_loras_open_folder' || cmd.endsWith('_models_root')) {
+        w.__macStorageCalls.push({ cmd, args })
+      }
+      if (cmd === 'get_models_root') return { path: modelsRoot }
+      if (cmd === 'storage_status') {
+        return {
+          root: modelsRoot ? '/Volumes/External/LU' : null,
+          comfyHere: false,
+          comfyPath: null,
+          comfyDownloadsInModelFolder: false,
+          mlxHere: true,
+          modelsRoot,
+          moving: false,
+          example: '/Volumes/Data/LU',
+          shared: false,
+          sharedWith: [],
+          places: [
+            { id: 'models', path: modelsRoot ?? '/Users/tester/Library/Application Support/lu-labs/models', drive: modelsRoot ? ext : sys },
+            { id: 'mlx:mflux', path: modelsRoot ? `${modelsRoot}/mflux` : '/Users/tester/Library/Application Support/lu-labs/mlx/mflux', drive: modelsRoot ? ext : sys },
+            { id: 'mlx:mlx-video', path: modelsRoot ? `${modelsRoot}/mlx-video` : '/Users/tester/Library/Application Support/lu-labs/mlx-video/models', drive: modelsRoot ? ext : sys },
+            { id: 'mlx:loras', path: modelsRoot ? `${modelsRoot}/loras` : '/Users/tester/Library/Application Support/lu-labs/loras', drive: modelsRoot ? ext : sys },
+            { id: 'gallery', path: modelsRoot ? '/Volumes/External/LU/Gallery' : '/Users/tester/Library/Application Support/lu-labs', drive: modelsRoot ? ext : sys },
+            { id: 'runtime', path: modelsRoot ? '/Volumes/External/LU/Runtime' : '/Users/tester/Library/Application Support/lu-labs', drive: modelsRoot ? ext : sys },
+          ],
+        }
+      }
+      if (cmd === 'storage_plan') {
+        return {
+          root: '/Volumes/External/LU',
+          modelsDir: '/Volumes/External/LU/Models',
+          galleryDir: '/Volumes/External/LU/Gallery',
+          runtimeDir: '/Volumes/External/LU/Runtime',
+          drive: ext,
+          enoughSpace: true,
+          blocker: null,
+          shared: false,
+          sharedWith: [],
+          stops: ['the MLX image engine'],
+          crossBytes: 28 * GB,
+          items: [
+            { id: 'mlx:mflux', group: 'mlxModels', from: '/Users/tester/Library/Application Support/lu-labs/mlx/mflux', to: '/Volumes/External/LU/Models/mflux', plan: tree(8, 22 * GB) },
+            { id: 'gallery:images', group: 'gallery', from: '/Users/tester/Library/Application Support/lu-labs/images', to: '/Volumes/External/LU/Gallery/images', plan: tree(40, 6 * GB) },
+          ],
+        }
+      }
+      if (cmd === 'storage_apply') {
+        modelsRoot = '/Volumes/External/LU/Models'
+        const r = (movedFiles: number, movedBytes: number) => ({ movedFiles, movedBytes, kept: 0, failed: [], failedCount: 0, cancelled: false })
+        return {
+          root: '/Volumes/External/LU',
+          modelsDir: '/Volumes/External/LU/Models',
+          modelsRoot,
+          galleryDir: '/Volumes/External/LU/Gallery',
+          runtimeDir: '/Volumes/External/LU/Runtime',
+          moved: [
+            { id: 'mlx:mflux', group: 'mlxModels', from: '', to: '', report: r(8, 22 * GB) },
+            { id: 'gallery:images', group: 'gallery', from: '', to: '', report: r(40, 6 * GB) },
+          ],
+          runtime: [],
+          stopped: ['the MLX image engine'],
+          cancelled: false,
+        }
+      }
+      return invoke(cmd, args)
+    }
+  }, { GB })
+  await seedOnboardingDone(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings' }).first().click()
+  await page.getByRole('button', { name: 'AI Backends', exact: true }).first().click()
+  const storage = page.getByRole('button', { name: /^Storage/ }).first()
+  if ((await storage.getAttribute('aria-expanded')) === 'false') await storage.click()
+
+  const row = page.getByTestId('storage-folder-setting')
+  await expect(row).not.toContainText('keep their own folders')
+  await expect(row.getByTestId('storage-places')).toContainText('Apple MLX')
+
+  await page.getByLabel('Storage folder').fill('/Volumes/External/LU')
+  await row.getByTestId('storage-check').click()
+  const plan = row.getByTestId('storage-plan')
+  await expect(plan).toContainText('Apple MLX models and LoRAs')
+  await expect(plan).toContainText('Gallery pictures, videos, music and 3D')
+
+  await row.getByTestId('storage-move').click()
+  await expect(row.getByTestId('storage-confirm')).toContainText('Each Apple MLX store')
+  await row.getByTestId('storage-move-now').click()
+  const report = row.getByTestId('storage-report')
+  await expect(report).toContainText('Apple MLX models and LoRAs: 8 files moved (22.0 GB).')
+  await expect(page.getByLabel('Models folder')).toHaveValue('/Volumes/External/LU/Models')
+  await expect(page.getByTestId('models-root-synced')).toContainText('Set together with the storage folder above.')
+})

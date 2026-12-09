@@ -3,7 +3,7 @@
 // run left the character out with a line that was gone a second later, and
 // the image showed somebody else. This file decides which installed model a
 // local character runs on, and what a run says when it cannot.
-import { TRAINER_BASE_FILES, parseLocalCharacterLora } from '../api/trainer'
+import { TRAINER_BASE_FILES, parseLocalCharacterLora, parseLocalStyleLora } from '../api/trainer'
 import { trainBase } from './train-bases'
 import type { ClassifiedModel, ModelType } from '../api/comfyui'
 import { knownLora } from './lora-stack'
@@ -18,6 +18,16 @@ export function characterFamily(file: string): { family: ModelType; label: strin
 }
 
 const fileOf = (name: string) => name.replace(/^.*[\\/]/, '').toLowerCase()
+const squash = (name: string) => fileOf(name).replace(/[\s_-]+/g, '')
+
+function qwen21Rank(name: string): number | null {
+  const s = squash(name)
+  if (!s.includes('qwenimage2.1') && !fileOf(name).includes('qwen_image_2_1')) return null
+  if (s.includes('8bit') && !s.includes('turbo')) return 0
+  if (s.includes('turbo')) return 1
+  if (s.includes('4bit')) return 2
+  return 3
+}
 
 /** The family a listed model belongs to for a character. A Mac lists FLUX.2
  *  Klein under Create's 1024 px value set ('sdxl', see `mlxModelType`) and
@@ -33,21 +43,33 @@ export function listedFamily(m: ListedModel): ModelType {
  * the trainer trained on comes first, then any model of the family.
  */
 export function characterBaseModel<T extends ListedModel>(file: string, list: T[], current: string): T | null {
-  const family = characterFamily(file)?.family
+  const trained = parseLocalCharacterLora(file) ?? parseLocalStyleLora(file)
+  const family = trained && trainBase(trained.base).family
   if (!family) return null
   const fitting = list.filter((m) => listedFamily(m) === family)
   // 3.1.4: a family can hold more than the trained model (FLUX.2 dev beside
   // Klein 4B, Krea 2 Raw beside Turbo): the base's own file comes first.
-  const base = parseLocalCharacterLora(file)?.base ?? 'zimage'
+  const base = trained.base
   if (base === 'zimage') {
     return fitting.find((m) => m.name === current)
       ?? fitting.find((m) => fileOf(m.name) === TRAINER_BASE_FILES[0].filename)
       ?? fitting[0]
       ?? null
   }
+  if (base === 'qwenimage21') {
+    const ranked = fitting.flatMap((m) => {
+      const rank = qwen21Rank(m.name)
+      return rank === null ? [] : [{ m, rank }]
+    })
+    const picked = ranked.find((row) => row.m.name === current)
+    if (picked) return picked.m
+    ranked.sort((a, b) => a.rank - b.rank)
+    return ranked[0]?.m ?? null
+  }
   const runsOn = trainBase(base).runsOn
-  return fitting.find((m) => m.name === current && fileOf(m.name).startsWith(runsOn))
-    ?? fitting.find((m) => fileOf(m.name).startsWith(runsOn))
+  const isBase = (m: T) => fileOf(m.name).startsWith(runsOn) || squash(m.name).startsWith(squash(runsOn))
+  return fitting.find((m) => m.name === current && isBase(m))
+    ?? fitting.find(isBase)
     ?? fitting.find((m) => m.name === current)
     ?? fitting[0]
     ?? null
