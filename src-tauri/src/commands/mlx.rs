@@ -2693,6 +2693,42 @@ fn keep_sidecar_image(cancelled: bool, mut payload: Value, guidance: f32, dir: &
     Ok(payload)
 }
 
+pub(crate) async fn ensure_diffusers_sidecar(
+    app: &tauri::AppHandle,
+    args: &Value,
+) -> Result<(), String> {
+    let entry = args
+        .get("model")
+        .and_then(Value::as_str)
+        .and_then(image_catalog_lookup)
+        .unwrap_or(&IMAGE_CATALOG[0]);
+    if entry.mflux.is_some() || sidecar_running() {
+        return Ok(());
+    }
+    let app_start = app.clone();
+    tokio::task::spawn_blocking(move || {
+        use tauri::Manager;
+        let st = app_start.state::<crate::state::AppState>();
+        mlx_start(st.inner(), &Value::Null)
+    })
+    .await
+    .map_err(|e| crate::commands::internal(format!("Diffusers sidecar start task failed: {e}")))??;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !sidecar_running() {
+        if let Some(why) = sidecar_failure() {
+            return Err(crate::commands::internal(why));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(crate::commands::internal(
+                "The MLX Diffusers sidecar did not become ready within 60 seconds.",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Ok(())
+}
+
 pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
     let req: GenerateArgs = serde_json::from_value(args.clone())
         .map_err(|e| crate::commands::bad_request(e.to_string()))?;

@@ -2513,6 +2513,7 @@ impl MlxHost for AppMlx {
             use tauri::Manager;
             match art {
                 MlxArt::Image | MlxArt::ImageEdit => {
+                    crate::commands::mlx::ensure_diffusers_sidecar(&app, &args).await?;
                     let st = app.state::<crate::state::AppState>();
                     crate::commands::mlx::mlx_generate(st.inner(), &args).await
                 }
