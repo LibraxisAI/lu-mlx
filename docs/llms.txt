@@ -3,7 +3,7 @@
 Hosted includes 11 Flash models; Pro and Max include 12. In app sessions they cost no credits, up to a daily limit per account. GLM 5.3 Flash uses credits on Hosted and joins the daily allowance on Pro and Max. API keys always use credits.
 Hosted EUR 19/month: 900,000 shared credits, up to 900 uncensored images OR 90 five-second uncensored image-to-video clips. Each maximum spends the entire shared monthly wallet on one model. These are alternatives, not separate allowances. Input-image generation, character training, LoRA routes and additional operations cost extra. Uncensored video uses an input image and five-second clips. Failed jobs and changing catalog prices can affect results.
 https://locallyuncensored.com/cloud-facts.json
-Uncensored AI chat online: 43 chat models, all of them in every plan and every pack, and no moderation layer from us on text. https://locallyuncensored.com/uncensored-ai-chat-online/
+Uncensored AI chat online: 41 chat models, all of them in every plan and every pack, and no moderation layer from us on text. https://locallyuncensored.com/uncensored-ai-chat-online/
 Uncensored AI image generator online: uncensored models from 1,000 credits per image, only after the account switches its own content policy setting. https://locallyuncensored.com/uncensored-ai-image-generator-online/
 Uncensored AI video generator online: image-to-video only, clips are five seconds, the input image is not included. https://locallyuncensored.com/uncensored-ai-video-generator-online/
 Uncensored AI API: the desktop app serves an OpenAI-compatible API for every local model at http://127.0.0.1:8129/v1 (token required, Settings, Voice & Remote, Local API); the hosted endpoint is https://lu-labs.ai/api/inference/v1, keys start with lu_ and always spend credits. https://locallyuncensored.com/uncensored-ai-api/
@@ -18,7 +18,7 @@ Locally Uncensored is a free, open-source (AGPL-3.0) local AI studio for the des
 
 ## Key Facts
 - Name: Locally Uncensored
-- Current Version: v3.1.5
+- Current Version: v3.1.6
 - Type: Desktop AI Application (local AI studio)
 - License: AGPL-3.0 (free and open source)
 - Platforms: Windows 10/11, Linux (deb, rpm, AppImage), macOS 14 or newer on Apple Silicon (dmg, since v3.0.6). Intel Macs are not supported.
@@ -140,6 +140,10 @@ Locally Uncensored is a free, open-source (AGPL-3.0) local AI studio for the des
   - Handbook chapter, Settings and troubleshooting: https://locallyuncensored.com/guide/settings-and-troubleshooting/
   - Handbook chapter, FAQ and glossary: https://locallyuncensored.com/guide/faq-and-glossary/
 - Blog (guides, comparisons, release notes): https://locallyuncensored.com/blog/
+- GLM 5.3 Dealigned in LU Cloud: Uncensored GLM 5.3 With Tools and a 1M Context: https://locallyuncensored.com/blog/glm-5-3-dealigned.html
+- GLM 5.3 uncensored (GLM 5.3 Dealigned online now in LU Cloud; text only, thinking always on, native tools; too large for a home PC): https://locallyuncensored.com/glm-5-3-uncensored/
+- Qwen 4 35B A3B Dealigned in LU Cloud: Uncensored Qwen 4, 1024K Context, Images and Tools: https://locallyuncensored.com/blog/qwen-4-35b-a3b-dealigned.html
+- Qwen 4 uncensored (Qwen 4 35B A3B Dealigned online now in LU Cloud; local builds with the next desktop update): https://locallyuncensored.com/qwen-4-uncensored/
 - Seedream 5.5 in LU Cloud: Text to Image and Editing With Few Filters (the provider can still decline; MiniMax H3 is the uncensored video choice): https://locallyuncensored.com/blog/seedream-5-5-uncensored.html
 - MiniMax H3 Uncensored Video in LU Cloud: Chili, Enhanced, Hyper and Max Compared: https://locallyuncensored.com/blog/minimax-h3-uncensored-video.html
 - GLM 5.3 Flash Uncensored Online: GLM 5.3 Flash Dealigned in LU Cloud: https://locallyuncensored.com/blog/glm-5-3-flash-uncensored.html

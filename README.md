@@ -45,10 +45,10 @@ Take the latest build from [Releases](https://github.com/PurpleDoubleD/locally-u
 
 | Platform | File | Status |
 |----------|------|--------|
-| Windows 10 and 11 | [`Locally.Uncensored_3.1.5_x64-setup.exe`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/Locally.Uncensored_3.1.5_x64-setup.exe) (NSIS, recommended) or [`Locally.Uncensored_3.1.5_x64_en-US.msi`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/Locally.Uncensored_3.1.5_x64_en-US.msi) | Tested every release, signed auto update channel |
-| Linux | [`Locally.Uncensored_3.1.5_amd64.AppImage`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/Locally.Uncensored_3.1.5_amd64.AppImage), [`Locally.Uncensored_3.1.5_amd64.deb`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/Locally.Uncensored_3.1.5_amd64.deb) or [`Locally.Uncensored-3.1.5-1.x86_64.rpm`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/Locally.Uncensored-3.1.5-1.x86_64.rpm) | Built on every release |
-| macOS 14 or newer, Apple Silicon (Beta) | [`LU_3.1.5_aarch64.dmg`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/LU_3.1.5_aarch64.dmg) | Signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported. The app has run on one Mac so far. Voice has been tried by hand in the app on a Mac and works. Computer control is in the Mac app but not fully tested yet on macOS. Remote Access and the automatic update are not confirmed on macOS |
-| Android 7.0 or newer (arm64) | [`LU-3.1.5-Android.apk`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.5/LU-3.1.5-Android.apk) | The phone app. Not in the Play Store yet: install the file from this page. SHA-256 `46e78c38677007f088574b4e998eb2e313bd53eb1bf1f8c55521c1aec1bafdfb` |
+| Windows 10 and 11 | [`Locally.Uncensored_3.1.6_x64-setup.exe`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/Locally.Uncensored_3.1.6_x64-setup.exe) (NSIS, recommended) or [`Locally.Uncensored_3.1.6_x64_en-US.msi`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/Locally.Uncensored_3.1.6_x64_en-US.msi) | Tested every release, signed auto update channel |
+| Linux | [`Locally.Uncensored_3.1.6_amd64.AppImage`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/Locally.Uncensored_3.1.6_amd64.AppImage), [`Locally.Uncensored_3.1.6_amd64.deb`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/Locally.Uncensored_3.1.6_amd64.deb) or [`Locally.Uncensored-3.1.6-1.x86_64.rpm`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/Locally.Uncensored-3.1.6-1.x86_64.rpm) | Built on every release |
+| macOS 14 or newer, Apple Silicon (Beta) | [`LU_3.1.6_aarch64.dmg`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/LU_3.1.6_aarch64.dmg) | Signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported. The app has run on one Mac so far. Voice has been tried by hand in the app on a Mac and works. Computer control is in the Mac app but not fully tested yet on macOS. Remote Access and the automatic update are not confirmed on macOS |
+| Android 7.0 or newer (arm64) | [`LU-3.1.6-Android.apk`](https://github.com/PurpleDoubleD/locally-uncensored/releases/download/v3.1.6/LU-3.1.6-Android.apk) | The phone app. Not in the Play Store yet: install the file from this page. SHA-256 `46e78c38677007f088574b4e998eb2e313bd53eb1bf1f8c55521c1aec1bafdfb` |
 
 <!-- MAC: the macOS row above is the one place in this file that says whether there is a Mac build. This is the Mac version of the row. It is true only for the .dmg that the release run built, signed and notarized, so it goes out after that run is green. -->
 
@@ -58,9 +58,9 @@ Some antivirus engines flag unsigned NSIS installers that download other binarie
 
 Code signing for the Windows installers: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). SignPath Foundation has accepted the project, and the box goes away once the certificate is in place.
 
-Current release: **v3.1.5** (December 2026). Every change since 1.0.0 is in [CHANGELOG.md](CHANGELOG.md).
+Current release: **v3.1.6** (December 2026). Every change since 1.0.0 is in [CHANGELOG.md](CHANGELOG.md).
 
-3.1.5 puts two or three of your trained characters in one picture, makes long videos from scenes, and frees the graphics card by itself before a run. 3.1.3 brought Scene to Video to the desktop app.
+3.1.6 loads Qwen 4 models and fixes the image model install on a Mac. 3.1.5 puts two or three of your trained characters in one picture, makes long videos from scenes, and frees the graphics card by itself before a run. 3.1.3 brought Scene to Video to the desktop app.
 
 3.1.0 rebuilds the coding agent (review changes hunk by hunk, steer a running task, rewind to before any message), adds watchers that run a task on a schedule, makes 3D models in Create on your own computer or on LU Cloud, and gives your characters one place in Create. Web search reads the pages for you with sources, the gallery keeps every picture, the chat gets its own look, Neurons is back as a plugin, and Parakeet joins Whisper for dictation. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -68,9 +68,9 @@ Current release: **v3.1.5** (December 2026). Every change since 1.0.0 is in [CHA
 
 ## Mobile app (Android, iPhone)
 
-LU is also available as an app for your phone. The current APK comes from the 3.1.5 release.
+LU is also available as an app for your phone. The current APK comes from the 3.1.6 release.
 
-- **Android:** download `LU-3.1.5-Android.apk` from the [3.1.5 release](https://github.com/PurpleDoubleD/locally-uncensored/releases/tag/v3.1.5). Needs Android 7.0 or newer on a 64-bit (arm64) phone. Allow installing apps from your browser or file app when Android asks. SHA-256: `46e78c38677007f088574b4e998eb2e313bd53eb1bf1f8c55521c1aec1bafdfb`
+- **Android:** download `LU-3.1.6-Android.apk` from the [3.1.6 release](https://github.com/PurpleDoubleD/locally-uncensored/releases/tag/v3.1.6). Needs Android 7.0 or newer on a 64-bit (arm64) phone. Allow installing apps from your browser or file app when Android asks. SHA-256: `46e78c38677007f088574b4e998eb2e313bd53eb1bf1f8c55521c1aec1bafdfb`
 - **iPhone:** in review at the App Store.
 - **Google Play:** coming later.
 
@@ -224,9 +224,36 @@ The macOS row of the [Download](#download) table says whether the current releas
 
 ## Roadmap
 
-Updated 2 December 2026. Everything up to 3.1.5 has shipped; [Releases](https://github.com/PurpleDoubleD/locally-uncensored/releases) has the history.
+Updated 8 December 2026. Everything up to 3.1.6 has shipped; [Releases](https://github.com/PurpleDoubleD/locally-uncensored/releases) has the history.
 
-**Just out: 3.1.0**
+**Just out: 3.1.6**
+
+- Qwen 4 in the model list, plain and uncensored, and Qwen 4 models load
+- Auto compact in LU Cloud goes through
+- A chat model that runs partly on the graphics card says so, and gets no cloud offer
+- Installing an image model on a Mac works again
+- The card before an agent command shows everything the command runs
+
+**3.1.5**
+
+- Compaction in a long agent run no longer repeats until the run ends
+- A request for research in a chat reaches the web tools
+- A smaller, plainer card when LU asks before it changes something
+
+**3.1.4**
+
+- Two or three trained characters in one picture
+- Long videos from scenes, and a guide track for Music on a Mac
+- LU makes room on the graphics card by itself before a run
+- Several computers on one model folder
+
+**3.1.3**
+
+- Scene to Video in Create
+- Memory in long story chats, and a token limit per Agent run
+- Agent mode turns on right away
+
+**3.1.0**
 
 - A rebuilt coding agent: review hunk by hunk, steer a running task, rewind files and chat
 - Watchers: tasks the AI runs on a schedule, with a notification when they ran
@@ -257,7 +284,7 @@ Updated 2 December 2026. Everything up to 3.1.5 has shipped; [Releases](https://
 
 **Soon**
 
-- 3D in Create: text to 3D and image to 3D
+- 3.1.7: FLUX.2 Klein picks its own text model, so its pictures come out right ([#299](https://github.com/PurpleDoubleD/locally-uncensored/issues/299))
 - LU Sync: your chats, memory and characters on all your devices
 - Partner program
 - Complete remote access via the mobile app: Chat, Agent, Code and all of Create from your phone, running on your PC
