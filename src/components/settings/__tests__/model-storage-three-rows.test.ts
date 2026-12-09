@@ -15,10 +15,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createElement } from 'react'
-import { render, screen, cleanup, act } from '@testing-library/react'
-import type { ScannedDir } from '../../../api/engine'
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react'
+import type { ImportCandidate, ScannedDir } from '../../../api/engine'
 
 let dirs: ScannedDir[] = []
+let importCandidates: ImportCandidate[] = []
+const importLocalModelMock = vi.fn(async () => '/Users/dev/models/linked.gguf')
 let lmstudio: { installed: boolean; path: string | null } = { installed: false, path: null }
 let onMac = false
 
@@ -27,6 +29,8 @@ vi.mock('../../../api/engine', async () => {
   return {
     ...actual,
     listBundledModels: vi.fn(async () => []),
+    listImportableModels: vi.fn(async () => importCandidates),
+    importLocalModel: (...args: Parameters<typeof actual.importLocalModel>) => importLocalModelMock(...args),
     lastCustomScanDir: () => null,
     lastScanDirs: () => dirs,
   }
@@ -58,6 +62,8 @@ async function settle() {
 
 beforeEach(() => {
   dirs = []
+  importCandidates = []
+  importLocalModelMock.mockClear()
   onMac = false
   lmstudio = { installed: false, path: null }
   useSettingsStore.getState().updateSettings({ hfDownloadPathOverride: '' })
@@ -176,6 +182,36 @@ describe('row 3: Ollama has no folder, and the row says why', () => {
     const { container } = render(createElement(ImportLocalModels))
     await settle()
     expect(container.querySelectorAll('input').length).toBe(0)
+  })
+
+  it('discovers and links GGUFs from the Hugging Face cache alongside Ollama and LM Studio', async () => {
+    importCandidates = [
+      {
+        source: 'huggingface',
+        name: 'Qwen/Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m.gguf',
+        path: '/Users/dev/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF/blobs/sha256-abc',
+        size: 4_683_073_536,
+        already_imported: false,
+      },
+    ]
+    render(createElement(ImportLocalModels))
+    await settle()
+    expect(screen.getByText(/Ollama, LM Studio, or your Hugging Face cache/)).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByText('Scan for local models'))
+    })
+    await settle()
+    expect(screen.getByText('Qwen/Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m.gguf')).toBeTruthy()
+    expect(screen.getByText('huggingface')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByText('Import'))
+    })
+    await settle()
+    expect(importLocalModelMock).toHaveBeenCalledWith(
+      '/Users/dev/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct-GGUF/blobs/sha256-abc',
+      'Qwen/Qwen2.5-7B-Instruct-GGUF/qwen2.5-7b-instruct-q4_k_m.gguf',
+    )
+    expect(screen.getByText('Imported')).toBeTruthy()
   })
 })
 

@@ -437,10 +437,10 @@ export async function listBundledModels(): Promise<BundledModel[]> {
   return models
 }
 
-/** A GGUF sitting in another local tool's store, importable via hard link. */
+/** A GGUF sitting in another local tool's store or Hugging Face cache, importable without copying. */
 export interface ImportCandidate {
   name: string
-  source: 'ollama' | 'lmstudio'
+  source: 'ollama' | 'lmstudio' | 'huggingface'
   path: string
   size: number
   already_imported: boolean

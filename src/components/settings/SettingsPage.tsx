@@ -694,7 +694,7 @@ export function ImportLocalModels() {
         Ollama keeps its own model store. LU pulls Ollama models with <code className="font-mono">ollama pull</code>; a folder cannot be set here.
       </div>
       <div className="text-[0.6rem] text-gray-500 leading-relaxed">
-        Already have models in Ollama or LM Studio? Link them into LU without downloading or copying anything. The file stays where it is; both apps keep working.
+        Already have models in Ollama, LM Studio, or your Hugging Face cache? Link them into LU without downloading or copying anything. The file stays where it is; every app keeps working.
       </div>
       <button
         onClick={scan}
@@ -711,7 +711,7 @@ export function ImportLocalModels() {
       {scanning && <ImportScanSkeleton />}
       {candidates !== null && !errors.scan && !scanning && (
         candidates.length === 0 ? (
-          <div className="text-[0.6rem] text-gray-500">No importable models found. Looked in the Ollama store and the LM Studio models folder.</div>
+          <div className="text-[0.6rem] text-gray-500">No importable models found. Looked in the Ollama store, the LM Studio models folder, and the Hugging Face cache.</div>
         ) : (
           <div className="space-y-1">
             {candidates.map((c) => (
