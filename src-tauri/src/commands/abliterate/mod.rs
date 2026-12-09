@@ -1241,6 +1241,7 @@ fn python(py: &Path, job: &Job) -> Command {
         .env("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
         .env("HF_HOME", root().join("hf"))
+        .env("HF_XET_CACHE", root().join("hf").join("xet"))
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         .current_dir(&job.work);
     match crate::commands::mlx::hf_token() {

@@ -1553,4 +1553,22 @@ mod tests {
         assert_eq!(merged[0].plan.files, 1, "modelFolder counts only chat.gguf, not mflux");
         assert_eq!(merged[1].plan.files, 1, "mlx:mflux keeps its own row");
     }
+
+    #[test]
+    fn mac_stores_include_both_3d_models_and_every_mlx_store() {
+        let now = mac_stores_now();
+        let ids: Vec<&str> = now.iter().map(|(id, _)| id.as_str()).collect();
+        for expected in ["mflux", "mlx-video", "hf-home", "loras", "mlx-lama", "acestep", "mesh3d", "mesh3d-sf3d"] {
+            assert!(ids.contains(&expected), "missing store {expected} in {ids:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let old_sf3d = tmp.path().join("data").join("mesh3d-sf3d").join("weights");
+        put(&old_sf3d.join("model.safetensors"), b"sf3d");
+        let root = tmp.path().join("Drive").join("LU");
+        let planned = mac_items_for(&root, &[("mesh3d-sf3d".to_string(), old_sf3d)], &[], false).unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].id, "mlx:mesh3d-sf3d");
+        assert_eq!(planned[0].group, "mlxModels");
+        assert_eq!(PathBuf::from(&planned[0].to), root.join("Models").join("mesh3d-sf3d"));
+    }
 }

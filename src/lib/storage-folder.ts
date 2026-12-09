@@ -23,6 +23,7 @@ export const PLACE_LABEL: Record<PlaceId, string> = {
   'mlx:mlx-lama': 'Erase model (Apple MLX)',
   'mlx:acestep': 'Music model (Apple MLX)',
   'mlx:mesh3d': '3D model (Apple MLX)',
+  'mlx:mesh3d-sf3d': '3D model · Stable Fast 3D (Apple MLX)',
 }
 
 /** The short name of an MLX store inside a list ("image models, LoRAs"). */
@@ -34,6 +35,7 @@ const MLX_PART: Record<string, string> = {
   'mlx:mlx-lama': 'erase model',
   'mlx:acestep': 'music model',
   'mlx:mesh3d': '3D model',
+  'mlx:mesh3d-sf3d': 'Stable Fast 3D model',
 }
 
 export const GROUP_LABEL: Record<ItemGroup, string> = {

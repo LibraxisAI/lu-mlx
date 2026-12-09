@@ -160,13 +160,15 @@ fn source_dir(root: &Path) -> PathBuf {
 }
 
 /// `model.ckpt`, `config.yaml` and the encoder's `dino-vitb16/config.json`.
-/// For the app's own engine folder the weights follow the models root
-/// (`<models>/mesh3d`, `media_store::pick_root`); the venv, the source and the
-/// runs stay in `root`. Any other folder (Stable Fast 3D's, a test's) keeps
-/// its own layout.
+/// For the app's own TripoSR and Stable Fast 3D engine folders the weights
+/// follow the models root (`<models>/mesh3d` and `<models>/mesh3d-sf3d`,
+/// `media_store::pick_root`); the venv, the source and the runs stay in `root`.
+/// Any other folder (a test's) keeps its own layout.
 pub(crate) fn weights_dir(root: &Path) -> PathBuf {
     if root == self::root() {
         crate::media_store::portable_root(crate::media_store::MlxStore::Mesh3d)
+    } else if root == mesh3d_sf3d::root() {
+        crate::media_store::portable_root(crate::media_store::MlxStore::Mesh3dSf3d)
     } else {
         root.join("weights")
     }
@@ -682,7 +684,7 @@ fn install_sf3d(slot: crate::install_state::InstallSlot) -> CmdResult {
         return Err(bad_request(crate::commands::mlx::hub_denied_message(401, false).unwrap_or_default()));
     };
     let (need, note) = mesh3d_sf3d::install_need(&root);
-    crate::commands::system::ensure_free_space(&crate::os_paths::data_dir(), mesh3d_sf3d::MODEL_NAME, need, note).map_err(bad_request)?;
+    crate::commands::system::ensure_free_space(&weights_dir(&root), mesh3d_sf3d::MODEL_NAME, need, note).map_err(bad_request)?;
     std::fs::create_dir_all(&root).map_err(|e| internal(os_error::english(&e)))?;
     crate::media_store::keep_out_of_backups(&root);
     if !slot.try_start() {
@@ -1517,6 +1519,10 @@ mod tests {
         assert_ne!(venv_dir(&root), crate::os_paths::data_dir().join("acestep").join("venv"), "never the music engine's venv");
         assert_eq!(outputs_root().parent(), crate::commands::video::outputs_root().parent());
         assert_eq!(outputs_root().file_name().unwrap(), "3d");
+        let sf3d_root = mesh3d_sf3d::root();
+        assert!(sf3d_root.starts_with(crate::os_paths::data_dir()));
+        assert_eq!(weights_dir(&sf3d_root), crate::media_store::portable_root(crate::media_store::MlxStore::Mesh3dSf3d));
+        assert_ne!(weights_dir(&root), weights_dir(&sf3d_root), "TripoSR and SF3D must never share a config.yaml folder");
     }
 
     #[test]
@@ -1706,7 +1712,7 @@ mod tests {
         let src = production_source();
         let body = &src[src.find("fn install_sf3d(").unwrap()..src.find("pub fn mesh3d_install_status(").unwrap()];
         let token = body.find("hf_token()").unwrap();
-        let space = body.find("ensure_free_space(").unwrap();
+        let space = body.find("ensure_free_space(&weights_dir(&root),").unwrap();
         let spawn = body.find("spawn_install(").unwrap();
         assert!(token < space && space < spawn, "nothing is fetched before the token is there");
     }

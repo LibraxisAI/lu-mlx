@@ -279,7 +279,9 @@ fn install_steps(slot: &InstallSlot, python: &str, root: &Path, e: &Enhancer) ->
         let record = serde_json::to_string(&manifest).map_err(|err| err.to_string())?;
         std::fs::write(dir.join(mflux::MANIFEST), record).map_err(|err| os_error::english(&err))?;
     }
-    std::fs::write(mflux::claim(&dir, e.id), b"").map_err(|err| os_error::english(&err))
+    std::fs::write(mflux::claim(&dir, e.id), b"").map_err(|err| os_error::english(&err))?;
+    let _ = std::fs::remove_dir_all(mflux::hf_home(root).join("xet"));
+    Ok(())
 }
 
 // ── Remove ────────────────────────────────────────────────────────────

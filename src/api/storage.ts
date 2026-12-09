@@ -18,7 +18,7 @@ export interface Drive {
 
 /** The stores of the Mac's MLX engines (`mac_stores_now` in storage.rs).
  *  Each one moves whole, never a part here and a part there. */
-export type MlxPlaceId = 'mlx:mflux' | 'mlx:mlx-video' | 'mlx:hf-home' | 'mlx:loras' | 'mlx:mlx-lama' | 'mlx:acestep' | 'mlx:mesh3d'
+export type MlxPlaceId = 'mlx:mflux' | 'mlx:mlx-video' | 'mlx:hf-home' | 'mlx:loras' | 'mlx:mlx-lama' | 'mlx:acestep' | 'mlx:mesh3d' | 'mlx:mesh3d-sf3d'
 
 /** Windows / Linux: `models`, `comfyModels`, `gallery`, `runtime`. A Mac:
  *  `models`, the `mlx:<store>` places, `gallery`, `runtime`. A newer backend

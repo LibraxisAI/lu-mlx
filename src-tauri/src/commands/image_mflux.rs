@@ -686,7 +686,11 @@ fn install_steps(slot: &InstallSlot, python: &str, root: &Path, entry: &ImageCat
             return Err(format!("The download finished, but {} is not complete on disk. Start it again.", lora.file));
         }
     }
-    std::fs::write(claim(&dir, entry.id), b"").map_err(|e| os_error::english(&e))
+    std::fs::write(claim(&dir, entry.id), b"").map_err(|e| os_error::english(&e))?;
+    // The hub's Xet chunk cache is download scratch that no run reads once
+    // the pack is on disk.
+    let _ = std::fs::remove_dir_all(hf_home(root).join("xet"));
+    Ok(())
 }
 
 /// Pull the named files of a repository into `target`, through

@@ -18,6 +18,8 @@ const EXT: Drive = { mount: '/Volumes/Studio', free: 900 * GB, total: 2000 * GB,
 describe('macOS MLX storage labels and row collapsing', () => {
   it('names every known MLX store and never returns blank for unknown future IDs', () => {
     expect(placeLabel('mlx:mflux')).toBe('Image models (Apple MLX)')
+    expect(placeLabel('mlx:mesh3d')).toBe('3D model (Apple MLX)')
+    expect(placeLabel('mlx:mesh3d-sf3d')).toBe('3D model · Stable Fast 3D (Apple MLX)')
     expect(placeLabel('mlx:loras')).toBe('LoRAs')
     expect(placeLabel('mlx:future-pack')).toBe('future-pack (Apple MLX)')
     expect(placeLabel('')).toBe('Other folder')

@@ -1969,6 +1969,9 @@ fn install_model_steps(
     if !entry.shares_weights_with.is_empty() {
         std::fs::write(encoder_claim(entry), b"").map_err(|e| os_error::english(&e))?;
     }
+    // The hub's Xet chunk cache is download scratch that no run reads once
+    // the model files are in place.
+    let _ = std::fs::remove_dir_all(hf_home_dir().join("xet"));
     Ok(())
 }
 

@@ -94,13 +94,16 @@ pub(crate) enum MlxStore {
     Lama,
     /// The checkpoints of the music engine (`music.rs`).
     Acestep,
-    /// The weights of the 3D engine (`mesh3d.rs`).
+    /// The weights of the 3D engine (`mesh3d.rs`, TripoSR).
     Mesh3d,
+    /// The weights of the second 3D engine (`mesh3d_sf3d.rs`, Stable Fast 3D).
+    /// Separate from [`MlxStore::Mesh3d`] because both write `config.yaml`.
+    Mesh3dSf3d,
 }
 
 impl MlxStore {
     /// In the order Settings → Storage lists them.
-    pub(crate) const ALL: [MlxStore; 7] = [
+    pub(crate) const ALL: [MlxStore; 8] = [
         MlxStore::Mflux,
         MlxStore::Video,
         MlxStore::HfHome,
@@ -108,6 +111,7 @@ impl MlxStore {
         MlxStore::Lama,
         MlxStore::Acestep,
         MlxStore::Mesh3d,
+        MlxStore::Mesh3dSf3d,
     ];
 
     /// Its folder under the models root, and its name in the interface
@@ -121,6 +125,7 @@ impl MlxStore {
             MlxStore::Lama => "mlx-lama",
             MlxStore::Acestep => "acestep",
             MlxStore::Mesh3d => "mesh3d",
+            MlxStore::Mesh3dSf3d => "mesh3d-sf3d",
         }
     }
 
@@ -144,6 +149,7 @@ impl MlxStore {
             MlxStore::Lama => data.join("mlx").join("lama"),
             MlxStore::Acestep => data.join("acestep").join("checkpoints"),
             MlxStore::Mesh3d => data.join("mesh3d").join("weights"),
+            MlxStore::Mesh3dSf3d => data.join("mesh3d-sf3d").join("weights"),
         }
     }
 }
@@ -1010,7 +1016,11 @@ mod tests {
         assert_eq!(MlxStore::from_place_id("mlx:mlx-lama"), Some(MlxStore::Lama));
         assert_eq!(MlxStore::from_place_id("acestep"), Some(MlxStore::Acestep));
         assert_eq!(MlxStore::from_place_id("mlx:mesh3d"), Some(MlxStore::Mesh3d));
+        assert_eq!(MlxStore::from_place_id("mlx:mesh3d-sf3d"), Some(MlxStore::Mesh3dSf3d));
+        assert_eq!(MlxStore::from_place_id("mesh3d-sf3d"), Some(MlxStore::Mesh3dSf3d));
         assert_eq!(MlxStore::from_place_id("unknown"), None);
+        assert_eq!(MlxStore::Mesh3dSf3d.legacy_root(), crate::os_paths::data_dir().join("mesh3d-sf3d").join("weights"));
+        assert_ne!(MlxStore::Mesh3d.id(), MlxStore::Mesh3dSf3d.id());
 
         let tmp = tempfile::tempdir().unwrap();
         let apple_double = tmp.path().join("._lora.safetensors");
