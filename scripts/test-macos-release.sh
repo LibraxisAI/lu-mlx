@@ -98,6 +98,20 @@ ver="$(macos_app_version)"
 [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && pass "app version from package.json ($ver)" \
     || fail "app version" "got='$ver'"
 
+# ── CARGO_TARGET_DIR overrides tauri bundle root when set ─────────────────
+default_bundle="$(unset CARGO_TARGET_DIR LU_DEBUG_BUILD; macos_tauri_bundle_root)"
+[[ "$default_bundle" == "$MACOS_REPO_ROOT/src-tauri/target/release/bundle" ]] \
+    && pass "default tauri bundle root uses src-tauri/target/release/bundle" \
+    || fail "default tauri bundle root" "got='$default_bundle'"
+custom_bundle="$(CARGO_TARGET_DIR="$FIXTURE/cargo-target" macos_tauri_bundle_root)"
+[[ "$custom_bundle" == "$FIXTURE/cargo-target/release/bundle" ]] \
+    && pass "CARGO_TARGET_DIR overrides release bundle root" \
+    || fail "CARGO_TARGET_DIR release bundle root" "got='$custom_bundle'"
+custom_dbg_bundle="$(CARGO_TARGET_DIR="$FIXTURE/cargo-target" LU_DEBUG_BUILD=1 macos_tauri_bundle_root)"
+[[ "$custom_dbg_bundle" == "$FIXTURE/cargo-target/debug/bundle" ]] \
+    && pass "CARGO_TARGET_DIR overrides debug bundle root" \
+    || fail "CARGO_TARGET_DIR debug bundle root" "got='$custom_dbg_bundle'"
+
 # ── internal shelf parent defaults to iCloud _RELEASES, not the volume ──
 expected_shelf="$HOME/Library/Mobile Documents/com~apple~CloudDocs/_RELEASES"
 if [[ "$LU_INTERNAL_RELEASES_DEFAULT" == "$expected_shelf" ]]; then

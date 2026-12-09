@@ -141,10 +141,11 @@ macos_sidecar_size_human() {
 }
 
 macos_tauri_bundle_root() {
+    local target_dir="${CARGO_TARGET_DIR:-$MACOS_REPO_ROOT/src-tauri/target}"
     if [[ "${LU_DEBUG_BUILD:-0}" == 1 ]]; then
-        echo "$MACOS_REPO_ROOT/src-tauri/target/debug/bundle"
+        echo "$target_dir/debug/bundle"
     else
-        echo "$MACOS_REPO_ROOT/src-tauri/target/release/bundle"
+        echo "$target_dir/release/bundle"
     fi
 }
 
@@ -439,8 +440,11 @@ macos_print_env() {
 }
 
 macos_check_signing() {
-    local app
-    app="$(macos_app_bundle)" || die "No .app under $(macos_tauri_bundle_root)/macos — build first (make release-local)."
+    local app dmg op
+    op="$(macos_operator_dir)"
+    app="$(macos_app_bundle 2>/dev/null || true)"
+    [[ -d "$app" ]] || app="$op/${LU_APP_PRODUCT_NAME}.app"
+    [[ -d "$app" ]] || die "No .app under $(macos_tauri_bundle_root)/macos or $op — build first (make release-local)."
     log "codesign --verify --deep --strict $app"
     codesign --verify --deep --strict --verbose=2 "$app"
     log "codesign -dv"
@@ -452,7 +456,9 @@ macos_check_signing() {
     if [[ -d "$app" ]]; then
         xcrun stapler validate "$app" 2>&1 | tail -3 || warn "no staple ticket on .app yet"
     fi
-    if dmg="$(macos_dmg_file 2>/dev/null)"; then
+    dmg="$(macos_dmg_file 2>/dev/null || true)"
+    [[ -f "$dmg" ]] || dmg="$op/${LU_APP_PRODUCT_NAME}.dmg"
+    if [[ -f "$dmg" ]]; then
         xcrun stapler validate "$dmg" 2>&1 | tail -3 || warn "no staple ticket on .dmg yet"
     fi
     ok "Signature inspection finished for $app"
