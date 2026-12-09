@@ -872,6 +872,24 @@ struct ModelZeile {
     output_modalities: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     capabilities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<super::local_api_mlx::MlxArt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edit_images: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_sampling: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_loras: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_strength: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_mask: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_guidance: Option<f64>,
 }
 
 /// Fragt eine Lane nach ihren Modellen. Ein Fehler ist KEIN Abbruch: eine
@@ -918,7 +936,10 @@ async fn engine_modelle(host: &Arc<dyn EngineHost>) -> Vec<EngineModell> {
 }
 
 /// Der aktuelle Katalog ueber alle Lanes, in Lane-Reihenfolge.
-async fn katalog(state: &LocalApiState) -> Vec<(Lane, String)> {
+async fn katalog(
+    state: &LocalApiState,
+    mlx_liste: &[super::local_api_mlx::MlxModell],
+) -> Vec<(Lane, String)> {
     let ups = upstreams_jetzt(state).await;
     let mut raus: Vec<(Lane, String)> = Vec::new();
     for lane in Lane::ALL {
@@ -929,12 +950,7 @@ async fn katalog(state: &LocalApiState) -> Vec<(Lane, String)> {
             }
         }
         if lane == Lane::Mlx {
-            raus.extend(
-                super::local_api_mlx::mlx_modelle(state)
-                    .await
-                    .into_iter()
-                    .map(|m| (lane, m.id)),
-            );
+            raus.extend(mlx_liste.iter().map(|m| (lane, m.id.clone())));
             continue;
         }
         for up in ups.iter().filter(|u| u.lane() == Some(lane)) {
@@ -947,8 +963,8 @@ async fn katalog(state: &LocalApiState) -> Vec<(Lane, String)> {
 }
 
 async fn handle_models(AxumState(state): AxumState<LocalApiState>) -> Response {
-    let k = katalog(&state).await;
     let mlx_liste = super::local_api_mlx::mlx_modelle(&state).await;
+    let k = katalog(&state, &mlx_liste).await;
     let eng_liste = match &state.engine {
         Some(host) => engine_modelle(host).await,
         None => Vec::new(),
@@ -956,18 +972,20 @@ async fn handle_models(AxumState(state): AxumState<LocalApiState>) -> Response {
     let data: Vec<ModelZeile> = k
         .iter()
         .map(|(l, id)| {
+            let mlx = if *l == Lane::Mlx {
+                mlx_liste.iter().find(|m| &m.id == id)
+            } else {
+                None
+            };
             let (modality, modalities, input_modalities, output_modalities, capabilities) =
-                if *l == Lane::Mlx {
-                    match mlx_liste.iter().find(|m| &m.id == id) {
-                        Some(m) => (
-                            Some(m.modality.clone()),
-                            Some(m.modalities.clone()),
-                            Some(m.kind.input_modalities()),
-                            Some(m.kind.output_modalities()),
-                            Some(m.capabilities.clone()),
-                        ),
-                        None => (None, None, None, None, None),
-                    }
+                if let Some(m) = mlx {
+                    (
+                        Some(m.modality.clone()),
+                        Some(m.modalities.clone()),
+                        Some(m.kind.input_modalities(&m.modalities)),
+                        Some(m.kind.output_modalities()),
+                        Some(m.capabilities.clone()),
+                    )
                 } else if *l == Lane::Engine {
                     let hat_mmproj = eng_liste
                         .iter()
@@ -1001,6 +1019,15 @@ async fn handle_models(AxumState(state): AxumState<LocalApiState>) -> Response {
                 input_modalities,
                 output_modalities,
                 capabilities,
+                kind: mlx.map(|m| m.kind),
+                label: mlx.and_then(|m| m.label.clone()),
+                edit_images: mlx.and_then(|m| m.edit_images),
+                user_sampling: mlx.and_then(|m| m.user_sampling),
+                supports_loras: mlx.and_then(|m| m.supports_loras),
+                supports_strength: mlx.and_then(|m| m.supports_strength),
+                supports_mask: mlx.and_then(|m| m.supports_mask),
+                default_steps: mlx.and_then(|m| m.default_steps),
+                default_guidance: mlx.and_then(|m| m.default_guidance),
             }
         })
         .collect();
@@ -1042,11 +1069,11 @@ pub(crate) struct UpstreamZiel {
 
 pub(crate) async fn upstream_ziel(state: &LocalApiState, gewuenscht: &str, pfad: &str) -> Result<UpstreamZiel, Box<Response>> {
     let mut gewuenscht = gewuenscht.to_string();
+    let mlx_liste = super::local_api_mlx::mlx_modelle(state).await;
     // Eine Engine-ID aus 3.0.8 (`lu/<voller Pfad>`) meint das Modell dieses Namens.
     if let Some(neu) = alte_engine_id_lesen(&gewuenscht) {
         gewuenscht = neu;
     } else {
-        let mlx_liste = super::local_api_mlx::mlx_modelle(state).await;
         if let Some(m) = super::local_api_mlx::mlx_modell_finden(&mlx_liste, &gewuenscht) {
             gewuenscht = if gewuenscht.starts_with("mlx/") {
                 format!("mlx/{}", m.id)
@@ -1065,7 +1092,7 @@ pub(crate) async fn upstream_ziel(state: &LocalApiState, gewuenscht: &str, pfad:
             }
         }
     }
-    let k = katalog(state).await;
+    let k = katalog(state, &mlx_liste).await;
     let ziel = match resolve_model(&gewuenscht, &k) {
         Ok(m) => m,
         Err(e) => {
@@ -1363,7 +1390,8 @@ async fn handle_embeddings(AxumState(state): AxumState<LocalApiState>, headers: 
 async fn handle_health(AxumState(state): AxumState<LocalApiState>) -> Response {
     let cfg = state.cfg.read().await.clone();
     let ups = upstreams_jetzt(&state).await;
-    let k = katalog(&state).await;
+    let mlx_liste = super::local_api_mlx::mlx_modelle(&state).await;
+    let k = katalog(&state, &mlx_liste).await;
     let mut je_lane = serde_json::Map::new();
     for lane in Lane::ALL {
         let mut zeile = serde_json::json!({
@@ -3355,18 +3383,24 @@ mod mlx_lane_tests {
 
     struct FalscheMlx {
         aufrufe: StdMutex<Vec<(String, serde_json::Value)>>,
+        modelle: Vec<MlxModell>,
+        loras: Vec<serde_json::Value>,
     }
 
     impl FalscheMlx {
         fn neu() -> Arc<Self> {
+            Self::mit_katalog(Self::standardmodelle(), Vec::new())
+        }
+
+        fn mit_katalog(modelle: Vec<MlxModell>, loras: Vec<serde_json::Value>) -> Arc<Self> {
             Arc::new(Self {
                 aufrufe: StdMutex::new(Vec::new()),
+                modelle,
+                loras,
             })
         }
-    }
 
-    impl MlxHost for FalscheMlx {
-        fn installiert(&self) -> Vec<MlxModell> {
+        fn standardmodelle() -> Vec<MlxModell> {
             vec![
                 MlxModell {
                     id: "qwen-image-2.1".into(),
@@ -3374,6 +3408,14 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["text".into(), "image".into()],
                     capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                    label: Some("Qwen-Image 2.1".into()),
+                    edit_images: Some(10),
+                    user_sampling: Some(false),
+                    supports_loras: Some(true),
+                    supports_strength: Some(true),
+                    supports_mask: Some(true),
+                    default_steps: Some(8),
+                    default_guidance: Some(1.0),
                 },
                 MlxModell {
                     id: "flux-klein-4b".into(),
@@ -3381,6 +3423,7 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["text".into(), "image".into()],
                     capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "qwen-image-edit".into(),
@@ -3388,6 +3431,7 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["text".into(), "image".into()],
                     capabilities: vec!["image_generation".into(), "image_edit".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "vision-cutout".into(),
@@ -3395,6 +3439,7 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["image".into()],
                     capabilities: vec!["image_edit".into(), "cutout".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "lama-erase".into(),
@@ -3402,6 +3447,7 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["image".into()],
                     capabilities: vec!["image_edit".into(), "erase".into(), "inpaint".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "seedvr2-3b".into(),
@@ -3409,13 +3455,15 @@ mod mlx_lane_tests {
                     modality: "image".into(),
                     modalities: vec!["image".into()],
                     capabilities: vec!["image_edit".into(), "image_upscale".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "wan_2_1_t2v_1_3b_mlx".into(),
                     kind: MlxArt::Video,
                     modality: "video".into(),
-                    modalities: vec!["text".into(), "image".into(), "audio".into(), "video".into()],
+                    modalities: vec!["text".into(), "video".into()],
                     capabilities: vec!["video_generation".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "ltx-2-3-22b-distilled".into(),
@@ -3423,6 +3471,15 @@ mod mlx_lane_tests {
                     modality: "video".into(),
                     modalities: vec!["text".into(), "image".into(), "video".into()],
                     capabilities: vec!["video_generation".into(), "responses".into()],
+                    ..MlxModell::default()
+                },
+                MlxModell {
+                    id: "ltx-2.3-q4".into(),
+                    kind: MlxArt::Video,
+                    modality: "video".into(),
+                    modalities: vec!["text".into(), "image".into(), "audio".into(), "video".into()],
+                    capabilities: vec!["video_generation".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "acestep-v15-turbo".into(),
@@ -3430,6 +3487,7 @@ mod mlx_lane_tests {
                     modality: "audio".into(),
                     modalities: vec!["text".into(), "audio".into()],
                     capabilities: vec!["audio_generation".into(), "music_generation".into(), "audio_speech".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
                 MlxModell {
                     id: "triposr".into(),
@@ -3437,8 +3495,19 @@ mod mlx_lane_tests {
                     modality: "3d".into(),
                     modalities: vec!["image".into(), "3d".into()],
                     capabilities: vec!["mesh3d_generation".into(), "responses".into()],
+                    ..MlxModell::default()
                 },
             ]
+        }
+    }
+
+    impl MlxHost for FalscheMlx {
+        fn installiert(&self) -> Vec<MlxModell> {
+            self.modelle.clone()
+        }
+
+        fn installierte_loras(&self) -> Vec<serde_json::Value> {
+            self.loras.clone()
         }
 
         fn bild(&self, art: MlxArt, args: serde_json::Value) -> MlxZukunft<'_> {
@@ -3531,17 +3600,31 @@ mod mlx_lane_tests {
             .await
             .unwrap();
         let data = v["data"].as_array().unwrap();
-        assert_eq!(data.len(), 10);
+        assert_eq!(data.len(), 11);
         assert_eq!(data[0]["id"], "mlx/qwen-image-2.1");
         assert_eq!(data[0]["owned_by"], "LU MLX");
         assert_eq!(data[0]["modality"], "image");
         assert_eq!(data[0]["output_modalities"], serde_json::json!(["image"]));
         assert!(data[0]["capabilities"].as_array().unwrap().contains(&serde_json::json!("image_edit")));
+        assert_eq!(data[0]["kind"], "image_edit");
+        assert_eq!(data[0]["label"], "Qwen-Image 2.1");
+        assert_eq!(data[0]["edit_images"], 10);
+        assert_eq!(data[0]["user_sampling"], false);
+        assert_eq!(data[0]["supports_loras"], true);
+        assert_eq!(data[0]["supports_strength"], true);
+        assert_eq!(data[0]["supports_mask"], true);
+        assert_eq!(data[0]["default_steps"], 8);
+        assert_eq!(data[0]["default_guidance"], 1.0);
+        assert!(data[1].get("default_steps").is_none());
 
         let video_row = data.iter().find(|m| m["id"] == "mlx/wan_2_1_t2v_1_3b_mlx").unwrap();
         assert_eq!(video_row["modality"], "video");
         assert_eq!(video_row["output_modalities"], serde_json::json!(["video"]));
-        assert!(video_row["modalities"].as_array().unwrap().contains(&serde_json::json!("audio")));
+        assert_eq!(video_row["input_modalities"], serde_json::json!(["text"]));
+        let i2v = data.iter().find(|m| m["id"] == "mlx/ltx-2-3-22b-distilled").unwrap();
+        assert_eq!(i2v["input_modalities"], serde_json::json!(["text", "image"]));
+        let a2v = data.iter().find(|m| m["id"] == "mlx/ltx-2.3-q4").unwrap();
+        assert_eq!(a2v["input_modalities"], serde_json::json!(["text", "image", "audio"]));
 
         let health: serde_json::Value = c
             .get(format!("http://{api}/lu/v1/health"))
@@ -3552,7 +3635,7 @@ mod mlx_lane_tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(health["lanes"]["mlx"]["models"], 10);
+        assert_eq!(health["lanes"]["mlx"]["models"], 11);
         assert_eq!(health["lanes"]["mlx"]["label"], "LU MLX");
         assert_eq!(health["status"], "healthy");
         assert_eq!(health["process_residency"]["image_runtime"]["running"], false);
@@ -3569,6 +3652,7 @@ mod mlx_lane_tests {
             .unwrap();
         assert_eq!(img_cap["available"], true);
         assert_eq!(img_cap["edit"], true);
+        assert_eq!(img_cap["installed_loras"], serde_json::json!([]));
         assert!(img_cap["cached_models"].as_array().unwrap().contains(&serde_json::json!("flux2-klein-4b")));
         assert!(img_cap["edit_models"].as_array().unwrap().contains(&serde_json::json!("Qwen/Qwen-Image-Edit-2511")));
 
@@ -3603,6 +3687,163 @@ mod mlx_lane_tests {
             .await
             .unwrap();
         assert_eq!(unload_res.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn image_edits_prefer_edit_alias_targets_and_forward_diffusion_options() {
+        let mlx = FalscheMlx::mit_katalog(
+            vec![
+                MlxModell {
+                    id: "flux2-klein-4b".into(),
+                    kind: MlxArt::Image,
+                    ..MlxModell::default()
+                },
+                MlxModell {
+                    id: "qwen-image-2.1-8bit".into(),
+                    kind: MlxArt::ImageEdit,
+                    ..MlxModell::default()
+                },
+                MlxModell {
+                    id: "qwen-image-2.1-turbo".into(),
+                    kind: MlxArt::ImageEdit,
+                    ..MlxModell::default()
+                },
+            ],
+            Vec::new(),
+        );
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let c = reqwest::Client::new();
+        let loras = serde_json::json!([
+            { "name": "character/ink.safetensors", "strength": 0.75 },
+            { "name": "film.safetensors", "strength": 0.25 }
+        ]);
+        for (requested, picked) in [
+            ("flux2-klein-4b", "qwen-image-2.1-turbo"),
+            ("Qwen/Qwen-Image-Edit-2511", "qwen-image-2.1-8bit"),
+            ("mlx/qwen-image-2.1-8bit", "qwen-image-2.1-8bit"),
+        ] {
+            let response = c
+                .post(format!("http://{api}/v1/images/edits"))
+                .bearer_auth(T)
+                .json(&serde_json::json!({
+                    "model": requested,
+                    "prompt": "Change the background",
+                    "negative_prompt": "blur",
+                    "image": PNG_1X1,
+                    "loras": loras,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["model"], format!("mlx/{picked}"));
+            let call = mlx.aufrufe.lock().unwrap();
+            let (art, args) = call.last().unwrap();
+            assert_eq!(art, "bild:ImageEdit");
+            assert_eq!(args["model"], picked);
+            assert_eq!(args["negative_prompt"], "blur");
+            assert_eq!(args["loras"], loras);
+            assert_eq!(args["images"].as_array().unwrap().len(), 1);
+        }
+
+        let response = c
+            .post(format!("http://{api}/v1/images/generations"))
+            .bearer_auth(T)
+            .json(&serde_json::json!({ "model": "flux2-klein-4b", "prompt": "A forest" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["model"], "mlx/flux2-klein-4b");
+    }
+
+    #[tokio::test]
+    async fn image_capabilities_only_offer_edit_ids_and_aliases_that_can_edit() {
+        let mut images = vec![
+            MlxModell {
+                id: "flux2-klein-4b".into(),
+                kind: MlxArt::Image,
+                ..MlxModell::default()
+            },
+            MlxModell {
+                id: "juggernaut-xl-v9".into(),
+                kind: MlxArt::Image,
+                ..MlxModell::default()
+            },
+        ];
+        let lora = serde_json::json!({
+            "name": "character/ink.safetensors",
+            "sizeBytes": 1024,
+            "keys": "peft",
+            "alpha": "none"
+        });
+        let c = reqwest::Client::new();
+        for (extra_models, expected_edits) in [
+            (Vec::new(), serde_json::json!([])),
+            (
+                vec![
+                    MlxModell {
+                        id: "vision-cutout".into(),
+                        kind: MlxArt::ImageCutout,
+                        ..MlxModell::default()
+                    },
+                    MlxModell {
+                        id: "lama-erase".into(),
+                        kind: MlxArt::ImageErase,
+                        ..MlxModell::default()
+                    },
+                    MlxModell {
+                        id: "seedvr2-3b".into(),
+                        kind: MlxArt::ImageUpscale,
+                        ..MlxModell::default()
+                    },
+                ],
+                serde_json::json!(["vision-cutout", "lama-erase", "seedvr2-3b"]),
+            ),
+            (
+                vec![MlxModell {
+                    id: "qwen-image-2.1-4bit".into(),
+                    kind: MlxArt::ImageEdit,
+                    ..MlxModell::default()
+                }],
+                serde_json::json!([
+                    "vision-cutout", "lama-erase", "seedvr2-3b", "qwen-image-2.1-4bit",
+                    "flux2-klein-4b", "Qwen/Qwen-Image-Edit-2511"
+                ]),
+            ),
+        ] {
+            images.extend(extra_models);
+            let mlx = FalscheMlx::mit_katalog(images.clone(), vec![lora.clone()]);
+            let api = starte_mlx_api(mlx).await;
+            let capabilities: serde_json::Value = c
+                .get(format!("http://{api}/v1/images/capabilities"))
+                .bearer_auth(T)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(capabilities["available"], true);
+            assert_eq!(capabilities["edit"], !expected_edits.as_array().unwrap().is_empty());
+            assert_eq!(capabilities["edit_models"], expected_edits);
+            assert_eq!(capabilities["installed_loras"], serde_json::json!([lora]));
+            assert_eq!(capabilities["models"], capabilities["cached_models"]);
+            let models = capabilities["models"].as_array().unwrap();
+            for id in images.iter().map(|m| m.id.as_str()).chain([
+                "z-image-turbo",
+                "flux2-klein-4b",
+                "Qwen/Qwen-Image-Edit-2511",
+            ]) {
+                assert!(models.contains(&serde_json::json!(id)), "{id}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -3840,12 +4081,12 @@ mod mlx_lane_tests {
         assert_eq!(rv["output"][0]["type"], "image_generation_call");
         assert_eq!(rv["output"][0]["result"], PNG_1X1);
 
-        // 2. POST /v1/responses (SSE stream) with input_text + input_image + input_audio on mlx/wan_2_1_t2v_1_3b_mlx
+        // 2. POST /v1/responses (SSE stream) with text, image, and audio on a talking model.
         let sse_resp = c
             .post(format!("http://{api}/v1/responses"))
             .bearer_auth(T)
             .json(&serde_json::json!({
-                "model": "mlx/wan_2_1_t2v_1_3b_mlx",
+                "model": "mlx/ltx-2.3-q4",
                 "stream": true,
                 "input": [{
                     "role": "user",

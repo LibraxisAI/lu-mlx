@@ -143,7 +143,7 @@ pub fn target_for(os: &str, arch: &str) -> Result<&'static str, String> {
     }
 }
 
-fn this_target() -> Result<&'static str, String> {
+pub fn this_target() -> Result<&'static str, String> {
     target_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
@@ -156,7 +156,9 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn current() -> Self {
-        Self { root: crate::os_paths::data_dir().join("parakeet") }
+        let root = crate::runtime_root::current_here(crate::runtime_root::Kind::Parakeet, None)
+            .unwrap_or_else(|| crate::os_paths::data_dir().join("parakeet"));
+        Self { root }
     }
     pub fn runtime(&self) -> PathBuf {
         self.root.join("runtime")
@@ -281,6 +283,11 @@ struct Job {
 fn job() -> &'static Job {
     static J: OnceLock<Job> = OnceLock::new();
     J.get_or_init(Job::default)
+}
+
+/// True while a Parakeet download/unpack job is running.
+pub fn is_installing() -> bool {
+    job().view.lock().map(|v| v.running).unwrap_or(false)
 }
 
 /// How often the speed is measured again. Shorter, a single slow chunk

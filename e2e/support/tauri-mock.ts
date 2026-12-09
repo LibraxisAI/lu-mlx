@@ -1923,7 +1923,8 @@ export function tauriMockInit(opts: TauriMockOptions) {
           for (const b of bytes) binary += String.fromCharCode(b)
           return Promise.resolve(btoa(binary))
         }
-        return Promise.resolve(`data:video/mp4;base64,${TINY_PNG}`)
+        // Rust read_media_file (media_cmds.rs) returns raw base64 bytes, never a data: URL.
+        return Promise.resolve(TINY_PNG)
       }
 
       // ── chat streaming: drive the onChunk Channel ─────────────────

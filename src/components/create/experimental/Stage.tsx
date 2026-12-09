@@ -130,10 +130,11 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
   const upscaleModelList = useCreateStore((s) => s.upscaleModelList)
   const { connected, modelsLoaded, modelLoadError, capsPending, mlxMissing } = useCreateExp()
   const comfyRunning = useCreateStore((s) => s.comfyRunning)
-  const imageForLane = intentNeedsComfyGraph(intent) && intent !== 'edit'
+  const comfyGraphOnly = comfyRunning && intentNeedsComfyGraph(intent)
+  const imageForLane = comfyGraphOnly && intent !== 'edit'
     ? imageModelList.filter((m) => !isMlxImageModel(m.name))
     : imageModelList
-  const videoForLane = intentNeedsComfyGraph(intent)
+  const videoForLane = comfyGraphOnly
     ? videoModelList.filter((m) => !isMlxImageModel(m.name))
     : videoModelList
   // On the cloud backend the utility ops (background removal, …) run on

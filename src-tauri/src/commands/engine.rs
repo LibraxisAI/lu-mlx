@@ -2773,7 +2773,7 @@ fn count_cpu_backend_modules(dir: &Path) -> usize {
 
 /// The llama.cpp commit the bundled engine is built from (`LLAMA_COMMIT` in
 /// scripts/build-llama.sh; a test holds the two together).
-pub(crate) const ENGINE_LLAMA_COMMIT: &str = "19bc41dbb41e858eebc269b49ccdec1f0d28880c";
+pub(crate) const ENGINE_LLAMA_COMMIT: &str = "1579b02545274244eb159d204218d8dfab37baf0";
 
 /// The three engine files that carry the build's commit as text: llama.cpp's
 /// build info in llama-common and llama-server-impl, ggml's own in ggml-base.
@@ -5635,12 +5635,157 @@ pub(crate) fn scan_lmstudio_models(root: &Path) -> Vec<ImportCandidate> {
     out
 }
 
-/// Hard link src into dest_dir under the sanitized name. Deliberately no copy
-/// fallback: a copy would eat the disk twice for a 10 GB model, and the error
-/// tells the user the honest way out. That way out only holds because the
-/// import links into the LU Engine folder set under Storage when there
-/// is one (see `import_dest_dir`): pointing that folder at the drive of the
-/// file is then what makes the next import work.
+/// Walk a Hugging Face hub cache (`~/.cache/huggingface/hub`, `$HF_HUB_CACHE`,
+/// `$HF_HOME/hub`, or `<models_root>/hf-home/hub`) for `*.gguf` weights inside
+/// `models--<org>--<repo>/snapshots/<rev>/`. When `refs/main` names an
+/// existing snapshot directory, only that revision is walked so superseded
+/// commits do not offer duplicate entries. Projectors (`mmproj`), Finder
+/// aliases, AppleDouble shadows and empty files are skipped.
+pub(crate) fn scan_huggingface_models(hub_root: &Path) -> Vec<ImportCandidate> {
+    let mut out = Vec::new();
+    let mut seen_blobs = std::collections::HashSet::new();
+    let Ok(repos) = std::fs::read_dir(hub_root) else {
+        return out;
+    };
+    for repo_entry in repos.flatten() {
+        let repo_dir = repo_entry.path();
+        let Some(dir_name) = repo_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !dir_name.starts_with("models--") || !repo_dir.is_dir() {
+            continue;
+        }
+        let snapshots_dir = repo_dir.join("snapshots");
+        if !snapshots_dir.is_dir() {
+            continue;
+        }
+        let preferred_rev = std::fs::read_to_string(repo_dir.join("refs").join("main"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|rev| !rev.is_empty() && snapshots_dir.join(rev).is_dir());
+        let rev_dirs: Vec<PathBuf> = match preferred_rev {
+            Some(rev) => vec![snapshots_dir.join(rev)],
+            None => {
+                let mut dirs: Vec<PathBuf> = std::fs::read_dir(&snapshots_dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs.sort();
+                dirs
+            }
+        };
+        for rev_dir in rev_dirs {
+            let mut stack = vec![(rev_dir, 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        if depth < 3 {
+                            stack.push((path, depth + 1));
+                        }
+                        continue;
+                    }
+                    let is_gguf = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+                    if !is_gguf || crate::media_store::not_a_model(&path) {
+                        continue;
+                    }
+                    if path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(is_projector_file)
+                    {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    if !meta.is_file() || meta.len() == 0 {
+                        continue;
+                    }
+                    let dedup_key = std::fs::canonicalize(&path)
+                        .unwrap_or_else(|_| path.clone())
+                        .to_string_lossy()
+                        .to_string();
+                    if !seen_blobs.insert(dedup_key) {
+                        continue;
+                    }
+                    out.push(ImportCandidate {
+                        name: stem.to_string(),
+                        source: "huggingface".to_string(),
+                        path: path.to_string_lossy().to_string(),
+                        size: meta.len(),
+                        already_imported: false,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Candidate Hugging Face `hub` cache roots for this machine, deduplicated.
+fn huggingface_hub_roots(home: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(hub) = std::env::var("HF_HUB_CACHE") {
+        let trimmed = hub.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(hf_home) = std::env::var("HF_HOME") {
+        let trimmed = hf_home.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("hub"));
+        }
+    }
+    candidates.push(home.join(".cache").join("huggingface").join("hub"));
+    if cfg!(target_os = "macos") {
+        candidates.push(crate::media_store::portable_root(crate::media_store::MlxStore::HfHome).join("hub"));
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in candidates {
+        if !dir.is_dir() {
+            continue;
+        }
+        let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if seen.insert(key) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+fn link_zero_copy(real_src: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(real_src, target) {
+        Ok(()) => Ok(()),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(18) || e.to_string().to_ascii_lowercase().contains("cross-device") => {
+            std::os::unix::fs::symlink(real_src, target)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Hard link src into dest_dir under the sanitized name (falling back on Unix
+/// to a POSIX symlink to the resolved target when src sits on another volume,
+/// such as an internal NVMe Hugging Face cache linked into an external drive).
+/// Resolves relative snapshot symlinks (`../../blobs/<sha256>`) before linking
+/// so the link in `dest_dir` never dangles.
 pub(crate) fn import_model_file(src: &Path, dest_dir: &Path, name: &str) -> Result<PathBuf, String> {
     if !src.is_file() {
         return Err(format!("Source model not found: {}", src.display()));
@@ -5652,7 +5797,12 @@ pub(crate) fn import_model_file(src: &Path, dest_dir: &Path, name: &str) -> Resu
             target.file_name().and_then(|s| s.to_str()).unwrap_or("?")
         ));
     }
-    std::fs::hard_link(src, &target).map_err(|e| {
+    // Look up any sibling vision projector in `src`'s logical directory BEFORE
+    // canonicalizing `src` (in a Hugging Face snapshot `src` resolves into
+    // `blobs/<oid>`, while `mmproj-*.gguf` lives beside `src` in `snapshots/<rev>/`).
+    let projector = existing_mmproj(&src.to_string_lossy());
+    let real_src = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    link_zero_copy(&real_src, &target).map_err(|e| {
         format!(
             "Could not link the model into the LU Engine folder ({e}). \
              Linking needs the model file and the LU Engine folder on the same drive. \
@@ -5667,15 +5817,16 @@ pub(crate) fn import_model_file(src: &Path, dest_dir: &Path, name: &str) -> Resu
     // like. (Ollama sources are content-addressed blobs with no sibling to
     // find; those import text-only, which is why vision models are worth
     // pulling through Ollama itself.)
-    if let Some(projector) = existing_mmproj(&src.to_string_lossy()) {
-        let _ = std::fs::hard_link(&projector, mmproj_sibling_path(&target.to_string_lossy()));
+    if let Some(proj) = projector {
+        let real_proj = std::fs::canonicalize(&proj).unwrap_or_else(|_| PathBuf::from(&proj));
+        let _ = link_zero_copy(&real_proj, &mmproj_sibling_path(&target.to_string_lossy()));
     }
     Ok(target)
 }
 
-/// GGUFs found in local Ollama and LM Studio stores, ready to link into the
-/// built-in engine. Candidates whose target file already exists are flagged
-/// instead of hidden so the UI can show them as done.
+/// GGUFs found in local Ollama, LM Studio, and Hugging Face hub caches, ready
+/// to link into the built-in engine. Candidates whose target file already
+/// exists are flagged instead of hidden so the UI can show them as done.
 #[tauri::command]
 pub async fn list_importable_models(dest_dir: Option<String>) -> Result<serde_json::Value, String> {
     tokio::task::spawn_blocking(move || {
@@ -5691,6 +5842,9 @@ pub async fn list_importable_models(dest_dir: Option<String>) -> Result<serde_js
             home.join(".cache").join("lm-studio").join("models")
         };
         all.extend(scan_lmstudio_models(&lm));
+        for hub in huggingface_hub_roots(&home) {
+            all.extend(scan_huggingface_models(&hub));
+        }
         for c in &mut all {
             let file = sanitize_model_file_name(&c.name);
             c.already_imported = dests.iter().any(|d| d.join(&file).exists());
@@ -12063,6 +12217,44 @@ srv    llama_server: exiting due to model loading error";
         let err = import_model_file(&src, &dest.path().join("gone"), "m").unwrap_err();
         assert!(err.contains("LU Engine folder (Settings, AI Backends, Storage)"), "{err}");
         assert!(!err.contains("Move the models folder"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn huggingface_cache_scan_prefers_refs_main_resolves_relative_blob_symlinks_and_links_mmproj() {
+        let hub = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let repo = hub.path().join("models--unsloth--Qwen4-35B-A3B-GGUF");
+        let blobs = repo.join("blobs");
+        let old_snap = repo.join("snapshots").join("1111111111111111111111111111111111111111");
+        let main_snap = repo.join("snapshots").join("2222222222222222222222222222222222222222");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::create_dir_all(&old_snap).unwrap();
+        std::fs::create_dir_all(&main_snap).unwrap();
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+
+        std::fs::write(blobs.join("blob-old"), b"GGUF-old").unwrap();
+        std::fs::write(blobs.join("blob-main"), b"GGUF-main-weights").unwrap();
+        std::fs::write(blobs.join("blob-mmproj"), b"GGUF-mmproj-weights").unwrap();
+
+        std::os::unix::fs::symlink("../../blobs/blob-old", old_snap.join("Qwen4-35B-A3B-Q4_K_M-old.gguf")).unwrap();
+        std::os::unix::fs::symlink("../../blobs/blob-main", main_snap.join("Qwen4-35B-A3B-Q4_K_M.gguf")).unwrap();
+        std::os::unix::fs::symlink("../../blobs/blob-mmproj", main_snap.join("mmproj-F16.gguf")).unwrap();
+        std::fs::write(repo.join("refs").join("main"), "2222222222222222222222222222222222222222\n").unwrap();
+
+        let found = scan_huggingface_models(hub.path());
+        assert_eq!(found.len(), 1, "only active refs/main GGUF (excluding mmproj) should be listed: {found:?}");
+        assert_eq!(found[0].name, "Qwen4-35B-A3B-Q4_K_M");
+        assert_eq!(found[0].source, "huggingface");
+        assert_eq!(found[0].size, b"GGUF-main-weights".len() as u64);
+
+        // Importing the relative snapshot symlink must resolve to the real blob
+        // so the target in `dest` is readable (never a dangling ../../blobs link)
+        // AND must carry the vision mmproj sibling along.
+        let linked = import_model_file(Path::new(&found[0].path), dest.path(), &found[0].name).unwrap();
+        assert_eq!(std::fs::read(&linked).unwrap(), b"GGUF-main-weights");
+        let linked_proj = dest.path().join("Qwen4-35B-A3B-Q4_K_M.mmproj.gguf");
+        assert_eq!(std::fs::read(&linked_proj).unwrap(), b"GGUF-mmproj-weights");
     }
 }
 

@@ -38,9 +38,10 @@ use super::local_api::{
 pub type MlxZukunft<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
 
 /// What kind of generative or multimodal pipeline a model in the `mlx` lane runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MlxArt {
+    #[default]
     Image,
     ImageEdit,
     ImageUpscale,
@@ -95,14 +96,23 @@ impl MlxArt {
         }
     }
 
-    pub fn input_modalities(self) -> Vec<String> {
+    pub fn input_modalities(self, modalities: &[String]) -> Vec<String> {
         match self {
             MlxArt::Image | MlxArt::PromptEnhancer | MlxArt::Music => vec!["text".to_string()],
             MlxArt::ImageEdit => vec!["text".to_string(), "image".to_string()],
             MlxArt::ImageUpscale | MlxArt::ImageCutout | MlxArt::ImageErase | MlxArt::Mesh3d => {
                 vec!["image".to_string()]
             }
-            MlxArt::Video => vec!["text".to_string(), "image".to_string(), "audio".to_string()],
+            MlxArt::Video => {
+                let mut inputs = vec!["text".to_string()];
+                inputs.extend(
+                    ["image", "audio"]
+                        .into_iter()
+                        .filter(|input| modalities.iter().any(|m| m == input))
+                        .map(str::to_string),
+                );
+                inputs
+            }
         }
     }
 
@@ -245,6 +255,30 @@ pub fn mlx_modell_finden<'a>(installiert: &'a [MlxModell], raw: &str) -> Option<
     None
 }
 
+/// Within an endpoint's preferred kinds, exact IDs win and aliases follow kind order.
+fn mlx_modell_finden_fuer_arten<'a>(
+    installiert: &'a [MlxModell],
+    raw: &str,
+    bevorzugt: &[MlxArt],
+) -> Option<&'a MlxModell> {
+    let raw = raw.trim();
+    let id = raw.strip_prefix("mlx/").unwrap_or(raw);
+    if let Some(m) = installiert
+        .iter()
+        .find(|m| m.id == id && bevorzugt.contains(&m.kind))
+    {
+        return Some(m);
+    }
+
+    let canonical_id = kanonische_mlx_id(raw);
+    let alias_ids = mlx_alias_kandidaten(raw);
+    bevorzugt.iter().find_map(|kind| {
+        std::iter::once(canonical_id)
+            .chain(alias_ids.iter().copied())
+            .find_map(|candidate| installiert.iter().find(|m| m.kind == *kind && m.id == candidate))
+    })
+}
+
 const MAX_VIDEO_ARTIFACTS: usize = 8;
 
 fn video_artifact_store() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>
@@ -279,13 +313,29 @@ fn speichere_video_artefakt(b64: &str) -> Option<String> {
 }
 
 /// One installed or ready MLX generative/multimodal model exposed in `/v1/models`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MlxModell {
     pub id: String,
     pub kind: MlxArt,
     pub modality: String,
     pub modalities: Vec<String>,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_images: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_sampling: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_loras: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_strength: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_mask: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_guidance: Option<f64>,
 }
 
 /// Trait abstracting the MLX and media backends so router unit tests can plug
@@ -293,6 +343,10 @@ pub struct MlxModell {
 pub trait MlxHost: Send + Sync {
     /// Every installed MLX / local generative model on this machine.
     fn installiert(&self) -> Vec<MlxModell>;
+    /// LoRA catalog entries, named relative to the engine's LoRA folder.
+    fn installierte_loras(&self) -> Vec<Value> {
+        Vec::new()
+    }
     /// Run an image generation, edit, upscale, cutout, erase, or prompt enhancer.
     fn bild(&self, art: MlxArt, args: Value) -> MlxZukunft<'_>;
     /// Run a video generation (`video_generate`) to completion and return `{ video_base64, ... }`.
@@ -502,7 +556,14 @@ pub async fn mlx_modell_aufloesen(
         ));
     }
 
-    let Some(m) = mlx_modell_finden(&installiert, req).cloned() else {
+    // Image stays available as a legacy fallback for edit requests.
+    let bevorzugt = erwartet.strip_suffix(&[MlxArt::Image]).unwrap_or(erwartet);
+    let Some(m) = (endpoint_label == "/v1/images/edits")
+        .then(|| mlx_modell_finden_fuer_arten(&installiert, req, bevorzugt))
+        .flatten()
+        .or_else(|| mlx_modell_finden(&installiert, req))
+        .cloned()
+    else {
         return Err(fehler_mit(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
@@ -739,10 +800,10 @@ pub async fn handle_images_edits(
         "upscale" | "enhance" => &[MlxArt::ImageUpscale],
         _ => &[
             MlxArt::ImageEdit,
-            MlxArt::Image,
             MlxArt::ImageCutout,
             MlxArt::ImageErase,
             MlxArt::ImageUpscale,
+            MlxArt::Image,
         ],
     };
 
@@ -855,6 +916,12 @@ pub async fn handle_images_edits(
                 "prompt": prompt,
                 "image_base64": strip_data_url_prefix(&rohe_bilder[0]),
             });
+            if let Some(neg) = map.get("negative_prompt").and_then(Value::as_str) {
+                a["negative_prompt"] = json!(neg);
+            }
+            if let Some(loras) = map.get("loras").filter(|v| v.is_array()) {
+                a["loras"] = loras.clone();
+            }
             if modell.kind == MlxArt::ImageEdit {
                 a["images"] = json!(staged_paths);
             }
@@ -1135,6 +1202,12 @@ pub async fn handle_video_artifact_delete(
 
 pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiState>) -> Response {
     let installiert = mlx_modelle(&state).await;
+    let loras = match state.mlx {
+        Some(host) => tokio::task::spawn_blocking(move || host.installierte_loras())
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let mut models = Vec::new();
     let mut cached_models = Vec::new();
     let mut edit_models = Vec::new();
@@ -1156,15 +1229,18 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
         }
         models.push(m.id.clone());
         cached_models.push(m.id.clone());
-        edit_models.push(m.id.clone());
+        if matches!(
+            m.kind,
+            MlxArt::ImageEdit | MlxArt::ImageErase | MlxArt::ImageCutout | MlxArt::ImageUpscale
+        ) {
+            edit_models.push(m.id.clone());
+        }
         if m.id == "flux-klein-4b" {
             models.push("flux2-klein-4b".to_string());
             cached_models.push("flux2-klein-4b".to_string());
-            edit_models.push("flux2-klein-4b".to_string());
         } else if m.id == "qwen-image-edit" {
             models.push("Qwen/Qwen-Image-Edit-2511".to_string());
             cached_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
-            edit_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
         }
     }
     if hat_bild_generator {
@@ -1175,7 +1251,9 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
             if !cached_models.iter().any(|x| x == alias) {
                 cached_models.push(alias.to_string());
             }
-            if !edit_models.iter().any(|x| x == alias) {
+            if !edit_models.iter().any(|x| x == alias)
+                && mlx_modell_finden_fuer_arten(&installiert, alias, &[MlxArt::ImageEdit]).is_some()
+            {
                 edit_models.push(alias.to_string());
             }
         }
@@ -1197,6 +1275,7 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
         "models": models,
         "cached_models": cached_models,
         "edit_models": edit_models,
+        "installed_loras": loras,
         "reason": reason,
     }))
     .into_response()
@@ -2211,53 +2290,61 @@ impl MlxHost for AppMlx {
                 };
                 let family = item.get("family").and_then(Value::as_str).unwrap_or("diffusers");
                 let upscaler = item.get("upscaler").and_then(Value::as_bool).unwrap_or(false);
-                let edit_images = item.get("editImages").and_then(Value::as_u64).unwrap_or(0);
+                let edit_images = item["editImages"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                let default_steps = item["steps"].as_u64().and_then(|n| u32::try_from(n).ok());
 
-                if family == "enhancer" {
-                    raus.push(MlxModell {
-                        id,
-                        kind: MlxArt::PromptEnhancer,
-                        modality: "text".to_string(),
-                        modalities: vec!["text".to_string()],
-                        capabilities: vec![
-                            "prompt_enhancement".to_string(),
-                            "chat".to_string(),
-                            "responses".to_string(),
-                        ],
-                    });
+                let (kind, modalities, capabilities): (_, &[_], &[_]) = if family == "enhancer" {
+                    (
+                        MlxArt::PromptEnhancer,
+                        &["text"],
+                        &["prompt_enhancement", "chat", "responses"],
+                    )
                 } else if upscaler {
-                    raus.push(MlxModell {
-                        id,
-                        kind: MlxArt::ImageUpscale,
-                        modality: "image".to_string(),
-                        modalities: vec!["image".to_string()],
-                        capabilities: vec![
-                            "image_edit".to_string(),
-                            "image_upscale".to_string(),
-                            "responses".to_string(),
-                        ],
-                    });
+                    (
+                        MlxArt::ImageUpscale,
+                        &["image"],
+                        &["image_edit", "image_upscale", "responses"],
+                    )
                 } else if edit_images > 0 {
-                    raus.push(MlxModell {
-                        id,
-                        kind: MlxArt::ImageEdit,
-                        modality: "image".to_string(),
-                        modalities: vec!["text".to_string(), "image".to_string()],
-                        capabilities: vec![
-                            "image_generation".to_string(),
-                            "image_edit".to_string(),
-                            "responses".to_string(),
-                        ],
-                    });
+                    (
+                        MlxArt::ImageEdit,
+                        &["text", "image"],
+                        &["image_generation", "image_edit", "responses"],
+                    )
                 } else {
-                    raus.push(MlxModell {
-                        id,
-                        kind: MlxArt::Image,
-                        modality: "image".to_string(),
-                        modalities: vec!["text".to_string(), "image".to_string()],
-                        capabilities: vec!["image_generation".to_string(), "responses".to_string()],
-                    });
-                }
+                    (
+                        MlxArt::Image,
+                        &["text", "image"],
+                        &["image_generation", "responses"],
+                    )
+                };
+                let user_sampling = match family {
+                    "mflux" => item["userSampling"].as_bool(),
+                    "diffusers" => default_steps.map(|steps| steps > 9),
+                    _ => None,
+                };
+                raus.push(MlxModell {
+                    id,
+                    kind,
+                    modality: kind.primary_modality().to_string(),
+                    modalities: modalities.iter().map(|m| (*m).to_string()).collect(),
+                    capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+                    label: item["name"].as_str().map(str::to_string),
+                    edit_images: match kind {
+                        MlxArt::Image | MlxArt::ImageEdit => Some(edit_images),
+                        MlxArt::ImageUpscale => Some(1),
+                        _ => None,
+                    },
+                    user_sampling,
+                    supports_loras: item["loras"].as_bool(),
+                    supports_strength: Some(kind == MlxArt::ImageEdit),
+                    supports_mask: Some(kind == MlxArt::ImageEdit),
+                    default_steps,
+                    default_guidance: item["guidance"].as_f64(),
+                });
             }
         }
 
@@ -2274,6 +2361,11 @@ impl MlxHost for AppMlx {
                     "cutout".to_string(),
                     "responses".to_string(),
                 ],
+                label: Some("Apple Vision Background Cutout".to_string()),
+                edit_images: Some(1),
+                supports_strength: Some(false),
+                supports_mask: Some(false),
+                ..MlxModell::default()
             });
             let mlx_dir = crate::os_paths::data_dir().join("mlx");
             if mlx_dir.join("venv/bin/python").is_file()
@@ -2290,6 +2382,11 @@ impl MlxHost for AppMlx {
                         "inpaint".to_string(),
                         "responses".to_string(),
                     ],
+                    label: Some("LaMa Object Erase".to_string()),
+                    edit_images: Some(1),
+                    supports_strength: Some(false),
+                    supports_mask: Some(true),
+                    ..MlxModell::default()
                 });
             }
         }
@@ -2331,6 +2428,10 @@ impl MlxHost for AppMlx {
                     modality: "video".to_string(),
                     modalities,
                     capabilities: vec!["video_generation".to_string(), "responses".to_string()],
+                    label: item["name"].as_str().map(str::to_string),
+                    supports_strength: Some(false),
+                    supports_mask: Some(false),
+                    ..MlxModell::default()
                 });
             }
         }
@@ -2355,6 +2456,10 @@ impl MlxHost for AppMlx {
                         "audio_speech".to_string(),
                         "responses".to_string(),
                     ],
+                    label: status["model"]["name"].as_str().map(str::to_string),
+                    supports_strength: Some(false),
+                    supports_mask: Some(false),
+                    ..MlxModell::default()
                 });
             }
         }
@@ -2378,6 +2483,10 @@ impl MlxHost for AppMlx {
                             "mesh3d_generation".to_string(),
                             "responses".to_string(),
                         ],
+                        label: m["name"].as_str().map(str::to_string),
+                        supports_strength: Some(false),
+                        supports_mask: Some(false),
+                        ..MlxModell::default()
                     });
                 }
             }
@@ -2386,12 +2495,25 @@ impl MlxHost for AppMlx {
         raus
     }
 
+    fn installierte_loras(&self) -> Vec<Value> {
+        use tauri::Manager;
+        let st = self.app.state::<crate::state::AppState>();
+        match crate::commands::mlx_loras::mlx_loras(st.inner(), &Value::Null) {
+            Ok(mut listing) => match listing["loras"].take() {
+                Value::Array(loras) => loras,
+                _ => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        }
+    }
+
     fn bild(&self, art: MlxArt, args: Value) -> MlxZukunft<'_> {
         let app = self.app.clone();
         Box::pin(async move {
             use tauri::Manager;
             match art {
                 MlxArt::Image | MlxArt::ImageEdit => {
+                    crate::commands::mlx::ensure_diffusers_sidecar(&app, &args).await?;
                     let st = app.state::<crate::state::AppState>();
                     crate::commands::mlx::mlx_generate(st.inner(), &args).await
                 }

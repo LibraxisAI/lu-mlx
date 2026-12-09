@@ -166,13 +166,22 @@ stage_operator_copies() {
     /usr/bin/ditto "$app" "$dest_app"
     ok "Operator .app: $dest_app"
     if (( DO_DMG )); then
-        dmg="$(macos_dmg_file 2>/dev/null || true)"
-        [[ -f "$dmg" ]] || dmg="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
-        [[ -f "$dmg" ]] || die "No .dmg under $BUNDLE_ROOT/dmg or $OPERATOR_DIR"
+        local bundle_dmg
         dest_dmg="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}.dmg"
         versioned="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
+        bundle_dmg="$(macos_dmg_file 2>/dev/null || true)"
+        if [[ -f "$versioned" ]] && xcrun stapler validate "$versioned" >/dev/null 2>&1; then
+            dmg="$versioned"
+            if [[ -n "$bundle_dmg" && "$bundle_dmg" != "$versioned" ]]; then
+                cp -f "$versioned" "$bundle_dmg"
+            fi
+        else
+            dmg="$bundle_dmg"
+            [[ -f "$dmg" ]] || dmg="$versioned"
+        fi
+        [[ -f "$dmg" ]] || die "No .dmg under $BUNDLE_ROOT/dmg or $OPERATOR_DIR"
         cp -f "$dmg" "$dest_dmg"
-        cp -f "$dmg" "$versioned"
+        [[ "$dmg" == "$versioned" ]] || cp -f "$dmg" "$versioned"
         ok "Operator .dmg: $dest_dmg"
         ok "Versioned .dmg: $versioned"
         macos_write_sha256sums "$OPERATOR_DIR" \

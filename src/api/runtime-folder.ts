@@ -6,7 +6,7 @@
 
 import { backendCall } from './backend'
 
-export type RuntimeKind = 'voice' | 'python' | 'piperVoices'
+export type RuntimeKind = 'voice' | 'parakeet' | 'python' | 'piperVoices'
 
 export interface RuntimeEntry {
   kind: RuntimeKind

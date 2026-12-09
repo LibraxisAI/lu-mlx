@@ -92,8 +92,8 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
   for (const label of ['Enhance Image', 'Music', 'Extend Video']) {
     await expect(page.getByRole('radio', { name: `${label}, runs on LU Cloud` })).toBeVisible()
   }
-  // Since 3.1.3 Erase has left local mode: no tab and no locked teaser.
-  await expect(page.getByRole('radio', { name: /^Erase Object/ })).toHaveCount(0)
+  // In the macOS fork (0a37b227), Erase Object runs locally via MLX LaMa.
+  await expect(page.getByRole('radio', { name: 'Erase Object', exact: true })).toBeVisible()
   // The Character area is a local tab: "Use character" (Image) runs the
   // LoRA from the Mac's LoRA folder through MLX. Talk and Motion are its
   // actions and show their cloud lock there.
