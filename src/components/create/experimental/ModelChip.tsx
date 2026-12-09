@@ -352,9 +352,11 @@ function LocalModelPicker() {
     return fit === 'tight' || fit === 'big' ? [{ label: vramFitLabel(fit, cardGb) }] : []
   }
 
-  // Comfy graphs cannot load an "MLX …" row. Hide those names on every intent
-  // that submits a checkpoint (aside from edit, which stays on MLX/Comfy).
-  const displayList = intentNeedsComfyGraph(intent) && intent !== 'edit'
+  // Comfy graphs cannot load an "MLX …" row when an external ComfyUI is
+  // driving the lane; on an MLX-only Mac (!comfyRunning), Animate, Extend,
+  // Enhance, Motion, and Talking run natively on MLX models.
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
+  const displayList = comfyRunning && intentNeedsComfyGraph(intent) && intent !== 'edit'
     ? list.filter((m) => !isMlxImageModel(m.name))
     : list
   const mac = isMlxImageHost()

@@ -281,10 +281,11 @@ function CreateExperimentalInner() {
   // `error` ist davon ausgenommen: das sind Laufzeitfehler eines konkreten
   // Laufs, die die Karte nicht erklaert — und nur sie tragen das
   // Schliesskreuz.
-  const imageForLane = intentNeedsComfyGraph(intent) && intent !== 'edit'
+  const comfyGraphOnly = comfyRunning && intentNeedsComfyGraph(intent)
+  const imageForLane = comfyGraphOnly && intent !== 'edit'
     ? imageModelList.filter((m) => !isMlxImageModel(m.name))
     : imageModelList
-  const videoForLane = intentNeedsComfyGraph(intent)
+  const videoForLane = comfyGraphOnly
     ? videoModelList.filter((m) => !isMlxImageModel(m.name))
     : videoModelList
   const comfyStarting = comfyLooked ? idleNotice === IDLE_STARTING : null
