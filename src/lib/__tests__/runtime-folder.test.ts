@@ -79,6 +79,9 @@ describe('moving', () => {
     expect(moveOutcomeLine({ ...base, status: 'movedOldKept', detail: 'The old copy stays.' })).toBe(
       "LU's own Python: moved to D:\\LU Runtime\\python. The old copy stays.",
     )
+    expect(moveOutcomeLine({ ...base, kind: 'parakeet', status: 'moved' })).toBe(
+      'Parakeet dictation: moved to D:\\LU Runtime\\python.',
+    )
     expect(moveOutcomeLine({ ...base, kind: 'piperVoices', status: 'failed', detail: 'Disk full.' })).toBe(
       'Read-aloud voices: not moved. Disk full.',
     )

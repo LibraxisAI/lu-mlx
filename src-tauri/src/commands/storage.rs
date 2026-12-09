@@ -249,19 +249,23 @@ fn system_mount() -> PathBuf {
     }
 }
 
-/// The drive `path` is on (its nearest existing folder decides).
+/// The drive `path` is on (its nearest existing folder decides, following
+/// symlinks on Unix/macOS so a folder linked onto an external volume reports
+/// that volume rather than the system drive).
 pub fn drive_of(path: &Path) -> Option<Drive> {
     let existing = path.ancestors().find(|p| p.exists())?;
+    let resolved = if cfg!(windows) { existing.to_path_buf() } else { real_path(existing) };
+    let target = resolved.as_path();
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let disk = disks
         .iter()
-        .filter(|d| storage_move::is_within(existing, d.mount_point()))
+        .filter(|d| storage_move::is_within(target, d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())?;
     let mount = disk.mount_point().to_path_buf();
     // On a Mac the data volume is mounted below / (System/Volumes/Data) and
     // the home folder reads as "/"; both are the system drive.
     let system = storage_move::same_volume(&mount, &system_mount())
-        || (cfg!(target_os = "macos") && storage_move::same_volume(existing, &crate::os_paths::home()));
+        || (cfg!(target_os = "macos") && storage_move::same_volume(target, &crate::os_paths::home()));
     Some(Drive { mount: mount.to_string_lossy().to_string(), free: disk.available_space(), total: disk.total_space(), system })
 }
 
@@ -1570,5 +1574,20 @@ mod tests {
         assert_eq!(planned[0].id, "mlx:mesh3d-sf3d");
         assert_eq!(planned[0].group, "mlxModels");
         assert_eq!(PathBuf::from(&planned[0].to), root.join("Models").join("mesh3d-sf3d"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drive_of_resolves_symlinks_to_real_target_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_target = tmp.path().join("external").join("loras");
+        std::fs::create_dir_all(&real_target).unwrap();
+        let link_dir = tmp.path().join("app-support-link");
+        std::os::unix::fs::symlink(&real_target, &link_dir).unwrap();
+
+        let direct = drive_of(&real_target).expect("drive_of resolves real target");
+        let via_link = drive_of(&link_dir.join("future-model.safetensors")).expect("drive_of resolves through symlink");
+        assert_eq!(via_link.mount, direct.mount);
+        assert_eq!(via_link.system, direct.system);
     }
 }
