@@ -118,50 +118,32 @@ export function placeRowParts(row: PlaceRow): string {
 }
 
 /**
- * The places of a Mac as rows. The stores of the MLX engines that lie side by
- * side in one folder (the models folder, `<folder>/Models/<store>`) read as
- * one row with that folder, and when the LU Engine's models are that folder
- * too, as one row with them. A store that still lives somewhere else (its old
- * folder still holds its files) keeps a row of its own with its own path.
- * Only paths the backend returned are shown; none is made up here.
+ * Combine sibling MLX stores only when the view also lists their actual Models
+ * folder. In a media view every row must retain the place ID for the displayed
+ * path, so its Finder button opens exactly that folder.
  */
 export function macPlaceRows(places: readonly Place[], modelsRoot?: string | null): PlaceRow[] {
-  const mlx = places.filter((p) => p.id.startsWith('mlx:'))
-  let anchor = modelsRoot ? trimSep(modelsRoot) : ''
-  if (!anchor && mlx.length > 1) {
-    const first = parentOf(mlx[0].path)
-    if (first && mlx.every((p) => parentOf(p.path) === first)) anchor = first
-  }
-  const unified = anchor ? mlx.filter((p) => parentOf(p.path) === anchor) : []
-  const collapse = unified.length >= 2
-  const unifiedIds = new Set(collapse ? unified.map((p) => p.id) : [])
   const lu = places.find((p) => p.id === 'models')
-  const intoLu = collapse && !!lu && trimSep(lu.path) === anchor
-  const mlxParts = unified.map((p) => MLX_PART[p.id] ?? placeLabel(p.id))
+  const anchor = trimSep(modelsRoot ?? lu?.path ?? '')
+  const unified = lu && trimSep(lu.path) === anchor
+    ? places.filter((p) => p.id.startsWith('mlx:') && parentOf(p.path) === anchor)
+    : []
 
-  const rows: PlaceRow[] = []
-  let unifiedPlaced = false
-  for (const p of places) {
-    if (unifiedIds.has(p.id)) {
-      if (unifiedPlaced || intoLu) continue
-      unifiedPlaced = true
-      rows.push({ key: 'mlx', label: 'Apple MLX models and LoRAs', path: anchor, drive: p.drive, ids: unified.map((u) => u.id), parts: mlxParts })
-      continue
-    }
-    if (intoLu && p.id === 'models') {
-      rows.push({
-        key: 'models',
+  const unifiedIds = new Set(unified.length >= 2 ? unified.map((p) => p.id) : [])
+  return places.flatMap((p): PlaceRow[] => {
+    if (unifiedIds.has(p.id)) return []
+    if (p === lu && unifiedIds.size > 0) {
+      return [{
+        key: p.id,
         label: 'Models (LU Engine and Apple MLX)',
         path: p.path,
         drive: p.drive,
-        ids: ['models', ...unified.map((u) => u.id)],
-        parts: ['LU Engine models', ...mlxParts],
-      })
-      continue
+        ids: [p.id, ...unified.map((u) => u.id)],
+        parts: ['LU Engine models', ...unified.map((u) => MLX_PART[u.id] ?? placeLabel(u.id))],
+      }]
     }
-    rows.push({ key: p.id, label: placeLabel(p.id), path: p.path, drive: p.drive, ids: [p.id], parts: [] })
-  }
-  return rows
+    return [{ key: p.id, label: placeLabel(p.id), path: p.path, drive: p.drive, ids: [p.id], parts: [] }]
+  })
 }
 
 /** The place with this id, or null. */

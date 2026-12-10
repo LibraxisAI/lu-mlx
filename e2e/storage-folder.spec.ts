@@ -158,6 +158,7 @@ test('macOS Storage folder: unifies MLX stores + Gallery, opens Finder places, a
           places: [
             { id: 'models', path: modelsRoot ?? '/Users/tester/Library/Application Support/lu-labs/models', drive: modelsRoot ? ext : sys },
             { id: 'mlx:mflux', path: modelsRoot ? `${modelsRoot}/mflux` : '/Users/tester/Library/Application Support/lu-labs/mlx/mflux', drive: modelsRoot ? ext : sys },
+            { id: 'mlx:hf-home', path: modelsRoot ? `${modelsRoot}/hf-home` : '/Users/tester/Library/Application Support/lu-labs/mlx/hf-home', drive: modelsRoot ? ext : sys },
             { id: 'mlx:mlx-video', path: modelsRoot ? `${modelsRoot}/mlx-video` : '/Users/tester/Library/Application Support/lu-labs/mlx-video/models', drive: modelsRoot ? ext : sys },
             { id: 'mlx:loras', path: modelsRoot ? `${modelsRoot}/loras` : '/Users/tester/Library/Application Support/lu-labs/loras', drive: modelsRoot ? ext : sys },
             { id: 'gallery', path: modelsRoot ? '/Volumes/External/LU/Gallery' : '/Users/tester/Library/Application Support/lu-labs', drive: modelsRoot ? ext : sys },
@@ -229,4 +230,28 @@ test('macOS Storage folder: unifies MLX stores + Gallery, opens Finder places, a
   await expect(report).toContainText('Apple MLX models and LoRAs: 8 files moved (22.0 GB).')
   await expect(page.getByLabel('Models folder')).toHaveValue('/Volumes/External/LU/Models')
   await expect(page.getByTestId('models-root-synced')).toContainText('Set together with the storage folder above.')
+
+  const grouped = row.getByTestId('storage-places').locator('[data-place~="models"]')
+  await expect(grouped.getByText('/Volumes/External/LU/Models', { exact: true })).toBeVisible()
+  await grouped.getByRole('button', { name: /Open.*in Finder/ }).click()
+
+  await page.getByRole('banner').getByRole('button', { name: 'Models', exact: true }).click()
+  await page.locator('aside:has(+ [data-testid="models-pane"])').getByRole('button', { name: /^Image/ }).click()
+  await page.getByRole('button', { name: /^Installed/ }).click()
+  const storageBar = page.getByTestId('mac-storage-bar')
+  for (const [id, dir] of [['mlx:mflux', 'mflux'], ['mlx:hf-home', 'hf-home']]) {
+    const place = storageBar.locator(`[data-place="${id}"]`)
+    await expect(place.getByText(`/Volumes/External/LU/Models/${dir}`, { exact: true })).toBeVisible()
+    await place.getByRole('button', { name: /^Open folder/ }).click()
+  }
+
+  const opened = await page.evaluate(() =>
+    (window as unknown as { __macStorageCalls: Array<{ cmd: string; args: unknown }> })
+      .__macStorageCalls.filter(({ cmd }) => cmd === 'mlx_loras_open_folder').map(({ args }) => args),
+  )
+  expect(opened.slice(-3)).toEqual([
+    { args: { placeId: 'models' } },
+    { args: { placeId: 'mlx:mflux' } },
+    { args: { placeId: 'mlx:hf-home' } },
+  ])
 })

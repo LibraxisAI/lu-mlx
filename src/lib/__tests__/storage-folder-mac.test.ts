@@ -51,6 +51,18 @@ describe('macOS MLX storage labels and row collapsing', () => {
     expect(placeRowParts(rows[0])).toContain('LoRAs')
   })
 
+  it('retains each media folder and its Finder place ID without the Models row', () => {
+    const modelsRoot = '/Volumes/Studio/LU/Models'
+    const places: Place[] = [
+      { id: 'mlx:mflux', path: `${modelsRoot}/mflux`, drive: EXT },
+      { id: 'mlx:hf-home', path: `${modelsRoot}/hf-home`, drive: EXT },
+    ]
+    expect(macPlaceRows(places, modelsRoot).map((row) => [row.path, row.ids])).toEqual([
+      [`${modelsRoot}/mflux`, ['mlx:mflux']],
+      [`${modelsRoot}/hf-home`, ['mlx:hf-home']],
+    ])
+  })
+
   it('retains unknown groups in groupsOf and keeps Windows/Linux output byte-identical when mac=false', () => {
     const extraItem = {
       id: 'future:weights',

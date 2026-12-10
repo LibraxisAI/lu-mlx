@@ -97,8 +97,7 @@ export function MlxMediaSettings() {
     revealStorageSection()
   }
 
-  // The stores of the MLX engines and the gallery, as Settings → Storage has
-  // them. Side by side in the models folder they read as one row.
+  // List the active MLX and gallery folders, each with its own Finder action.
   const allPlaces = Array.isArray(storage.status?.places) ? storage.status.places : []
   const storagePlaces = allPlaces.filter((p) => p.id.startsWith('mlx:') || p.id === 'gallery')
   const storageRows = storagePlaces.length > 0 ? macPlaceRows(storagePlaces, storage.status?.modelsRoot) : []
