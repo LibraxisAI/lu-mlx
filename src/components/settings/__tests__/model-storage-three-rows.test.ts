@@ -20,7 +20,7 @@ import type { ImportCandidate, ScannedDir } from '../../../api/engine'
 
 let dirs: ScannedDir[] = []
 let importCandidates: ImportCandidate[] = []
-const importLocalModelMock = vi.fn(async () => '/Users/dev/models/linked.gguf')
+const importLocalModelMock = vi.fn<typeof import('../../../api/engine').importLocalModel>().mockResolvedValue(undefined)
 let lmstudio: { installed: boolean; path: string | null } = { installed: false, path: null }
 let onMac = false
 
@@ -30,7 +30,7 @@ vi.mock('../../../api/engine', async () => {
     ...actual,
     listBundledModels: vi.fn(async () => []),
     listImportableModels: vi.fn(async () => importCandidates),
-    importLocalModel: (...args: Parameters<typeof actual.importLocalModel>) => importLocalModelMock(...args),
+    importLocalModel: importLocalModelMock,
     lastCustomScanDir: () => null,
     lastScanDirs: () => dirs,
   }

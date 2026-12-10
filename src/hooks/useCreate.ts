@@ -2042,7 +2042,7 @@ export function useCreate() {
       setError('Please add an image to remove its background.')
       return
     }
-    if (intent === 'eraser' && !maskFilename) {
+    if (intent === 'eraser' && !mask) {
       setError('Please paint a mask over what to erase.')
       return
     }
