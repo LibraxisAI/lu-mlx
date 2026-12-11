@@ -17,11 +17,8 @@
 # and `scripts/ci-tauri-build.sh` stay keyless. This script exports Apple env
 # only for the local macOS operator lanes.
 #
-# Updater minisign (TAURI_SIGNING_PRIVATE_KEY) is a different key from Apple
-# notarization. The overlay src-tauri/tauri.release.conf.json is passed only
-# when that key is present — the same split as .github/workflows/release.yml
-# vs scripts/ci-tauri-build.sh. A missing updater key must not fail a
-# Developer ID / notarized DMG that Gatekeeper cares about.
+# The macOS fork ships a notarized .app and DMG with no upstream updater.
+# Apple signing and notarization still use the same operator credentials.
 #
 # Usage:
 #   ./scripts/macos-release.sh                 # signed + notarized .app + .dmg
@@ -125,15 +122,8 @@ TAURI_ARGS+=(--ci)
 # Tauri's bundle_dmg.sh needs bundle.macOS.dmg.background (icons/dmg-background.png)
 # when dmg is bundled; its Finder AppleScript step can also fail headless.
 TAURI_ARGS+=(--bundles app)
-# Updater artifacts only in the lane that actually holds the minisign key.
-# Baking createUpdaterArtifacts into tauri.conf.json is the v2.6.7 defect
-# ci-tauri-build.sh exists to catch.
-if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-    TAURI_ARGS+=(--config src-tauri/tauri.release.conf.json)
-    UPDATER_OVERLAY=yes
-else
-    UPDATER_OVERLAY=no
-fi
+# macOS bundle has no updater overlay.
+UPDATER_OVERLAY=no
 
 print_plan() {
     local id kind mode

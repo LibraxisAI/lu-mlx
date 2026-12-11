@@ -28,7 +28,6 @@
     },
     "shell:allow-stdin-write",
     "shell:allow-kill",
-    "shell:allow-open",
-    "updater:default"
+    "shell:allow-open"
   ]
 }

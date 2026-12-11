@@ -672,7 +672,7 @@ pub fn run() {
     // phone, locallyuncensored://open-model on the desktop (hf_link.rs).
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     // Updates of a phone app come through the store.
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     // Only the stop shortcut of computer use, registered from Rust while a
     // session runs. The interface gets no permission for this plugin. A phone
