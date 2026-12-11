@@ -2,7 +2,9 @@
 
 <img src="logos/LU-monogram-bw.png" alt="Locally Uncensored" width="80">
 
-# Locally Uncensored
+# oh-my-lu
+
+oh-my-lu is a LibraxisAI product fork of [Locally Uncensored](https://github.com/PurpleDoubleD/locally-uncensored), distributed under [AGPL-3.0](LICENSE). The badges, demo, and downloads below refer to the upstream project.
 
 **The all-in-one local AI studio for your desktop. Chat, images, video and a coding agent in one app. Install it, pick a model, go.**
 
