@@ -159,6 +159,7 @@ fn read_picked_backup(source: &Path) -> Option<String> {
     pick_backup(
         backup_candidates(source)
             .into_iter()
+            .filter(|p| !p.is_symlink())
             .filter_map(|p| std::fs::read_to_string(p).ok()),
     )
 }
@@ -346,7 +347,9 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
 // A marker or even a damaged/rotated backup belongs to the fork. Never
 // substitute the upstream profile for a fork that needs recovery.
 fn fresh_profile(dest: &Path) -> bool {
-    !dest.join("onboarding_done").exists()
+    !dest.is_symlink()
+        && !dest.parent().is_some_and(Path::is_symlink)
+        && !dest.join("onboarding_done").exists()
         && !dest.join(RAG_BACKUP).exists()
         && !backup_candidates(dest).iter().any(|p| p.exists())
 }
@@ -416,7 +419,7 @@ fn live_fork_persistent() -> Result<PathBuf, String> {
     crate::commands::system::persistent_dir()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn probe_first_launch_import() -> Result<Value, String> {
     #[cfg(all(not(test), desktop, target_os = "macos"))]
     {
@@ -436,7 +439,7 @@ pub fn probe_first_launch_import() -> Result<Value, String> {
         }
         let probe = probe_persistent(&source);
         return Ok(json!({
-            "available": probe.available || (source.is_dir() && upstream_config()?.is_file()),
+            "available": probe.available || (source.parent().is_some_and(Path::is_dir) && upstream_config()?.is_file()),
             "storeBackup": probe.store_backup,
             "ragChunks": probe.rag_chunks,
             "attachments": probe.attachments,
@@ -458,7 +461,7 @@ pub fn probe_first_launch_import() -> Result<Value, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_first_launch_profile() -> Result<Value, String> {
     #[cfg(all(not(test), desktop, target_os = "macos"))]
     {
