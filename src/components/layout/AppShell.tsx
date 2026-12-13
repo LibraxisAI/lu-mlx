@@ -41,6 +41,7 @@ import { detectLocalBackends, type DetectedBackend } from '../../lib/backend-det
 import { whenRunsIdle } from '../../lib/run-idle'
 import { backendCall, isTauri } from '../../api/backend'
 import { idbStorage, hasReadableItem } from '../../lib/idbStorage'
+import { restoredSettings } from '../../lib/first-launch-import'
 import { recoverChatsFromBackup } from '../../lib/chat-backup-recovery'
 import { STORE_KEYS, IDB_STORE_KEYS, backupStoresIfChanged, flushSyncStoreBackup } from '../../lib/store-backup'
 import { idbKeysToRestore, mayReloadForIdbRestore } from '../../lib/idb-restore'
@@ -535,7 +536,7 @@ export function AppShell() {
                     if (IDB_STORE_KEYS.has(key)) {
                       await Promise.resolve(idbStorage.setItem(key, value))
                     } else {
-                      localStorage.setItem(key, value)
+                      localStorage.setItem(key, key === 'chat-settings' ? restoredSettings(value, markerExists) : value)
                     }
                     restored++
                   } catch { /* skip this key, keep restoring the rest */ }
@@ -565,7 +566,8 @@ export function AppShell() {
                   }
                 } catch { /* best-effort */ }
                 localStorage.setItem('lu-restore-complete', '1')
-                resolveRestoreDecided()
+                // Only the reloaded webview has hydrated the restored stores.
+                // Keep this window's stale in-memory snapshot behind the barrier.
                 window.location.reload()
                 return
               }

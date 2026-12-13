@@ -81,6 +81,15 @@ async function treeForThisWindow(): Promise<ReactNode> {
     return <OnboardingWindow />
   }
 
+  if (hostWindow === 'main') {
+    const { isMacOS } = await import('./lib/device-kind')
+    if (isMacOS()) {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { importFirstLaunchProfile } = await import('./lib/first-launch-import')
+      await importFirstLaunchProfile(invoke).catch((error) => console.warn('[LU] Profile import failed', error))
+    }
+  }
+
   // Das Hauptfenster wartet, solange das Onboarding drüben läuft — und zwar
   // VOR dem ersten Store-Import, damit es nachher frisch aus localStorage
   // liest, was der Assistent geschrieben hat. Ohne Onboarding-Fenster löst

@@ -41,7 +41,7 @@ pub mod engine_sanity;
 // where that engine runs.
 pub mod engine_token;
 pub mod filesystem;
-// The macOS product fork's opt-in import of the upstream profile. Desktop
+// The macOS product fork's first-launch import of the upstream profile. Desktop
 // only: a phone has no upstream profile beside it.
 #[cfg(desktop)]
 pub mod first_launch_import;

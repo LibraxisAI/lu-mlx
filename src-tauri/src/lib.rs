@@ -1012,7 +1012,7 @@ pub fn run() {
             commands::system::chat_backup_reveal,
             commands::system::backup_rag_chunks,
             commands::system::restore_rag_chunks,
-            // macOS product fork: a one-time, opt-in copy of the sanitized
+            // macOS product fork: a one-time copy of the sanitized
             // upstream store backup + referenced attachments into the fork's
             // own folders (first_launch_import.rs). Elsewhere both answer
             // "not available"; the upstream profile is never written.

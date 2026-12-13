@@ -61,6 +61,7 @@ const SCRUB_SETTING_FIELDS: &[&str] = &[
 ];
 
 pub const INCLUDE_DISCLOSURE: &[&str] = &[
+    "Existing model and storage folder paths, when unset in the fork",
     "Conversations, chat look, and referenced local attachments",
     "Preferences restore already reads (theme, UI, models list, downloads metadata, gallery, RAG chunks)",
     "The durable store_backup.json snapshot (sanitized) that restore_stores hydrates",
@@ -72,7 +73,7 @@ pub const EXCLUDE_DISCLOSURE: &[&str] = &[
     "MCP servers and their environment, shell permissions, command rules, computer-control grants",
     "Remote pairing and mobile remote state",
     "Onboarding completion marker (the fork wizard still runs)",
-    "Models, caches, WebKit data, logs, config.json, and the agent workspace",
+    "Models, caches, WebKit data, logs, other config.json fields, and the agent workspace",
 ];
 
 const STORE_BACKUP: &str = "store_backup.json";
@@ -342,6 +343,64 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     a == b || a.starts_with(&b) || b.starts_with(&a)
 }
 
+// A marker or even a damaged/rotated backup belongs to the fork. Never
+// substitute the upstream profile for a fork that needs recovery.
+fn fresh_profile(dest: &Path) -> bool {
+    !dest.join("onboarding_done").exists()
+        && !dest.join(RAG_BACKUP).exists()
+        && !backup_candidates(dest).iter().any(|p| p.exists())
+}
+
+/// Carry pointers to existing storage only. Never copy a config wholesale
+/// (it may contain credentials), create missing roots or follow config links.
+fn import_roots(source: &Path, dest: &Path) -> Result<Vec<String>, String> {
+    use crate::commands::storage::{MODELS_ROOT_KEY, STORAGE_ROOT_KEY};
+    let parent = dest.parent().ok_or("Missing config directory")?;
+    let upstream = source.parent().ok_or("Missing upstream config directory")?;
+    if source.is_symlink() || upstream.is_symlink() || parent.is_symlink()
+        || dest.is_symlink() || paths_overlap(upstream, parent)
+    {
+        return Err("Refusing linked or overlapping configuration paths".into());
+    }
+    if !source.is_file() {
+        return Ok(vec![]);
+    }
+    let read = |file: &Path| -> Result<Map<String, Value>, String> {
+        let bytes = std::fs::read(file).map_err(|e| os_error::english(&e))?;
+        serde_json::from_slice(&bytes).map_err(|_| "Cannot merge invalid config.json".into())
+    };
+    let old = read(source)?;
+    let existing = dest.exists();
+    let mut config = if existing { read(dest)? } else { Map::new() };
+    let mut copied = Vec::new();
+    for key in [MODELS_ROOT_KEY, STORAGE_ROOT_KEY] {
+        if config.get(key).is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(|s| s.trim().is_empty())) {
+            continue;
+        }
+        let Some(root) = old.get(key).and_then(Value::as_str).map(str::trim) else { continue };
+        let path = Path::new(root);
+        if path.is_absolute() && path.is_dir() {
+            config.insert(key.into(), json!(root));
+            copied.push(format!("config.json/{key}"));
+        }
+    }
+    if !copied.is_empty() {
+        std::fs::create_dir_all(parent).map_err(|e| os_error::english(&e))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| os_error::english(&e))?;
+        serde_json::to_writer_pretty(&mut tmp, &config).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| os_error::english(&e))?;
+        if existing { tmp.persist(dest) } else { tmp.persist_noclobber(dest) }
+            .map_err(|e| os_error::english(&e.error))?;
+    }
+    Ok(copied)
+}
+
+#[cfg(all(not(test), desktop, target_os = "macos"))]
+fn upstream_config() -> Result<PathBuf, String> {
+    Ok(dirs::config_dir().ok_or("No macOS configuration directory")?
+        .join(crate::app_identity::UPSTREAM_APP_CONFIG_DIR).join("config.json"))
+}
+
 /// Live upstream stores directory. Compiled only into the packaged macOS
 /// app — tests never resolve the host profile.
 #[cfg(all(not(test), desktop, target_os = "macos"))]
@@ -372,9 +431,12 @@ pub fn probe_first_launch_import() -> Result<Value, String> {
                 "keychainService": KEYCHAIN_SERVICE,
             }));
         }
+        if !fresh_profile(&dest) {
+            return Ok(json!({ "available": false, "reason": "existing fork profile" }));
+        }
         let probe = probe_persistent(&source);
         return Ok(json!({
-            "available": probe.available,
+            "available": probe.available || (source.is_dir() && upstream_config()?.is_file()),
             "storeBackup": probe.store_backup,
             "ragChunks": probe.rag_chunks,
             "attachments": probe.attachments,
@@ -402,7 +464,18 @@ pub fn import_first_launch_profile() -> Result<Value, String> {
     {
         let source = live_upstream_persistent();
         let dest = live_fork_persistent()?;
-        let report = import_between(&source, &dest)?;
+        let mut report = ImportReport::default();
+        if fresh_profile(&dest) {
+            match import_roots(&upstream_config()?, &crate::os_paths::app_config_json()) {
+                Ok(keys) => report.copied.extend(keys),
+                Err(why) => report.refused.push(format!("config.json: {why}")),
+            }
+            let stores = import_between(&source, &dest)?;
+            report.copied.extend(stores.copied);
+            report.skipped.extend(stores.skipped);
+            report.refused.extend(stores.refused);
+            report.excluded_keys = stores.excluded_keys;
+        }
         return Ok(json!({
             "copied": report.copied,
             "skipped": report.skipped,
@@ -512,6 +585,59 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn only_existing_roots_travel_and_existing_fork_choices_win() {
+        let tmp = scratch();
+        let base = tmp.path();
+        let source = base.join("old/config.json");
+        let dest = base.join("new/config.json");
+        let models = base.join("Models");
+        let storage = base.join("Storage");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::create_dir_all(&storage).unwrap();
+        write(&source, &json!({"models_root":models,"storage_root":storage,"secret":"omit"}).to_string());
+        let before = fingerprint(&base.join("old"));
+        assert_eq!(import_roots(&source, &dest).unwrap().len(), 2);
+        let got = || serde_json::from_slice::<Value>(&std::fs::read(&dest).unwrap()).unwrap();
+        assert_eq!(got(), json!({"models_root":models,"storage_root":storage}));
+        assert!(import_roots(&source, &dest).unwrap().is_empty());
+        write(&dest, r#"{"models_root":"/workspace/custom","other":42}"#);
+        assert_eq!(import_roots(&source, &dest).unwrap(), ["config.json/storage_root"]);
+        assert_eq!(got(), json!({"models_root":"/workspace/custom","storage_root":storage,"other":42}));
+        assert_eq!(fingerprint(&base.join("old")), before);
+    }
+
+    #[test]
+    fn missing_relative_or_file_roots_and_unreadable_fork_config_are_safe() {
+        let tmp = scratch();
+        let source = tmp.path().join("old/config.json");
+        let dest = tmp.path().join("fork/config.json");
+        for bad in [tmp.path().join("gone"), source.clone(), ".".into()] {
+            write(&source, &json!({"models_root":bad,"storage_root":bad}).to_string());
+            assert!(import_roots(&source, &dest).unwrap().is_empty());
+            assert!(!dest.exists());
+        }
+        write(&dest, "{");
+        assert!(import_roots(&source, &dest).is_err());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{");
+        assert!(fresh_profile(tmp.path()));
+        write(&tmp.path().join("store_backup.1.json"), "damaged");
+        assert!(!fresh_profile(tmp.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fork_config_link_cannot_write_upstream() {
+        let tmp = scratch();
+        let source = tmp.path().join("old/config.json");
+        let dest = tmp.path().join("fork/config.json");
+        write(&source, "{}");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&source, &dest).unwrap();
+        assert!(import_roots(&source, &dest).is_err());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), "{}");
     }
 
     #[test]
