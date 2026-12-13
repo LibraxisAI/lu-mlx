@@ -103,7 +103,7 @@ test.describe('a Mac', () => {
     await openSettings(page)
     const body = await openSection(page, 'Privacy')
     await expect(body.getByTestId('data-folder-path')).toHaveText('/Users/ada/Library/Application Support/lu-labs')
-    await expect(body.getByTestId('data-folder-models')).toHaveText('Locally Uncensored/models')
+    await expect(body.getByTestId('data-folder-models')).toHaveText('Oh My LU/models')
     await expect(body).not.toContainText('%APPDATA%')
     await expect(body).not.toContainText('on Windows')
   })
