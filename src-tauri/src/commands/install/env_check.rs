@@ -2852,7 +2852,7 @@ mod start_tests {
              version = types.SimpleNamespace(hip=None, cuda=\"13.2\")\n\
              def _boom():\n\
              \x20   sys.stderr.write(\"Segmentation fault in libcuda.so.1\\n\"); sys.stderr.flush()\n\
-             \x20   os.kill(os.getpid(), signal.SIGSEGV)\n\
+             \x20   os.kill(os.getpid(), signal.SIGKILL if sys.platform == 'darwin' else signal.SIGSEGV)\n\
              cuda = types.SimpleNamespace(is_available=_boom)\n",
         )
         .expect("fake torch");
@@ -2865,9 +2865,17 @@ mod start_tests {
         assert!(!probe.finished && probe.failure.is_none(), "{probe:?}");
         assert_eq!(probe.stage.as_deref(), Some("available"), "{probe:?}");
         let exit = run.exit.clone().expect("a killed probe has an exit to name");
+        // Exercise real process death without summoning CrashReporter on macOS.
+        // Feed the original signal through the same formatter and classifier.
+        #[cfg(target_os = "macos")]
+        let exit = {
+            use std::os::unix::process::ExitStatusExt;
+            assert!(exit.contains("SIGKILL"), "{exit}");
+            describe_exit(&std::process::ExitStatus::from_raw(11)).unwrap()
+        };
         assert!(exit.contains("signal 11") && exit.contains("SIGSEGV"), "{exit}");
         let cause = real_error_line("", &run.stderr);
-        match runtime_death(&probe, run.exit.as_deref(), cause.as_deref()) {
+        match runtime_death(&probe, Some(&exit), cause.as_deref()) {
             Some(RuntimeDeath::InCardCheck(detail)) => {
                 assert!(detail.contains("asked the driver whether there is a card"), "{detail}");
                 assert!(detail.contains("SIGSEGV"), "{detail}");

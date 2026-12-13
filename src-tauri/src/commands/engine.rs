@@ -10528,13 +10528,21 @@ program_source:1571:27: note: subexpression not valid in a constant expression
     fn c1rrus_mid_answer_death_names_its_signal_and_its_last_lines() {
         // The c1rrus case: ROCm, the engine gone mid-answer. Before 3.1.0 the
         // log said "the sidecar is gone" and nothing else.
-        let mut slot = dying_engine(
-            "echo 'srv  update_slots: decoding' >&2; \
+        let script = "echo 'srv  update_slots: decoding' >&2; \
              echo 'ggml_cuda_compute_forward: ROCm error: out of memory' >&2; \
-             kill -ABRT $$",
-            false,
-        );
+             kill -ABRT $$";
+        // Keep real reaping and stderr capture, without a CrashReporter dialog.
+        #[cfg(target_os = "macos")]
+        let script = &script.replace("-ABRT", "-KILL");
+        let mut slot = dying_engine(script, false);
         let (port, exit) = reaped_sidecar_port(&mut slot).expect("reaped");
+        #[cfg(target_os = "macos")]
+        let exit = {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(exit.signal, Some(9));
+            let status = std::process::ExitStatus::from_raw(6);
+            SidecarExit { signal: unix_exit_signal(&status), code: status.code(), ..exit }
+        };
         assert_eq!(port, DEFAULT_ENGINE_PORT);
         assert_eq!(exit.signal, Some(6), "{exit:?}");
         assert_eq!(exit.code, None);
