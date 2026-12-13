@@ -1012,6 +1012,14 @@ pub fn run() {
             commands::system::chat_backup_reveal,
             commands::system::backup_rag_chunks,
             commands::system::restore_rag_chunks,
+            // macOS product fork: a one-time, opt-in copy of the sanitized
+            // upstream store backup + referenced attachments into the fork's
+            // own folders (first_launch_import.rs). Elsewhere both answer
+            // "not available"; the upstream profile is never written.
+            #[cfg(desktop)]
+            commands::first_launch_import::probe_first_launch_import,
+            #[cfg(desktop)]
+            commands::first_launch_import::import_first_launch_profile,
             commands::system::exit_app,
             commands::system::restart_after_update,
             // Who owns this copy of LU (the updater plugin never asks)
@@ -2481,6 +2489,17 @@ mod log_file_tests {
             "commands::install_method_cmd::install_method",
             "commands::self_migrate_cmd::self_migrate_stage",
             "commands::self_migrate_cmd::self_migrate_finish",
+        ] {
+            assert!(SRC.contains(cmd), "{cmd} is not in generate_handler!");
+        }
+    }
+
+    #[test]
+    fn the_first_launch_import_is_reachable() {
+        // concat! so that these lines cannot be their own match.
+        for cmd in [
+            concat!("commands::first_launch_import::probe_first_launch_import", ","),
+            concat!("commands::first_launch_import::import_first_launch_profile", ","),
         ] {
             assert!(SRC.contains(cmd), "{cmd} is not in generate_handler!");
         }

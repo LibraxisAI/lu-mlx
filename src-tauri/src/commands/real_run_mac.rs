@@ -77,7 +77,7 @@ fn on() -> bool {
             data.display()
         ),
         None => assert!(
-            data.ends_with("Library/Application Support/lu-labs"),
+            data.ends_with(std::path::Path::new("Library/Application Support").join(crate::app_identity::APP_DIR)),
             "the real run is not looking at the app's data folder: {}",
             data.display()
         ),

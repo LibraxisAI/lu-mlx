@@ -559,6 +559,10 @@ mod tests {
         assert!(!migrates_itself(kind, probes.exe_dir_writable));
     }
 
+    // The AppImage layout is Linux's, under the upstream APP_CONFIG_DIR. The
+    // macOS product fork renames that folder and never self-migrates, so the
+    // literal Linux tree is only pinned where it is the real one.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_layout_is_the_users_own_tree() {
         let layout = Layout::at("/home/bob/.local/share");

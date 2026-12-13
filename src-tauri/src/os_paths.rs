@@ -375,8 +375,8 @@ pub(crate) mod test_storage {
 /// Windows: %LOCALAPPDATA%\<APP_DIR>\logs
 /// Linux:   ~/.local/share/<APP_DIR>/logs
 ///
-/// `<APP_DIR>` ist `lu-labs` in der echten App und trägt auf diesem Branch
-/// einen Suffix — siehe [`crate::app_identity`].
+/// `<APP_DIR>` ist `lu-labs` unter Linux/Windows und `oh-my-lu` in der
+/// macOS-Produktgabel — siehe [`crate::app_identity`].
 pub fn log_dir() -> PathBuf {
     data_dir().join("logs")
 }

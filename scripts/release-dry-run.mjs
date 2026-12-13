@@ -88,7 +88,11 @@ export function rewriteUpdater(conf, dryPubkey) {
   return { conf: next, receipt: { dryRunEndpoint: DRY_RUN_ENDPOINT, dryRunPubkey: pubkey, publicEndpoints, releasePubkey } }
 }
 
-const PHONE_OVERLAYS = new Set(['tauri.android.conf.json', 'tauri.ios.conf.json'])
+// Overlays that may take the updater out with `null`: the two phone files,
+// and the macOS product fork (oh-my-lu), which ships without the upstream
+// updater feed (its own bundle id, no plugin registered on macOS). release.yml
+// builds Linux and Windows only, so none of these is read by a dry run build.
+const NULL_UPDATER_OVERLAYS = new Set(['tauri.android.conf.json', 'tauri.ios.conf.json', 'tauri.macos.conf.json'])
 
 function cmdRewriteUpdater(pubkeyFile, receiptFile) {
   if (!pubkeyFile || !receiptFile) fail('usage: rewrite-updater <pubkey-file> <receipt-file>')
@@ -101,9 +105,9 @@ function cmdRewriteUpdater(pubkeyFile, receiptFile) {
   for (const name of readdirSync(confDir)) {
     if (!/^tauri\..+\.conf\.json$/.test(name)) continue
     const updater = readJson(join(confDir, name))?.plugins?.updater
-    // The two phone files take the updater out of a phone build (`null`). No
-    // desktop build reads them, and `null` names no address.
-    if (updater === null && PHONE_OVERLAYS.has(name)) continue
+    // The phone files and the macOS fork take the updater out (`null`). No
+    // dry run build reads them, and `null` names no address.
+    if (updater === null && NULL_UPDATER_OVERLAYS.has(name)) continue
     if (updater !== undefined) {
       fail(`src-tauri/${name} sets plugins.updater; it would override the dry run endpoint`)
     }

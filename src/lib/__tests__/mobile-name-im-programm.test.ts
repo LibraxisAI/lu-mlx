@@ -117,6 +117,48 @@ const ALLOWED: Allowed[] = [
     grund: 'Dienstname im Schluesselbund von Windows und macOS. Aendern verwaist gespeicherte Schluessel. Das Handy hat einen eigenen Speicher im Plugin.',
   },
   {
+    file: WORDING_FILE,
+    has: 'pub const UPSTREAM_APP_CONFIG_DIR: &str = "locally-uncensored";',
+    klasse: 'd',
+    grund: 'Upstream-Namen fuer den einmaligen Import der macOS-Produktgabel (oh-my-lu, 2026-12): Quelle, aus der gelesen wird, nie Ziel. Unter cfg(not(mobile)), im Handy-Bau nicht uebersetzt.',
+  },
+  {
+    file: WORDING_FILE,
+    has: 'pub const UPSTREAM_APP_DISPLAY_DIR: &str = "Locally Uncensored";',
+    klasse: 'd',
+    grund: 'Upstream-Namen fuer den einmaligen Import der macOS-Produktgabel (oh-my-lu, 2026-12): Quelle, aus der gelesen wird, nie Ziel. Unter cfg(not(mobile)), im Handy-Bau nicht uebersetzt.',
+  },
+  {
+    file: WORDING_FILE,
+    has: 'pub const UPSTREAM_KEYCHAIN_SERVICE: &str = "com.locallyuncensored.providerkeys";',
+    klasse: 'd',
+    grund: 'Upstream-Namen fuer den einmaligen Import der macOS-Produktgabel (oh-my-lu, 2026-12): Quelle, aus der gelesen wird, nie Ziel. Unter cfg(not(mobile)), im Handy-Bau nicht uebersetzt.',
+  },
+  {
+    file: 'src-tauri/src/commands/first_launch_import.rs',
+    has: '"locally-uncensored-permissions",',
+    klasse: 'd',
+    grund: 'Store-Schluessel, die der Import der macOS-Produktgabel (first_launch_import.rs, 2026-12) bewusst NICHT mitnimmt. Modul unter cfg(desktop), am Handy nicht uebersetzt.',
+  },
+  {
+    file: 'src-tauri/src/commands/first_launch_import.rs',
+    has: '"locally-uncensored-command-rules",',
+    klasse: 'd',
+    grund: 'Store-Schluessel, die der Import der macOS-Produktgabel (first_launch_import.rs, 2026-12) bewusst NICHT mitnimmt. Modul unter cfg(desktop), am Handy nicht uebersetzt.',
+  },
+  {
+    file: 'src-tauri/src/commands/first_launch_import.rs',
+    has: '"locally-uncensored-mcp-servers",',
+    klasse: 'd',
+    grund: 'Store-Schluessel, die der Import der macOS-Produktgabel (first_launch_import.rs, 2026-12) bewusst NICHT mitnimmt. Modul unter cfg(desktop), am Handy nicht uebersetzt.',
+  },
+  {
+    file: 'src-tauri/src/commands/first_launch_import.rs',
+    has: '"locally-uncensored-computer",',
+    klasse: 'd',
+    grund: 'Store-Schluessel, die der Import der macOS-Produktgabel (first_launch_import.rs, 2026-12) bewusst NICHT mitnimmt. Modul unter cfg(desktop), am Handy nicht uebersetzt.',
+  },
+  {
     file: 'src-tauri/src/commands/engine.rs',
     has: 'Install Locally Uncensored to a shorter',
     klasse: 'd',
@@ -390,7 +432,9 @@ describe('die Tauri-Konfiguration eines Handy-Baus', () => {
     const desktopOnly = cargo.slice(cargo.indexOf(`[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`))
     expect(desktopOnly).toContain('tauri-plugin-updater')
     expect(cargo.match(/tauri-plugin-updater/g) ?? []).toHaveLength(1)
-    expect(read('src-tauri/src/lib.rs')).toMatch(/#\[cfg\(desktop\)\]\n\s*let builder = builder\.plugin\(tauri_plugin_updater::Builder::new\(\)\.build\(\)\);/)
+    // Desktop only, and not in the macOS product fork, which has no upstream
+    // updater feed (tauri.macos.conf.json: plugins.updater = null).
+    expect(read('src-tauri/src/lib.rs')).toMatch(/#\[cfg\(all\(desktop, not\(target_os = "macos"\)\)\)\]\n\s*let builder = builder\.plugin\(tauri_plugin_updater::Builder::new\(\)\.build\(\)\);/)
   })
 })
 

@@ -40,7 +40,11 @@ describe('die Kennung der iOS-App', () => {
   it('Android und der Desktop behalten ihre Kennung', () => {
     expect(json('src-tauri/tauri.android.conf.json').identifier).toBe('com.purpledoubled.locallyuncensored')
     expect(json('src-tauri/tauri.conf.json').identifier).toBe(ALT)
-    for (const name of ['tauri.macos.conf.json', 'tauri.windows.conf.json', 'tauri.linux.conf.json']) {
+    // macOS is the product fork (oh-my-lu) with a bundle id of its own, so it
+    // never shares WebKit storage, Keychain or TCC grants with an installed
+    // upstream app. Windows and Linux keep the base identifier.
+    expect(json('src-tauri/tauri.macos.conf.json').identifier).toBe('io.libraxis.oh-my-lu')
+    for (const name of ['tauri.windows.conf.json', 'tauri.linux.conf.json']) {
       expect(json(`src-tauri/${name}`).identifier, name).toBeUndefined()
     }
   })

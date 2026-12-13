@@ -72,13 +72,13 @@ describe('on a Mac', () => {
     render(<p><DataFolderWhere /></p>)
     expect(screen.getByTestId('data-folder-path').textContent).toBe(MAC_DATA_FOLDER_FALLBACK)
     await waitFor(() => expect(backendCall).toHaveBeenCalled())
-    expect(screen.getByTestId('data-folder-path').textContent).toBe('~/Library/Application Support/lu-labs')
+    expect(screen.getByTestId('data-folder-path').textContent).toBe('~/Library/Application Support/oh-my-lu')
   })
 
   it('names the second folder the chat models are in, and does not say nothing else is written', () => {
     const { container } = render(<p><DataFolderAfterword /></p>)
-    expect(screen.getByTestId('data-folder-models').textContent).toBe('Locally Uncensored/models')
-    expect(container.textContent).toBe('Back up the folder, move it between machines, or delete it. Downloaded chat models are kept beside it, in Locally Uncensored/models.')
+    expect(screen.getByTestId('data-folder-models').textContent).toBe('Oh My LU/models')
+    expect(container.textContent).toBe('Back up the folder, move it between machines, or delete it. Downloaded chat models are kept beside it, in Oh My LU/models.')
     expect(container.textContent).not.toContain('LU writes nothing else')
   })
 })
@@ -128,6 +128,12 @@ describe('the folders named are the ones the backend builds', () => {
     expect(rust('commands/system.rs')).toMatch(/std::env::var\("APPDATA"\)[\s\S]{0,200}join\(crate::app_identity::APP_DISPLAY_DIR\)/)
     expect(rust('os_paths.rs')).toMatch(/pub fn builtin_models_dir\(\) -> PathBuf \{\s*dirs::data_dir\(\)[\s\S]{0,80}\.join\(APP_DISPLAY_DIR\)\s*\.join\("models"\)/)
     expect(rust('app_identity.rs')).toContain('pub const APP_DISPLAY_DIR: &str = "Locally Uncensored";')
+  })
+
+  it('the Mac names are the ones of the macOS product fork', () => {
+    const src = rust('app_identity.rs')
+    expect(src).toMatch(/#\[cfg\(target_os = "macos"\)\]\s*pub const APP_DIR: &str = "oh-my-lu";/)
+    expect(src).toMatch(/#\[cfg\(target_os = "macos"\)\]\s*pub const APP_DISPLAY_DIR: &str = "Oh My LU";/)
   })
 })
 

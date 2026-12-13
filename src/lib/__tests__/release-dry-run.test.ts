@@ -347,9 +347,10 @@ describe('release-dry-run.mjs rewrite-updater, executed', () => {
   })
 
   it('no checked-in overlay does that today', () => {
-    // The two phone files take the updater out of a phone build with `null`:
-    // no desktop build reads them and `null` names no address.
-    const phone = ['tauri.android.conf.json', 'tauri.ios.conf.json']
+    // The two phone files take the updater out of a phone build with `null`,
+    // and so does the macOS product fork (no upstream updater feed). release.yml
+    // builds none of them, and `null` names no address.
+    const phone = ['tauri.android.conf.json', 'tauri.ios.conf.json', 'tauri.macos.conf.json']
     for (const name of readdirSync(resolve(root, 'src-tauri')).filter((n) => /^tauri\..+\.conf\.json$/.test(n))) {
       const updater = JSON.parse(read(`src-tauri/${name}`)).plugins?.updater
       if (phone.includes(name)) expect(updater, name).toBeNull()

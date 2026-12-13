@@ -19,18 +19,23 @@
 //! ## Wie es jetzt läuft
 //!
 //! Jeder Name, den diese App auf der Platte und im Schlüsselbund besitzt,
-//! steht genau einmal hier und wird überall von hier geholt. Diese Konstanten
-//! sind die Namen der echten App und dürfen sich nicht ändern: ein anderer
-//! `APP_DIR` lässt die App die Daten des Nutzers nicht mehr finden, ein
-//! anderer `KEYCHAIN_SERVICE` verwaist seine gespeicherten Schlüssel.
+//! steht genau einmal hier und wird überall von hier geholt.
 //!
-//! Festgenagelt wird beides von zwei Tests:
-//! [`tests::die_namen_sind_die_der_echten_app`] hält die fünf Werte fest, und
-//! [`tests::keine_quelldatei_baut_einen_pfad_der_echten_app_von_hand`] liest
-//! alle eigenen Quellen und findet jede Stelle, die einen dieser Namen wieder
-//! selbst zusammensetzt statt ihn hier zu holen. Der zweite ist der
-//! eigentliche Zweck der Datei: eine Sammelstelle, an der niemand vorbeikommt,
-//! ist eine Sammelstelle, die nur so lange hält, wie das jemand prüft.
+//! Linux and Windows keep the upstream names byte for byte: a fork that
+//! changed them there would hide the user's existing profile. macOS is the
+//! product fork: its directories and Keychain service are a separate
+//! namespace (`oh-my-lu` / `io.libraxis.oh-my-lu.providerkeys`) so a
+//! separately installed build cannot write into
+//! `~/Library/Application Support/lu-labs/`. The upstream literals live on as
+//! [`UPSTREAM_APP_DIR`] and friends; the first-launch importer reads them
+//! instead of joining the upstream literal by hand.
+//!
+//! Festgenagelt wird das von den Tests unten: Linux/Windows still pin the
+//! five upstream values, macOS pins the fork values and the upstream
+//! constants beside them, and
+//! [`tests::keine_quelldatei_baut_einen_pfad_der_echten_app_von_hand`]
+//! liest alle eigenen Quellen und findet jede Stelle, die einen dieser Namen
+//! wieder selbst zusammensetzt statt ihn hier zu holen.
 //!
 //! ## Was hier NICHT drin steht
 //!
@@ -40,6 +45,29 @@
 //! * Der Binärname (`Cargo.toml`, `[package] name`) — er steuert unter macOS
 //!   im `tauri dev`-Modus das WebKit-Verzeichnis (`~/Library/WebKit/<Name>`).
 
+/// Upstream (Locally Uncensored) directory names. Linux/Windows *are* these
+/// names. The macOS fork reads them as the source of a first-launch import
+/// and never joins the literals by hand. Desktop only (a phone build has no
+/// upstream profile beside it, and its binary must not carry the long name).
+/// The importer reads `UPSTREAM_APP_DIR` and `UPSTREAM_KEYCHAIN_SERVICE` on
+/// macOS; the other three name the rest of the upstream namespace and are read
+/// only by the tests that pin it.
+#[cfg(not(mobile))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const UPSTREAM_APP_DIR: &str = "lu-labs";
+#[cfg(not(mobile))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub const UPSTREAM_APP_CONFIG_DIR: &str = "locally-uncensored";
+#[cfg(not(mobile))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub const UPSTREAM_APP_DISPLAY_DIR: &str = "Locally Uncensored";
+#[cfg(not(mobile))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub const UPSTREAM_AGENT_WORKSPACE_DIR: &str = "agent-workspace";
+#[cfg(not(mobile))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const UPSTREAM_KEYCHAIN_SERVICE: &str = "com.locallyuncensored.providerkeys";
+
 /// Haupt-Datenverzeichnis dieser App unter `data_local_dir()`, `cache_dir()`
 /// und `config_dir()`.
 ///
@@ -47,20 +75,34 @@
 /// * Windows: `%LOCALAPPDATA%\<APP_DIR>`
 /// * Linux:   `~/.local/share/<APP_DIR>`, `~/.cache/<APP_DIR>`,
 ///   `~/.config/<APP_DIR>`
+#[cfg(target_os = "macos")]
+pub const APP_DIR: &str = "oh-my-lu";
+#[cfg(not(target_os = "macos"))]
 pub const APP_DIR: &str = "lu-labs";
 
 /// Älterer Ordner unter `config_dir()` bzw. `data_local_dir()`: hält
 /// `config.json` (ComfyUI-Pfad/-Port, Ollama-Basis, Trainer-Root) und
-/// `bin/cloudflared`.
+/// `bin/cloudflared`. Distinct from [`APP_DIR`] on macOS so `config.json`
+/// cannot land inside `stores/`.
+#[cfg(target_os = "macos")]
+pub const APP_CONFIG_DIR: &str = "oh-my-lu-config";
+#[cfg(not(target_os = "macos"))]
 pub const APP_CONFIG_DIR: &str = "locally-uncensored";
 
 /// Die Anzeige-Schreibweise desselben Namens. Zwei Verwendungen:
 /// `%APPDATA%\<APP_DISPLAY_DIR>` (Store-Backups + Onboarding-Marker, Windows)
 /// und `<data_dir>/<APP_DISPLAY_DIR>/models` (Modelle der eingebauten Engine).
+#[cfg(target_os = "macos")]
+pub const APP_DISPLAY_DIR: &str = "Oh My LU";
+#[cfg(not(target_os = "macos"))]
 pub const APP_DISPLAY_DIR: &str = "Locally Uncensored";
 
 /// Sandkasten-Wurzel der Agenten unter `$HOME`. Pro Chat entsteht darin ein
-/// Unterordner; der Agent darf nichts außerhalb anfassen.
+/// Unterordner; der Agent darf nichts außerhalb anfassen. The macOS fork
+/// does not share `$HOME/agent-workspace` with upstream.
+#[cfg(target_os = "macos")]
+pub const AGENT_WORKSPACE_DIR: &str = "oh-my-lu-workspace";
+#[cfg(not(target_os = "macos"))]
 pub const AGENT_WORKSPACE_DIR: &str = "agent-workspace";
 
 /// Service-Name im OS-Schlüsselbund (macOS Keychain / Windows Credential
@@ -69,10 +111,16 @@ pub const AGENT_WORKSPACE_DIR: &str = "agent-workspace";
 /// Gehört hierher, obwohl es kein Pfad ist: der Name war ebenfalls
 /// hartkodiert, und wer ihn ändert, verwaist alle Schlüssel, die der Nutzer
 /// unter dem alten Namen gespeichert hat. Ein Build mit einem abweichenden
-/// Service-Namen liest und **überschreibt** außerdem fremde Einträge.
+/// Service-Namen liest und **überschreibt** außerdem fremde Einträge. The
+/// macOS fork therefore uses a service of its own and never reads the
+/// upstream Keychain.
 // Only the Windows and macOS keychain paths read this; Linux has no keychain
 // backend yet, and its clippy gate runs with -D warnings.
 #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+#[cfg(target_os = "macos")]
+pub const KEYCHAIN_SERVICE: &str = "io.libraxis.oh-my-lu.providerkeys";
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+#[cfg(not(target_os = "macos"))]
 pub const KEYCHAIN_SERVICE: &str = "com.locallyuncensored.providerkeys";
 
 // ---------------------------------------------------------------------------
@@ -188,22 +236,36 @@ pub(crate) use phone_wording::{
 mod tests {
     use super::*;
 
-    /// Die Namen, die dieser App gehören.
-    ///
-    /// Bewusst als eigene Literale wiederholt und **nicht** aus den
-    /// Konstanten oben abgeleitet: ein Test, der seine Erwartung aus dem holt,
-    /// was er absichern soll, prüft nichts.
-    const NAMEN_DER_ECHTEN_APP: [&str; 4] = [
+    /// Upstream directory names, as independent literals. A test that derived
+    /// these from the constants it pins would check nothing.
+    const NAMEN_DER_UPSTREAM_APP: [&str; 4] = [
         "lu-labs",
         "locally-uncensored",
         "Locally Uncensored",
         "agent-workspace",
     ];
 
-    /// Ein Build, der unter einem anderen Namen läuft, findet die Daten des
-    /// Nutzers nicht mehr und legt daneben neue an. Genau das ist am
-    /// 2026-08-31 passiert, nur in die andere Richtung. Die fünf Werte stehen
-    /// deshalb doppelt: einmal als Auslieferungscode, einmal hier.
+    /// macOS fork directory names, as independent literals.
+    const NAMEN_DER_MACOS_GABEL: [&str; 4] = [
+        "oh-my-lu",
+        "oh-my-lu-config",
+        "Oh My LU",
+        "oh-my-lu-workspace",
+    ];
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn die_upstream_namen_bleiben_die_der_echten_app() {
+        assert_eq!(UPSTREAM_APP_DIR, "lu-labs");
+        assert_eq!(UPSTREAM_APP_CONFIG_DIR, "locally-uncensored");
+        assert_eq!(UPSTREAM_APP_DISPLAY_DIR, "Locally Uncensored");
+        assert_eq!(UPSTREAM_AGENT_WORKSPACE_DIR, "agent-workspace");
+        assert_eq!(UPSTREAM_KEYCHAIN_SERVICE, "com.locallyuncensored.providerkeys");
+    }
+
+    /// Linux and Windows keep the upstream profile. Changing a name here would
+    /// hide the user's existing data — the 2026-08-31 incident in reverse.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn die_namen_sind_die_der_echten_app() {
         assert_eq!(APP_DIR, "lu-labs");
@@ -211,12 +273,35 @@ mod tests {
         assert_eq!(APP_DISPLAY_DIR, "Locally Uncensored");
         assert_eq!(AGENT_WORKSPACE_DIR, "agent-workspace");
         assert_eq!(KEYCHAIN_SERVICE, "com.locallyuncensored.providerkeys");
-        // Und kein Name trägt einen Anhang: ein Build aus einem
-        // Experimentierzweig darf nicht versehentlich ausgeliefert werden.
         for name in [APP_DIR, APP_CONFIG_DIR, APP_DISPLAY_DIR, AGENT_WORKSPACE_DIR] {
             assert!(
-                NAMEN_DER_ECHTEN_APP.contains(&name),
+                NAMEN_DER_UPSTREAM_APP.contains(&name),
                 "'{name}' ist keiner der Namen dieser App"
+            );
+        }
+    }
+
+    /// The macOS fork is a separate namespace. It must not share APP_DIR,
+    /// APP_CONFIG_DIR, APP_DISPLAY_DIR, AGENT_WORKSPACE_DIR or KEYCHAIN_SERVICE
+    /// with upstream, or a separately installed build writes into the old
+    /// profile (2026-08-31).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn die_namen_sind_die_der_macos_gabel() {
+        assert_eq!(APP_DIR, "oh-my-lu");
+        assert_eq!(APP_CONFIG_DIR, "oh-my-lu-config");
+        assert_eq!(APP_DISPLAY_DIR, "Oh My LU");
+        assert_eq!(AGENT_WORKSPACE_DIR, "oh-my-lu-workspace");
+        assert_eq!(KEYCHAIN_SERVICE, "io.libraxis.oh-my-lu.providerkeys");
+        assert_ne!(APP_DIR, UPSTREAM_APP_DIR);
+        assert_ne!(APP_CONFIG_DIR, UPSTREAM_APP_CONFIG_DIR);
+        assert_ne!(APP_DISPLAY_DIR, UPSTREAM_APP_DISPLAY_DIR);
+        assert_ne!(AGENT_WORKSPACE_DIR, UPSTREAM_AGENT_WORKSPACE_DIR);
+        assert_ne!(KEYCHAIN_SERVICE, UPSTREAM_KEYCHAIN_SERVICE);
+        for name in [APP_DIR, APP_CONFIG_DIR, APP_DISPLAY_DIR, AGENT_WORKSPACE_DIR] {
+            assert!(
+                NAMEN_DER_MACOS_GABEL.contains(&name),
+                "'{name}' ist keiner der Namen der macOS-Gabel"
             );
         }
     }
@@ -309,7 +394,9 @@ mod tests {
             let Ok(inhalt) = std::fs::read_to_string(eintrag.path()) else {
                 continue;
             };
-            for name in NAMEN_DER_ECHTEN_APP {
+            let mut namen = NAMEN_DER_UPSTREAM_APP.to_vec();
+            namen.extend_from_slice(&NAMEN_DER_MACOS_GABEL);
+            for name in namen {
                 for nadel in [
                     format!(".join(\"{name}\")"),
                     format!("starts_with(\"{name}\")"),
