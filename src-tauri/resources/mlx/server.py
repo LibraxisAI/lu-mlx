@@ -12,6 +12,8 @@ repo — unified memory can't hold two big pipelines at once.
 """
 
 import base64
+from contextlib import contextmanager
+from pathlib import Path
 import gc
 import inspect
 import io
@@ -216,12 +218,18 @@ def _without_checker(pipe):
 app = FastAPI(title="LU MLX server")
 
 
+class Adapter(BaseModel):
+    name: str
+    strength: float = 1.0
+
+
 class GenerateRequest(BaseModel):
     prompt: str
     steps: int = 4
     seed: Optional[int] = None
-    width: int = 512
-    height: int = 512
+    width: Optional[int] = None
+    height: Optional[int] = None
+    loras: tuple[Adapter, ...] = ()
     negative_prompt: Optional[str] = None
     # Model config resolved by the bridge catalog. Defaults keep the
     # historical sd-turbo behaviour for old callers.
@@ -237,6 +245,103 @@ class GenerateRequest(BaseModel):
     # 0 keeps the source, 1 ignores it.
     image_base64: Optional[str] = None
     strength: float = 0.7
+
+
+def _edit_image(req):
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(base64.b64decode(req.image_base64, validate=True))) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+    # Only a complete, positive pair requests a different shape. Bound the
+    # longest edge before rounding, so phone photos do not exhaust the GPU.
+    w, h = image.size
+    if (req.width or 0) > 0 and (req.height or 0) > 0:
+        w, h = req.width, req.height
+    scale = min(1, 2048 / max(w, h))
+    size = tuple(max(16, round(side * scale / 16) * 16) for side in (w, h))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+@contextmanager
+def _adapters(pipe, stack):
+    if not stack:
+        yield
+        return
+    # The HTTP port also accepts direct requests. Never let a request name a
+    # hub repository, pickle, or file outside the root the bridge selected.
+    root = Path(os.environ["LU_MLX_LORAS"]).resolve(strict=True)
+    names, weights = [], []
+    try:
+        for index, adapter in enumerate(stack):
+            path = (root / adapter.name).resolve(strict=True)
+            if not path.is_relative_to(root) or path.suffix.lower() != ".safetensors" or not path.is_file():
+                raise ValueError("Invalid local LoRA")
+            name = f"lu_{index}"
+            from safetensors.torch import load_file
+            pipe.load_lora_weights(load_file(str(path)), adapter_name=name)
+            names.append(name)
+            weights.append(adapter.strength)
+        pipe.set_adapters(names, adapter_weights=weights)
+        yield
+    finally:
+        # A partial load or cancellation must never affect the next request.
+        try:
+            pipe.unload_lora_weights()
+        except Exception:
+            _release_pipe()
+            raise
+
+
+def _klein_denoise(pipe, init, kwargs, strength):
+    # Klein accepts a reference image but has no strength argument. Start
+    # from the source latent at the first *shifted* flow-matching sigma, then
+    # let the pipeline denoise on the same shortened schedule.
+    from diffusers.pipelines.flux2.pipeline_flux2_klein import compute_empirical_mu
+    from diffusers.utils.torch_utils import randn_tensor
+    import torch
+
+    generator = kwargs["generator"]
+    with torch.no_grad():
+        pixels = pipe.image_processor.preprocess(init, height=init.height, width=init.width)
+        latent = pipe._encode_vae_image(pixels.to(pipe._execution_device, pipe.vae.dtype), generator)
+        steps = kwargs["num_inference_steps"]
+        sigmas = [strength * (steps - i) / steps for i in range(steps)]
+        mu = compute_empirical_mu(image_seq_len=latent.shape[-2] * latent.shape[-1], num_steps=steps)
+        pipe.scheduler.set_timesteps(sigmas=sigmas, mu=mu)
+        sigma = float(pipe.scheduler.sigmas[0])
+        noise = randn_tensor(latent.shape, generator=generator, device=latent.device, dtype=latent.dtype)
+        kwargs.update(sigmas=sigmas, latents=(1 - sigma) * latent + sigma * noise)
+
+
+def _run_edit(pipe, req, kwargs):
+    from diffusers import AutoPipelineForImage2Image
+
+    init = _edit_image(req)
+    if not 0 <= req.strength <= 1 or req.steps < 1:
+        raise ValueError("Edits need strength in [0, 1] and at least one step")
+    if req.strength == 0:
+        return init
+    # Chroma has a dedicated img2img pipeline outside the 0.38 auto map.
+    if type(pipe).__name__ == "ChromaPipeline":
+        from diffusers import ChromaImg2ImgPipeline
+        edit = ChromaImg2ImgPipeline.from_pipe(pipe)
+    elif type(pipe).__name__ == "Flux2KleinPipeline":
+        edit = pipe
+        kwargs.pop("negative_prompt", None)  # distilled Klein has no negative text input
+        if req.strength < 1:
+            _klein_denoise(pipe, init, kwargs, req.strength)
+    else:
+        edit = AutoPipelineForImage2Image.from_pipe(pipe)
+    params = inspect.signature(edit.__call__).parameters
+    for side in ("width", "height"):
+        if side in params:
+            kwargs[side] = getattr(init, side)
+        else:
+            kwargs.pop(side, None)
+    if edit is not pipe:
+        # SD truncates steps * strength. Avoid a zero-length schedule.
+        kwargs["strength"] = max(req.strength, 1 / req.steps)
+    return edit(image=init, **kwargs).images[0]
 
 
 @app.get("/health")
@@ -336,8 +441,8 @@ def _generate(req: GenerateRequest):
         gen_kwargs = {
             "prompt": req.prompt,
             "num_inference_steps": req.steps,
-            "width": req.width,
-            "height": req.height,
+            "width": req.width or 512,
+            "height": req.height or 512,
             "generator": generator,
             # Turbo/distilled models want 0.0 here; regular models their CFG.
             # Qwen-Image reads "true_cfg_scale" instead of "guidance_scale".
@@ -354,21 +459,11 @@ def _generate(req: GenerateRequest):
         if _cancel.is_set():
             raise _cancelled_answer()
         try:
-            if req.image_base64:
-                from diffusers import AutoPipelineForImage2Image
-                from PIL import Image
-                raw = base64.b64decode(req.image_base64)
-                init = Image.open(io.BytesIO(raw)).convert("RGB")
-                init = init.resize((req.width, req.height))
-                # from_pipe reuses the weights already resident for text-to-image.
-                i2i = AutoPipelineForImage2Image.from_pipe(pipe)
-                gen_kwargs.pop("width", None)
-                gen_kwargs.pop("height", None)
-                gen_kwargs["image"] = init
-                gen_kwargs["strength"] = req.strength
-                result = i2i(**gen_kwargs)
-            else:
-                result = pipe(**gen_kwargs)
+            with _adapters(pipe, req.loras):
+                if req.image_base64 is not None:
+                    img = _run_edit(pipe, req, gen_kwargs)
+                else:
+                    img = pipe(**gen_kwargs).images[0]
         except _Cancelled:
             raise _cancelled_answer() from None
         except Exception as exc:
@@ -379,13 +474,12 @@ def _generate(req: GenerateRequest):
             _last_activity = time.monotonic()
 
     _note_progress(phase="saving")
-    img = result.images[0]
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return {
         "image_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
-        "width": req.width,
-        "height": req.height,
+        "width": img.width,
+        "height": img.height,
         "steps": req.steps,
         "model_repo": req.model_repo,
     }

@@ -63,6 +63,8 @@ export interface MlxImageModel {
   /** No longer offered. Listed only because it is still installed here. */
   retired?: boolean
   installed: boolean
+  /** Runnable from Turbo’s shared weights, without a separate installation claim. */
+  sharedBase?: boolean
   /** The engine that runs it: 'diffusers' is the sidecar, 'mflux' the second
    *  engine, which such a model brings along (lib/image-engines). */
   family?: string
@@ -72,8 +74,7 @@ export interface MlxImageModel {
    *  the packs of the second engine alone: false means the pack runs at its
    *  own count (a distilled model, or one with a Turbo adapter). */
   userSampling?: boolean | null
-  /** Whether a run takes the LoRA stack of Create. True for the packs of the
-   *  second engine, false for the sidecar's models. */
+  /** Whether a run takes the LoRA stack of Create. */
   loras?: boolean
   /** Set for a Qwen-Image 2.1 prompt enhancer (family 'enhancer'): what it
    *  rewrites. It makes no images and is offered by "Improve my prompt". */
@@ -120,7 +121,7 @@ export interface MlxGenerateArgs {
    *  and no other. `generateMlxImageDataUrl` gives every run its own. */
   run?: string
   /** The LoRA stack: files of the Mac's LoRA folder (api/mlx-loras) by name,
-   *  in the order they were picked. Reaches the second engine alone. */
+   *  in the order they were picked. */
   loras?: { name: string; strength: number }[]
   /** C55: two or three characters in one picture, each with its LoRA, the
    *  prompt of its area and its share of the width (api/character-regions
@@ -168,7 +169,7 @@ export async function mlxGenerate(args: MlxGenerateArgs): Promise<MlxGenerateRes
   if (args.imageBase64) {
     body.image_base64 = args.imageBase64
     body.strength = args.strength ?? 0.7
-  } else if (args.strength != null && args.strength < 1) {
+  } else if (args.strength != null && (args.strength < 1 || args.images?.length && !args.resolution)) {
     body.strength = args.strength
   }
   if (args.guidance != null) body.guidance = args.guidance
@@ -206,7 +207,7 @@ export async function listMlxImageModels(): Promise<MlxImageModel[]> {
   mfluxPacks = new Map(
     catalog.filter((m) => m.family === MFLUX_FAMILY).map((m) => [m.id, { userSampling: m.userSampling === true }]),
   )
-  catalogueIds = new Set(catalog.map((m) => m.id))
+  catalogue = new Map(catalog.map((m) => [m.id, m]))
   return catalog.map((m) => ({ ...m, sizeBytes: siGbToBytes(m.sizeGB) }))
 }
 
@@ -214,7 +215,7 @@ export async function listMlxImageModels(): Promise<MlxImageModel[]> {
  *  whether Create's steps and guidance reach it. Null until the catalogue was
  *  read once. */
 let mfluxPacks: Map<string, { userSampling: boolean }> | null = null
-let catalogueIds: Set<string> = new Set()
+let catalogue = new Map<string, MlxImageModel>()
 
 /** The pack of the second engine behind this catalogue id, null for a model
  *  of the sidecar. */
@@ -222,7 +223,7 @@ async function mfluxPack(id: string | undefined): Promise<{ userSampling: boolea
   if (!id) return null
   // Read again for an id the last reading did not have: a model installed
   // since then must not pass for one of the sidecar.
-  if (!mfluxPacks || !catalogueIds.has(id)) await listMlxImageModels().catch(() => null)
+  if (!mfluxPacks || !catalogue.has(id)) await listMlxImageModels().catch(() => null)
   return mfluxPacks?.get(id) ?? null
 }
 
@@ -457,13 +458,19 @@ export async function generateMlxImageDataUrl(
       guidance: made.guidance ?? undefined,
     }
   }
-  // The sidecar makes images from text at the catalogue's guidance. An edit
-  // never reaches it: Rust refuses one, and it is not sent a field it drops.
-  // It has no place for a LoRA either, and Create offers it no stack.
+  // Keep the sidecar's text defaults. In Edit the bridge reads the first
+  // staged source and forwards denoise strength, even for a full-strength edit.
+  const editing = !!(args.images?.length || args.imageBase64)
+  const model = catalogue.get(args.model ?? '')
   // C71: Rust ends it only when it stops moving for this long, the same Image
   // timeout ComfyUI renders go by (Settings).
   const stallTimeoutSecs = Math.round(renderStallLimitMs('image', useSettingsStore.getState().settings) / 1000)
-  const plain = { ...args, guidance: undefined, resolution: undefined, mask: undefined, strength: undefined, loras: undefined, run, stallTimeoutSecs }
+  const plain = {
+    ...args, resolution: undefined, run, stallTimeoutSecs,
+    guidance: editing ? args.guidance : undefined,
+    strength: editing ? args.strength : undefined,
+    loras: model?.loras ? args.loras : undefined,
+  }
   if (status.broken) {
     throw new Error('The image engine is incomplete. Set it up again in the Model Manager.')
   }
@@ -496,7 +503,6 @@ export async function generateMlxImageDataUrl(
     width: result.width,
     height: result.height,
     localPath: result.output,
-    // What the run took: the sidecar runs at the catalogue's guidance.
     steps: result.steps,
     guidance: result.guidance ?? undefined,
   }
@@ -558,7 +564,7 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
   return catalog
     // An enhancer and an upscaler make no picture from a prompt: no picker
     // lists them (Enhance Image has its own, mlxUpscalerInstalled).
-    .filter((m) => m.installed && !isMlxEnhancer(m) && m.upscaler !== true)
+    .filter((m) => (m.installed || m.sharedBase) && !isMlxEnhancer(m) && m.upscaler !== true)
     .map((m) => {
       mlxIdByDisplayName.set(mlxDisplayName(m), m.id)
       return {

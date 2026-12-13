@@ -171,7 +171,7 @@ describe('Qwen-Image 2.1 edits on the Mac and takes Create\'s settings', () => {
 
   it('Rust says the two things under the names read here', () => {
     const rust = readFileSync(resolve(WURZEL, 'src-tauri/src/commands/mlx.rs'), 'utf8')
-    expect(rust).toContain('"editImages": c.mflux.map_or(0, |pack| pack.edit_images())')
+    expect(rust).toContain('"editImages": c.mflux.map_or(diffusers_edits, |pack| pack.edit_images())')
     expect(rust).toContain('"userSampling": c.mflux.map(|pack| pack.user_sampling())')
     for (const field of ['guidance: Option<f32>', 'images: Vec<String>', 'resolution: Option<u32>']) expect(rust).toContain(field)
   })
@@ -193,7 +193,7 @@ describe('Qwen-Image 2.1 edits on the Mac and takes Create\'s settings', () => {
   })
 
   it('Edit lists the models that take an image, and a ComfyUI list is never narrowed', () => {
-    const mac = buildMlxImageModels([SDTURBO, ZIMAGE, QWEN, TURBO])
+    const mac = buildMlxImageModels([SDTURBO, ZIMAGE, { ...QWEN, installed: false, sharedBase: true }, TURBO])
     expect(imageLaneModels(mac, 'edit').map((m) => m.name)).toEqual(['MLX qwen-image-2.1-8bit', 'MLX qwen-image-2.1-turbo'])
     expect(imageLaneModels(mac, 'image')).toBe(mac)
     expect(mlxTakesEditImage(mac)).toBe(true)
@@ -279,6 +279,22 @@ describe('Qwen-Image 2.1 edits on the Mac and takes Create\'s settings', () => {
     calls.length = 0
     await generateMlxImageDataUrl({ prompt: 'x', model: 'sd-turbo', images: ['/v/start-images/a.png'] })
     expect(calls.find((c) => c.cmd === 'mlx_generate')?.args).toMatchObject({ images: ['/v/start-images/a.png'] })
+  })
+
+  it('routes a single-source Diffusers edit with no implicit square and honors a custom canvas', async () => {
+    const model = entry('lustify-v7', { editImages: 1, loras: true })
+    replies.mlx_image_models = [model]
+    await listMlxImageModels()
+    expect(imageLaneModels(buildMlxImageModels([model]), 'edit')).toHaveLength(1)
+    const loras = [{ name: 'style/ink.safetensors', strength: 0.4 }]
+    const edit = { model: model.id, prompt: 'sky', images: ['/v/start-images/source.png'], resolution: 1024, guidance: 4, strength: 0.6, loras }
+    await generateMlxImageDataUrl(edit)
+    const sent = calls.find((c) => c.cmd === 'mlx_generate')?.args
+    expect(sent).toMatchObject({ images: edit.images, strength: 0.6, guidance: 4, loras })
+    for (const field of ['width', 'height', 'resolution']) expect(sent).not.toHaveProperty(field)
+    calls.length = 0
+    await generateMlxImageDataUrl({ ...edit, strength: 1, width: 1344, height: 768 })
+    expect(calls.find((c) => c.cmd === 'mlx_generate')?.args).toMatchObject({ strength: 1, width: 1344, height: 768 })
   })
 
   it('a running image reports its step, and Cancel ends the engine', async () => {

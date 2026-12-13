@@ -553,6 +553,19 @@ pub(super) fn usable(id: &str, pack: &Pack) -> bool {
     installed_at(&models_root(), id, pack) && engine_ready()
 }
 
+/// Turbo owns the same 8-bit base plus a separate adapter. A complete
+/// shared base can render without that adapter. Keep installation claims
+/// separate so Remove only acts on an entry the user actually installed.
+fn shared_base_at(root: &Path, id: &str, pack: &Pack) -> bool {
+    id == "qwen-image-2.1-8bit" && pack.lora.is_none()
+        && claim(&pack_dir(root, pack), "qwen-image-2.1-turbo").is_file()
+        && pack_complete(&pack_dir(root, pack))
+}
+
+pub(super) fn shared_base(id: &str, pack: &Pack) -> bool {
+    shared_base_at(&models_root(), id, pack) && engine_ready()
+}
+
 // ── Install ───────────────────────────────────────────────────────────
 
 fn wanted(family: Family, path: &str) -> bool {
@@ -959,9 +972,8 @@ fn negative_counts(pack: &Pack, guidance: Option<f32>) -> bool {
 /// the prompt out of the file, as the sidecar's images carry none either.
 ///
 /// An edit hands over its images with `--image-paths`, the one that is edited
-/// first, and `--output-resolution`. `size` is then given only where the
-/// caller worked it out: without it the command takes the shape of the last
-/// image, and Create's result follows the first.
+/// first, and `--output-resolution`. Always supply the canvas so an edit
+/// follows the first source even when the last reference is another shape.
 #[allow(clippy::too_many_arguments)]
 fn command_args(
     entry: &ImageCatalogEntry,
@@ -1057,12 +1069,21 @@ fn command_args(
 }
 
 /// The canvas of a run. An image from text has the size that was asked for,
-/// or the catalogue's. An edit has one only where both sides were asked for.
+/// or the catalogue's. For edits only a complete override wins over the
+/// first validated, staged image. Resolution controls the encoder separately.
 fn canvas(entry: &ImageCatalogEntry, req: &Request) -> Option<(u32, u32)> {
     if req.images.is_empty() {
         return Some(fit_canvas(req.width.unwrap_or(entry.default_size), req.height.unwrap_or(entry.default_size)));
     }
-    match fit_canvas(req.width?, req.height?) {
+    let (width, height) = req.width.zip(req.height)
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .or_else(|| {
+            let (w, h) = image::image_dimensions(&req.images[0]).ok()?;
+            // A thumbnail below the 256 px floor must grow on both axes.
+            let scale = (256.0 / w.min(h).max(1) as f64).max(1.0);
+            Some(((w as f64 * scale).round() as u32, (h as f64 * scale).round() as u32))
+        })?;
+    match fit_canvas(width, height) {
         (EDIT_DEAD_SIDE, EDIT_DEAD_SIDE) => Some((EDIT_SIDE_INSTEAD, EDIT_SIDE_INSTEAD)),
         size => Some(size),
     }
@@ -1592,7 +1613,7 @@ pub(super) fn request_loras(entry: &ImageCatalogEntry, pack: &Pack, asked: &[(St
 }
 
 pub(super) async fn generate(entry: &'static ImageCatalogEntry, pack: &'static Pack, req: Request) -> CmdResult {
-    if !usable(entry.id, pack) {
+    if !usable(entry.id, pack) && !shared_base(entry.id, pack) {
         return Err(crate::commands::bad_request(format!(
             "{} is not installed. Install it in the Model Manager first.",
             entry.name
@@ -1605,6 +1626,9 @@ pub(super) async fn generate(entry: &'static ImageCatalogEntry, pack: &'static P
     let out = out_dir.join(format!("mlx-{stamp}-{}.png", std::process::id()));
 
     let size = canvas(entry, &req);
+    if size.is_none() {
+        return Err(crate::commands::bad_request("Cannot read the source image dimensions. Add the picture again."));
+    }
     let steps = steps_for(entry, pack, req.steps);
     let guidance = guidance_taken(entry, pack, req.guidance);
     if req.cast.is_empty() {
@@ -2423,6 +2447,18 @@ mod tests {
     }
 
     #[test]
+    fn turbo_lends_its_complete_base_without_creating_a_second_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "qwen-image-2.1-8bit";
+        let pack = pack_of(id);
+        install_pack(root.path(), pack, &["qwen-image-2.1-turbo"]);
+        assert!(shared_base_at(root.path(), id, pack));
+        assert!(!installed_at(root.path(), id, pack));
+        put(pack_dir(root.path(), pack).join("vae/0.safetensors"), 2);
+        assert!(!shared_base_at(root.path(), id, pack));
+    }
+
+    #[test]
     fn a_pack_is_installed_with_every_file_its_claim_and_the_engine() {
         let root = tempfile::tempdir().unwrap();
         let pack = pack_of("qwen-image-2.1-8bit");
@@ -2710,6 +2746,28 @@ mod tests {
         assert!(pack.user_sampling() && pack_of("qwen-image-2.1-4bit").user_sampling());
         for id in ["qwen-image-2.1-turbo", "z-image-turbo-4bit", "z-image-turbo-8bit", "flux2-klein-4b-4bit", "qwen-image-2512-8bit"] {
             assert!(!pack_of(id).user_sampling(), "{id}");
+        }
+    }
+
+    #[test]
+    fn edit_canvas_follows_the_first_staged_picture_unless_both_sides_are_set() {
+        let root = tempfile::tempdir().unwrap();
+        for ((w, h), expected) in [
+            ((832, 1248), (832, 1248)), ((1344, 768), (1344, 768)),
+            ((2688, 1536), (2048, 1152)), ((1024, 1024), (1056, 1056)), ((96, 144), (256, 384)),
+        ] {
+            let path = root.path().join("source.png");
+            image::RgbImage::new(w, h).save(&path).unwrap();
+            for id in ["qwen-image-2.1-8bit", "qwen-image-2.1-turbo"] {
+                let mut req = request("change the sky");
+                req.images = vec![path.clone(), root.path().join("reference.png")];
+                req.resolution = Some(1024);
+                assert_eq!(canvas(entry(id), &req), Some(expected));
+                req.width = Some(1152);
+                assert_eq!(canvas(entry(id), &req), Some(expected));
+                req.height = Some(896);
+                assert_eq!(canvas(entry(id), &req), Some((1152, 896)));
+            }
         }
     }
 
@@ -3277,17 +3335,14 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_is_checked_before_anything_is_unloaded_and_the_sidecar_refuses_one() {
+    fn the_stack_is_checked_before_unload_or_sidecar_generation() {
         let mlx = include_str!("mlx.rs");
         let generate = &mlx[mlx.find("pub async fn mlx_generate(").unwrap()..];
         let generate = &generate[..generate.find("\npub(crate) fn images_root()").unwrap()];
         assert!(generate.find("mflux::request_loras(").unwrap() < generate.find("mflux::claim_run(").unwrap());
         assert!(generate.find("mflux::request_loras(").unwrap() < generate.find("mlx_unload(").unwrap());
         let sidecar = &generate[generate.find("return mflux::generate(").unwrap()..];
-        assert!(sidecar.find("takes no LoRA").unwrap() < sidecar.find("SidecarImage::begin(").unwrap());
-        // Every entry says whether it takes the stack: the packs of this
-        // engine do, the sidecar's models do not.
-        assert!(mlx.contains("\"loras\": c.mflux.is_some_and(|pack| pack.takes_loras()),"));
+        assert!(sidecar.find("diffusers_body(").unwrap() < sidecar.find("SidecarImage::begin(").unwrap());
     }
 
     #[test]
@@ -3657,7 +3712,7 @@ mod tests {
         assert!(delete.find("is_running()").unwrap() < delete.find("mflux::delete(").unwrap());
         // The catalogue says which engine runs a model, and the status
         // whether that engine is there.
-        assert!(body("pub fn mlx_image_models(").contains("\"family\": if c.mflux.is_some() { \"mflux\" } else { \"diffusers\" }"));
+        assert!(body("pub(crate) fn image_model_row(").contains("\"family\": if c.mflux.is_some() { \"mflux\" } else { \"diffusers\" }"));
         assert!(body("pub async fn mlx_status(").contains("\"mfluxInstalled\": mflux::engine_ready()"));
         assert!(include_str!("../state.rs").contains("crate::commands::mlx::stop_mflux();"), "quit leaves the engine running");
         // An edit: checked before the sidecar's model is unloaded, and the
@@ -3665,8 +3720,8 @@ mod tests {
         assert!(generate.find("mflux::request_images(").unwrap() < generate.find("mlx_unload(").unwrap());
         let refusal = generate.find("if !req.images.is_empty()").expect("the sidecar would drop the image");
         assert!(hook < refusal && refusal < generate.find(".post(").unwrap());
-        let models = body("pub fn mlx_image_models(");
-        assert!(models.contains("\"editImages\": c.mflux.map_or(0, |pack| pack.edit_images())"));
+        let models = body("pub(crate) fn image_model_row(");
+        assert!(models.contains("\"editImages\": c.mflux.map_or(diffusers_edits, |pack| pack.edit_images())"));
         assert!(models.contains("\"userSampling\": c.mflux.map(|pack| pack.user_sampling())"));
         // Cancel and progress reach the interface.
         assert!(body("pub fn mlx_generate_cancel(").contains("mflux::stop_run(run)"));

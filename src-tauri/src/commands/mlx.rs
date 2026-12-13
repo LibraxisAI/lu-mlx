@@ -2053,43 +2053,60 @@ fn refetch_file(
     Ok(())
 }
 
+// These pipelines accept one source image. Keep the separate Qwen 2512
+// text pipeline and any future, unverified families out of the Edit picker.
+pub(crate) fn diffusers_editable(id: &str) -> bool {
+    matches!(id,
+        "sd-turbo" | "realistic-vision-v51" | "dreamshaper-xl-turbo" | "juggernaut-xl-v9"
+        | "animagine-xl-4.0" | "realvisxl-v5" | "lustify-v7" | "cyberrealistic-pony-v13"
+        | "noobai-xl-1.1" | "wai-illustrious-v15" | "one-obsession-v17" | "nsfw-gen-v2"
+        | "flux2-klein-4b" | "chroma1-hd" | "z-image" | "z-image-turbo")
+}
+
+pub(crate) fn image_model_row(c: &ImageCatalogEntry, installed: bool) -> Value {
+    let diffusers_edits = usize::from(diffusers_editable(c.id));
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "repo": c.repo,
+        // f32→JSON goes through f64 and turns 2.6 into
+        // 2.5999999046325684, so round to the tenth the catalog means.
+        "sizeGB": (c.size_gb as f64 * 10.0).round() / 10.0,
+        "minRamGB": c.min_ram_gb,
+        "steps": c.steps,
+        "guidance": c.guidance,
+        "defaultSize": c.default_size,
+        "unfiltered": c.unfiltered,
+        "description": c.description,
+        "retired": c.retired,
+        "installed": installed,
+        // Which engine runs it. An "mflux" model brings its engine
+        // along, so the interface does not ask for the sidecar's.
+        "family": if c.mflux.is_some() { "mflux" } else { "diffusers" },
+        // How many images an edit with it takes in all. 0: it makes
+        // images from text alone, and Edit does not offer it.
+        "editImages": c.mflux.map_or(diffusers_edits, |pack| pack.edit_images()),
+        // Whether the steps and the guidance set in Create reach a
+        // run. Said for the packs of the second engine alone.
+        "userSampling": c.mflux.map(|pack| pack.user_sampling()),
+        "loras": c.mflux.map_or(diffusers_edits > 0, |pack| pack.takes_loras()),
+        // Whether it enhances pictures instead of making them. Such a
+        // model is for Enhance Image alone (`mlx_upscale`).
+        "upscaler": c.mflux.is_some_and(|pack| pack.upscales()),
+    })
+}
+
 pub fn mlx_image_models(_state: &AppState, _args: &Value) -> CmdResult {
     let out: Vec<Value> = IMAGE_CATALOG
         .iter()
         .map(|c| (c, image_model_is_installed(c)))
         .filter(|(c, installed)| !c.retired || *installed)
         .map(|(c, installed)| {
-            json!({
-                "id": c.id,
-                "name": c.name,
-                "repo": c.repo,
-                // f32→JSON goes through f64 and turns 2.6 into
-                // 2.5999999046325684, so round to the tenth the catalog means.
-                "sizeGB": (c.size_gb as f64 * 10.0).round() / 10.0,
-                "minRamGB": c.min_ram_gb,
-                "steps": c.steps,
-                "guidance": c.guidance,
-                "defaultSize": c.default_size,
-                "unfiltered": c.unfiltered,
-                "description": c.description,
-                "retired": c.retired,
-                "installed": installed,
-                // Which engine runs it. An "mflux" model brings its engine
-                // along, so the interface does not ask for the sidecar's.
-                "family": if c.mflux.is_some() { "mflux" } else { "diffusers" },
-                // How many images an edit with it takes in all. 0: it makes
-                // images from text alone, and Edit does not offer it.
-                "editImages": c.mflux.map_or(0, |pack| pack.edit_images()),
-                // Whether the steps and the guidance set in Create reach a
-                // run. Said for the packs of the second engine alone.
-                "userSampling": c.mflux.map(|pack| pack.user_sampling()),
-                // Whether a run takes the LoRA stack of Create. The second
-                // engine does, the sidecar does not.
-                "loras": c.mflux.is_some_and(|pack| pack.takes_loras()),
-                // Whether it enhances pictures instead of making them. Such a
-                // model is for Enhance Image alone (`mlx_upscale`).
-                "upscaler": c.mflux.is_some_and(|pack| pack.upscales()),
-            })
+            let mut row = image_model_row(c, installed);
+            if !installed && c.mflux.is_some_and(|pack| mflux::shared_base(c.id, pack)) {
+                row["sharedBase"] = json!(true);
+            }
+            row
         })
         // The prompt enhancers are installed in the same lane and listed in
         // the same list, with a family of their own that keeps them out of
@@ -2686,8 +2703,7 @@ fn keep_sidecar_image(cancelled: bool, mut payload: Value, guidance: f32, dir: &
             Some(Err(e)) => println!("[MLX] could not persist the render ({e}), the gallery entry stays session-only"),
             None => {}
         }
-        // What the run took, for the entry in the gallery: the sidecar runs
-        // at the catalogue's guidance whatever Create's slider says.
+        // Keep the guidance actually sent to the sidecar in the gallery.
         obj.insert("guidance".into(), json!(guidance));
     }
     Ok(payload)
@@ -2727,6 +2743,60 @@ pub(crate) async fn ensure_diffusers_sidecar(
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     Ok(())
+}
+
+/// Called after verifying the installed snapshot. Create supplies a staged
+/// path, while the Local API already has the original base64 bytes.
+fn diffusers_body(req: &GenerateArgs, entry: &ImageCatalogEntry, staged: &std::path::Path, root: &std::path::Path) -> CmdResult {
+    use base64::Engine as _;
+    use super::mlx_loras;
+    let mut body = json!({
+        "prompt": req.prompt,
+        "negative_prompt": req.negative_prompt,
+        "steps": req.steps.unwrap_or(entry.steps),
+        "seed": req.seed,
+        "width": req.width.unwrap_or(entry.default_size),
+        "height": req.height.unwrap_or(entry.default_size),
+        "model_repo": entry.repo,
+        "dtype": entry.dtype,
+        "variant": load_variant(entry),
+        "guidance": req.guidance.unwrap_or(entry.guidance),
+        "cfg_param": entry.cfg_param,
+        "disable_safety_checker": entry.disable_safety_checker,
+        // We already own every file of this model — say so, and the load stops
+        // going to the hub. That is what makes an offline render possible.
+        "local_files_only": true,
+    });
+    let source = match &req.image_base64 {
+        Some(image) if image.trim().is_empty() => return Err("The source image is empty.".into()),
+        Some(image) => Some(image.clone()),
+        None if !req.images.is_empty() => {
+            let paths = mflux::staged_files(&req.images, staged)?;
+            let bytes = std::fs::read(&paths[0]).map_err(|e| os_error::english(&e).to_string())?;
+            if bytes.is_empty() { return Err("The source image is empty.".into()); }
+            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
+        None => None,
+    };
+    if let Some(image) = source {
+        body["image_base64"] = json!(image);
+        body["strength"] = json!(req.strength.unwrap_or(0.7));
+        if !matches!(req.width.zip(req.height), Some((w, h)) if w > 0 && h > 0) {
+            let fields = body.as_object_mut().unwrap();
+            fields.remove("width");
+            fields.remove("height");
+        }
+    }
+    if !req.loras.is_empty() {
+        if !diffusers_editable(entry.id) { return Err(format!("{} takes no LoRA.", entry.name)); }
+        let mut stack = Vec::new();
+        for lora in &req.loras {
+            mlx_loras::resolve(root, &lora.name)?;
+            stack.push(json!({"name": lora.name, "strength": mlx_loras::strength(lora.strength)}));
+        }
+        body["loras"] = Value::Array(stack);
+    }
+    Ok(body)
 }
 
 pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
@@ -2819,27 +2889,18 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         };
         return mflux::generate(entry, pack, request).await;
     }
-    if !req.images.is_empty() {
-        // The sidecar makes images from text. Run without the image, the
-        // prompt alone made an unrelated picture and passed it off as the edit.
-        return Err(crate::commands::bad_request(format!(
-            "{} cannot edit an image. Pick Qwen-Image 2.1 for Edit.",
-            entry.name
-        )));
+    if !req.images.is_empty() || req.image_base64.is_some() {
+        if !diffusers_editable(entry.id) || req.images.len() > 1 || req.mask.is_some() {
+            return Err(crate::commands::bad_request(format!(
+                "{} needs one unmasked source image for img2img. For masks or multiple images pick Qwen-Image 2.1.", entry.name
+            )));
+        }
     }
     if !req.cast.is_empty() {
         // C55: run without the cast, the picture would pass for one with the
         // characters in it.
         return Err(crate::commands::bad_request(format!(
             "Several characters in one picture need Z-Image Turbo on a Mac. {} makes one character at a time.",
-            entry.name
-        )));
-    }
-    if !req.loras.is_empty() {
-        // The sidecar has no place for a LoRA. Run without it, the image
-        // would pass for one made with the style that was picked.
-        return Err(crate::commands::bad_request(format!(
-            "{} takes no LoRA. Turn the LoRA stack off, or pick one of the quantized MLX models.",
             entry.name
         )));
     }
@@ -2866,6 +2927,8 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
     }
 
     name_installed_snapshot(entry);
+    let body = diffusers_body(&req, entry, &mflux::staged_images_dir(), &super::mlx_loras::loras_root())
+        .map_err(crate::commands::bad_request)?;
     let at_image = SidecarImage::begin(req.run.clone());
     let client = reqwest::Client::builder()
         // No limit on the whole request: a big pipeline (Chroma1-HD, Qwen-Image)
@@ -2875,29 +2938,6 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         .build()
         .map_err(|e| crate::commands::internal(e.to_string()))?;
 
-    let mut body = json!({
-        "prompt": req.prompt,
-        "negative_prompt": req.negative_prompt,
-        "steps": req.steps.unwrap_or(entry.steps),
-        "seed": req.seed,
-        "width": req.width.unwrap_or(entry.default_size),
-        "height": req.height.unwrap_or(entry.default_size),
-        "model_repo": entry.repo,
-        "dtype": entry.dtype,
-        "variant": load_variant(entry),
-        "guidance": entry.guidance,
-        "cfg_param": entry.cfg_param,
-        "disable_safety_checker": entry.disable_safety_checker,
-        // We already own every file of this model — say so, and the load stops
-        // going to the hub. That is what makes an offline render possible.
-        "local_files_only": image_model_is_installed(entry),
-    });
-    if let Some(image) = req.image_base64.as_ref() {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("image_base64".into(), json!(image));
-            obj.insert("strength".into(), json!(req.strength.unwrap_or(0.7)));
-        }
-    }
     let limit = sidecar_stall_limit(req.stall_timeout_secs);
     let started = std::time::Instant::now();
     let model = entry.name;
@@ -2956,7 +2996,7 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         .json()
         .await
         .map_err(|e| crate::commands::internal(e.to_string()))?;
-    keep_sidecar_image(at_image.cancelled(), payload, entry.guidance, &images_root())
+    keep_sidecar_image(at_image.cancelled(), payload, req.guidance.unwrap_or(entry.guidance), &images_root())
 }
 
 /// "Improve my prompt" with Qwen-Image 2.1 on a Mac: rewrite a prompt with an
@@ -3438,6 +3478,7 @@ pub fn mlx_start(_state: &AppState, _args: &Value) -> CmdResult {
     server_cmd
         .arg(&server)
         .env("LU_MLX_PORT", MLX_PORT.to_string())
+        .env("LU_MLX_LORAS", super::mlx_loras::loras_root())
         .env("HF_HOME", hf_home())
         .env("HF_XET_CACHE", hf_xet_cache_dir())
         .stdout(stdout)
@@ -3659,7 +3700,7 @@ mod tests {
         let finish = &finish[..finish.find("\npub fn ").unwrap()];
         assert_eq!(finish.matches("name_installed_main(slot, entry, &snap);").count(), 2);
         let named = body.find("    name_installed_snapshot(entry);\n").expect("the render names it");
-        let sent = body.find("\"local_files_only\": image_model_is_installed(entry)").unwrap();
+        let sent = body.find("let body = diffusers_body(&req, entry,").unwrap();
         assert!(named < sent, "the ref is written before the load is sent");
     }
 
@@ -4029,7 +4070,7 @@ mod tests {
         assert!(SERVER_PY.contains("@app.get(\"/progress\")"));
         let generate = &src[src.find("pub async fn mlx_generate(").unwrap()..];
         let generate = &generate[..generate.find("\npub(crate) fn images_root()").unwrap()];
-        assert!(generate.contains("keep_sidecar_image(at_image.cancelled(), payload, entry.guidance, &images_root())"));
+        assert!(generate.contains("keep_sidecar_image(at_image.cancelled(), payload, req.guidance.unwrap_or(entry.guidance), &images_root())"));
     }
 
     /// Fund 6: the second engine's run has its place before the sidecar is
@@ -4902,6 +4943,38 @@ mod tests {
         for line in REQUIREMENTS_TXT.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("--hash=")) {
             assert!(line.contains("==") && !line.contains(">="), "{line} is not pinned");
         }
+    }
+
+    #[test]
+    fn diffusers_body_retains_edit_options_and_validates_staged_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let entry = image_catalog_lookup("lustify-v7").unwrap();
+        std::fs::write(dir.join("test.png"), b"abc").unwrap();
+        std::fs::write(dir.join("sky.safetensors"), b"abc").unwrap();
+        let mut req: GenerateArgs = serde_json::from_value(json!({
+            "prompt": "sky", "images": [dir.join("test.png")], "strength": 0.5, "guidance": 3.5,
+            "steps": 16, "negative_prompt": "rain", "loras": [{"name": "sky.safetensors", "strength": 0.25}]
+        })).unwrap();
+        let body = diffusers_body(&req, entry, dir, dir).unwrap();
+        assert_eq!(body["local_files_only"], true);
+        assert_eq!(body["image_base64"], "YWJj");
+        assert_eq!(body["strength"], 0.5);
+        assert_eq!(body["guidance"], 3.5);
+        assert_eq!(body["steps"], 16);
+        assert_eq!(body["negative_prompt"], "rain");
+        assert_eq!(body["loras"][0]["strength"], 0.25);
+        assert!(body.get("width").is_none() && body.get("height").is_none());
+        assert!(diffusers_body(&req, entry, &dir.join("missing"), dir).is_err());
+        req.images.clear();
+        req.image_base64 = Some("YWJj".into());
+        req.width = Some(832);
+        req.height = Some(1248);
+        let body = diffusers_body(&req, entry, dir, dir).unwrap();
+        assert_eq!(body["width"], 832);
+        assert_eq!(body["height"], 1248);
+        req.loras[0].name = "../sky.safetensors".into();
+        assert!(diffusers_body(&req, entry, dir, dir).is_err());
     }
 
     #[test]
