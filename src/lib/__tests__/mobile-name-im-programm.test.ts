@@ -130,6 +130,12 @@ const ALLOWED: Allowed[] = [
   },
   {
     file: WORDING_FILE,
+    has: 'pub const UPSTREAM_BUNDLE_ID: &str = "com.purpledoubled.locally-uncensored";',
+    klasse: 'd',
+    grund: 'Bundle-ID der Upstream-App: die Agent-Sandbox der macOS-Produktgabel (oh-my-lu, 2026-12) sperrt deren WebKit-Speicher. Unter cfg(not(mobile)), im Handy-Bau nicht uebersetzt.',
+  },
+  {
+    file: WORDING_FILE,
     has: 'pub const UPSTREAM_KEYCHAIN_SERVICE: &str = "com.locallyuncensored.providerkeys";',
     klasse: 'd',
     grund: 'Upstream-Namen fuer den einmaligen Import der macOS-Produktgabel (oh-my-lu, 2026-12): Quelle, aus der gelesen wird, nie Ziel. Unter cfg(not(mobile)), im Handy-Bau nicht uebersetzt.',

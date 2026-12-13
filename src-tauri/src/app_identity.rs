@@ -49,17 +49,17 @@
 /// names. The macOS fork reads them as the source of a first-launch import
 /// and never joins the literals by hand. Desktop only (a phone build has no
 /// upstream profile beside it, and its binary must not carry the long name).
-/// The importer reads `UPSTREAM_APP_DIR` and `UPSTREAM_KEYCHAIN_SERVICE` on
-/// macOS; the other three name the rest of the upstream namespace and are read
-/// only by the tests that pin it.
+/// On macOS the importer reads them as its source and the agent sandbox
+/// closes the upstream profile beside the fork's own; elsewhere only the tests
+/// that pin them read them.
 #[cfg(not(mobile))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const UPSTREAM_APP_DIR: &str = "lu-labs";
 #[cfg(not(mobile))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const UPSTREAM_APP_CONFIG_DIR: &str = "locally-uncensored";
 #[cfg(not(mobile))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const UPSTREAM_APP_DISPLAY_DIR: &str = "Locally Uncensored";
 #[cfg(not(mobile))]
 #[cfg_attr(not(test), allow(dead_code))]
@@ -67,6 +67,12 @@ pub const UPSTREAM_AGENT_WORKSPACE_DIR: &str = "agent-workspace";
 #[cfg(not(mobile))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const UPSTREAM_KEYCHAIN_SERVICE: &str = "com.locallyuncensored.providerkeys";
+/// Bundle identifier of the upstream desktop app (`tauri.conf.json`). The
+/// macOS fork has its own (`tauri.macos.conf.json`); the agent sandbox closes
+/// the upstream app's WebKit storage under this name.
+#[cfg(not(mobile))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const UPSTREAM_BUNDLE_ID: &str = "com.purpledoubled.locally-uncensored";
 
 /// Haupt-Datenverzeichnis dieser App unter `data_local_dir()`, `cache_dir()`
 /// und `config_dir()`.
@@ -261,6 +267,7 @@ mod tests {
         assert_eq!(UPSTREAM_APP_DISPLAY_DIR, "Locally Uncensored");
         assert_eq!(UPSTREAM_AGENT_WORKSPACE_DIR, "agent-workspace");
         assert_eq!(UPSTREAM_KEYCHAIN_SERVICE, "com.locallyuncensored.providerkeys");
+        assert_eq!(UPSTREAM_BUNDLE_ID, "com.purpledoubled.locally-uncensored");
     }
 
     /// Linux and Windows keep the upstream profile. Changing a name here would

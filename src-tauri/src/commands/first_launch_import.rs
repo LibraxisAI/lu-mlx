@@ -16,8 +16,9 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::app_identity::KEYCHAIN_SERVICE;
-// The upstream names are read only by the live macOS resolver and by tests.
-#[cfg(any(test, all(desktop, target_os = "macos")))]
+// The upstream names are read only by the live macOS resolver and by the
+// macOS tests.
+#[cfg(target_os = "macos")]
 use crate::app_identity::UPSTREAM_KEYCHAIN_SERVICE;
 #[cfg(all(not(test), desktop, target_os = "macos"))]
 use crate::app_identity::UPSTREAM_APP_DIR;
