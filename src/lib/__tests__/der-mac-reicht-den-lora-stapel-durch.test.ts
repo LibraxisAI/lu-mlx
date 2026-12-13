@@ -4,10 +4,9 @@
  * LoRA files on its command line, from a folder of the app. These cases hold
  * the way from the catalogue to the request:
  *
- *   the catalogue says which models take a stack (the packs of the second
- *   engine do, the sidecar's models do not),
+ *   the catalogue says which models take a stack (including Diffusers),
  *   a run sends the stack to such a model, in the order it was picked,
- *   a model of the sidecar is never sent one,
+ *   a model without stack support is never sent one,
  *   and the store keeps the stack against the Mac's folder the way it keeps
  *   it against ComfyUI's list.
  *
@@ -69,14 +68,14 @@ beforeEach(async () => {
 describe('which models take a LoRA stack on the Mac', () => {
   it('Rust says it under the name read here, and takes the stack under the name sent here', () => {
     const rust = readFileSync(resolve(WURZEL, 'src-tauri/src/commands/mlx.rs'), 'utf8')
-    expect(rust).toContain('"loras": c.mflux.is_some_and(|pack| pack.takes_loras())')
+    expect(rust).toContain('"loras": c.mflux.map_or(diffusers_edits > 0, |pack| pack.takes_loras())')
     expect(rust).toContain('loras: Vec<LoraArg>')
     expect(rust).toMatch(/struct LoraArg \{\s*name: String,\s*#\[serde\(default = "full_strength"\)\]\s*strength: f32,/)
     const folder = readFileSync(resolve(WURZEL, 'src-tauri/src/commands/mlx_loras.rs'), 'utf8')
     for (const key of ['"name": l.name', '"sizeBytes": l.bytes', '"keys": l.keys.id()', '"dir": root.to_string_lossy()']) expect(folder).toContain(key)
   })
 
-  it('the packs of the second engine do, the models of the sidecar do not', () => {
+  it('only rows with stack support enable the picker', () => {
     const list = buildMlxImageModels([SDTURBO, ZIMAGE, QWEN, TURBO])
     expect(list.map((m) => [m.name, m.mlxLoras])).toEqual([
       ['MLX sd-turbo', undefined],
@@ -129,7 +128,7 @@ describe('a run hands the stack to the second engine', () => {
     expect(sent()).toEqual({ prompt: 'x' })
   })
 
-  it('COUNTER-CHECK: a model of the sidecar is never sent one', async () => {
+  it('COUNTER-CHECK: a model without stack support is never sent one', async () => {
     await generateMlxImageDataUrl({ prompt: 'x', model: 'sd-turbo', steps: 4, seed: 1, loras: STACK })
     expect(sent()).toEqual({ prompt: 'x', model: 'sd-turbo', steps: 4, seed: 1, run: expect.any(String), stall_timeout_secs: expect.any(Number) })
   })

@@ -453,6 +453,9 @@ pub fn groesse_lesen_mit_ratio(
     height: Option<u32>,
     aspect_ratio: Option<&str>,
 ) -> (Option<u32>, Option<u32>) {
+    if matches!(aspect_ratio.map(str::trim), Some("source" | "auto" | "original")) {
+        return (None, None);
+    }
     if width.is_some() || height.is_some() {
         return (width, height);
     }
@@ -771,7 +774,7 @@ pub async fn handle_images_edits(
 
     // Extract one or more input images (`image` or `images`).
     let mut rohe_bilder: Vec<String> = Vec::new();
-    if let Some(img) = map.get("image").and_then(bild_text_aus_json) {
+    if let Some(img) = map.get("image").or_else(|| map.get("image_base64")).and_then(bild_text_aus_json) {
         rohe_bilder.push(img);
     }
     if let Some(arr) = map.get("images").and_then(Value::as_array) {
@@ -823,8 +826,14 @@ pub async fn handle_images_edits(
     };
 
     let qualifiziert = qualified_id(Lane::Mlx, &modell.id);
+    let diffusion = modell.kind == MlxArt::ImageEdit && crate::commands::mlx::diffusers_editable(&modell.id);
+    if diffusion && (rohe_bilder.len() != 1 || map.get("mask").and_then(bild_text_aus_json).is_some()) {
+        nutzung.fehler();
+        return fehler_mit(StatusCode::BAD_REQUEST, "invalid_request_error",
+            "This model takes one unmasked source image.", Some("image"), Some("invalid_value"));
+    }
     let mut staged_paths = Vec::with_capacity(rohe_bilder.len());
-    for raw in &rohe_bilder {
+    for raw in rohe_bilder.iter().filter(|_| !diffusion) {
         match stage_bild_wert(raw) {
             Ok(p) => staged_paths.push(p),
             Err(e) => {
@@ -922,7 +931,7 @@ pub async fn handle_images_edits(
             if let Some(loras) = map.get("loras").filter(|v| v.is_array()) {
                 a["loras"] = loras.clone();
             }
-            if modell.kind == MlxArt::ImageEdit {
+            if modell.kind == MlxArt::ImageEdit && !diffusion {
                 a["images"] = json!(staged_paths);
             }
             if let Some(m) = staged_mask {
@@ -2269,6 +2278,72 @@ pub struct AppMlx {
 }
 
 #[cfg(desktop)]
+pub(crate) fn installed_image_model(item: &Value) -> Option<MlxModell> {
+    let installed = item["installed"] == true || item["sharedBase"] == true;
+    if !installed || (item["retired"].as_bool() == Some(true) && item["id"] != "nsfw-gen-v2") {
+        return None;
+    }
+    let id = item["id"].as_str()?.to_owned();
+    let family = item.get("family").and_then(Value::as_str).unwrap_or("diffusers");
+    let upscaler = item.get("upscaler").and_then(Value::as_bool).unwrap_or(false);
+    let edit_images = item["editImages"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let default_steps = item["steps"].as_u64().and_then(|n| u32::try_from(n).ok());
+
+    let (kind, modalities, capabilities): (_, &[_], &[_]) = if family == "enhancer" {
+        (
+            MlxArt::PromptEnhancer,
+            &["text"],
+            &["prompt_enhancement", "chat", "responses"],
+        )
+    } else if upscaler {
+        (
+            MlxArt::ImageUpscale,
+            &["image"],
+            &["image_edit", "image_upscale", "responses"],
+        )
+    } else if edit_images > 0 {
+        (
+            MlxArt::ImageEdit,
+            &["text", "image"],
+            &["image_generation", "image_edit", "responses"],
+        )
+    } else {
+        (
+            MlxArt::Image,
+            &["text", "image"],
+            &["image_generation", "responses"],
+        )
+    };
+    let user_sampling = match family {
+        "mflux" => item["userSampling"].as_bool(),
+        "diffusers" => default_steps.map(|steps| steps > 9),
+        _ => None,
+    };
+    Some(MlxModell {
+        id,
+        kind,
+        modality: kind.primary_modality().to_string(),
+        modalities: modalities.iter().map(|m| (*m).to_string()).collect(),
+        capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+        label: item["name"].as_str().map(str::to_string),
+        edit_images: match kind {
+            MlxArt::Image | MlxArt::ImageEdit => Some(edit_images),
+            MlxArt::ImageUpscale => Some(1),
+            _ => None,
+        },
+        user_sampling,
+        supports_loras: item["loras"].as_bool(),
+        supports_strength: Some(kind == MlxArt::ImageEdit),
+        supports_mask: Some(kind == MlxArt::ImageEdit && family == "mflux"),
+        default_steps,
+        default_guidance: item["guidance"].as_f64(),
+    })
+}
+
+#[cfg(desktop)]
 impl MlxHost for AppMlx {
     fn installiert(&self) -> Vec<MlxModell> {
         use tauri::Manager;
@@ -2279,73 +2354,7 @@ impl MlxHost for AppMlx {
         if let Ok(Value::Array(items)) =
             crate::commands::mlx::mlx_image_models(st.inner(), &Value::Null)
         {
-            for item in items {
-                let installed = item.get("installed").and_then(Value::as_bool).unwrap_or(false);
-                let retired = item.get("retired").and_then(Value::as_bool).unwrap_or(false);
-                if !installed || retired {
-                    continue;
-                }
-                let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string) else {
-                    continue;
-                };
-                let family = item.get("family").and_then(Value::as_str).unwrap_or("diffusers");
-                let upscaler = item.get("upscaler").and_then(Value::as_bool).unwrap_or(false);
-                let edit_images = item["editImages"]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(0);
-                let default_steps = item["steps"].as_u64().and_then(|n| u32::try_from(n).ok());
-
-                let (kind, modalities, capabilities): (_, &[_], &[_]) = if family == "enhancer" {
-                    (
-                        MlxArt::PromptEnhancer,
-                        &["text"],
-                        &["prompt_enhancement", "chat", "responses"],
-                    )
-                } else if upscaler {
-                    (
-                        MlxArt::ImageUpscale,
-                        &["image"],
-                        &["image_edit", "image_upscale", "responses"],
-                    )
-                } else if edit_images > 0 {
-                    (
-                        MlxArt::ImageEdit,
-                        &["text", "image"],
-                        &["image_generation", "image_edit", "responses"],
-                    )
-                } else {
-                    (
-                        MlxArt::Image,
-                        &["text", "image"],
-                        &["image_generation", "responses"],
-                    )
-                };
-                let user_sampling = match family {
-                    "mflux" => item["userSampling"].as_bool(),
-                    "diffusers" => default_steps.map(|steps| steps > 9),
-                    _ => None,
-                };
-                raus.push(MlxModell {
-                    id,
-                    kind,
-                    modality: kind.primary_modality().to_string(),
-                    modalities: modalities.iter().map(|m| (*m).to_string()).collect(),
-                    capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
-                    label: item["name"].as_str().map(str::to_string),
-                    edit_images: match kind {
-                        MlxArt::Image | MlxArt::ImageEdit => Some(edit_images),
-                        MlxArt::ImageUpscale => Some(1),
-                        _ => None,
-                    },
-                    user_sampling,
-                    supports_loras: item["loras"].as_bool(),
-                    supports_strength: Some(kind == MlxArt::ImageEdit),
-                    supports_mask: Some(kind == MlxArt::ImageEdit),
-                    default_steps,
-                    default_guidance: item["guidance"].as_f64(),
-                });
-            }
+            raus.extend(items.iter().filter_map(installed_image_model));
         }
 
         // 2. macOS Vision Cutout & LaMa Object Erase

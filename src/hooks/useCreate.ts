@@ -1438,13 +1438,16 @@ export function useCreate() {
       const listed = state.imageModelList.find((m) => m.name === effImageModel)
       // An edit: the source first, then as many references as the model
       // reads on Windows (lib/edit-references). The canvas set in Create is
-      // the pixel budget every image is scaled to, the number Windows hands
-      // TextEncodeQwenImage21. The result takes the shape of the source: with
-      // one image the engine does that itself, with several it would follow
-      // the last one, so the size is worked out here.
+      // the encoder budget. A single source needs no explicit canvas:
+      // each engine reads the staged image before fitting its own grid.
       // Never 1024 by 1024: the model does not edit on that canvas, the
       // engine would move the run to 1056, and the request names the size
       // that runs (`edit_side` and `canvas` in image_mflux.rs, mirrored).
+      const singleSource = mlxEdit && listed?.editImages === 1
+      if (singleSource && mask?.url) {
+        setError('This model edits the whole image. Clear the mask or pick Qwen-Image 2.1.')
+        return
+      }
       const editBudget = qwenEditResolution(width, height)
       // As many as this Mac's memory takes at that canvas, the number the
       // reference strip offers (lib/mac-edit-memory); the ones past it stay
@@ -1453,7 +1456,7 @@ export function useCreate() {
         ? macEditReferenceRoom(editBudget, listed?.packGb ?? 0, await Promise.resolve().then(() => getSharedMemoryGb()).catch(() => 0))
         : null
       const editRefs = mlxEdit && source
-        ? [source, ...references.slice(0, Math.min(extraReferenceSlots(listed?.type, effImageModel), macRoom ?? Infinity))]
+        ? [source, ...references.slice(0, Math.min(extraReferenceSlots(listed?.type, effImageModel), macRoom ?? Infinity, (listed?.editImages ?? 1) - 1))]
         : []
       // More than four images share a pixel budget (referenceSide in
       // lib/edit-references). Here only the images shrink: the engine takes
@@ -1467,10 +1470,12 @@ export function useCreate() {
       // around it, and the model made up a new face. Only with a mask is the
       // picture (and its mask) still cut to the shape (lib/cover-crop): the
       // painted area has to sit where it sits in the result.
-      const macShape = mlxEdit && !!source && listed?.type === 'qwenimage' && state.qwenEditShape === 'canvas'
+      const macShape = mlxEdit && !!source && (listed?.type === 'qwenimage' || singleSource) && state.qwenEditShape === 'canvas'
       const macShapeCrop = macShape && !!mask?.url
       const shapeOf = macShape ? { width, height } : source
-      const editSize = mlxEdit && source && (editRefs.length > 1 || macShape) ? macEditCanvas(editCanvas(editBudget, shapeOf!)) : null
+      const editSize = mlxEdit && source && (editRefs.length > 1 || macShape)
+        ? singleSource ? { width, height } : macEditCanvas(editCanvas(editBudget, shapeOf!))
+        : null
       // "Transparent background": the same prompt wrapper the Windows graph
       // uses. The model writes the alpha channel and the engine keeps it.
       const transparent = wantsTransparent({

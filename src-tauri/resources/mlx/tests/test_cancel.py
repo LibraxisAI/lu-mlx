@@ -50,6 +50,8 @@ class _BaseModel:
 
 
 class _Image:
+    width = height = 512
+
     def save(self, buf, format):
         buf.write(b"\x89PNG")
 

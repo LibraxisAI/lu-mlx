@@ -3689,6 +3689,59 @@ mod mlx_lane_tests {
         assert_eq!(unload_res.status(), 200);
     }
 
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn installed_diffusers_advertise_edits_and_keep_source_shape_through_http() {
+        use crate::commands::{local_api_mlx::installed_image_model, mlx::{image_model_row, IMAGE_CATALOG}};
+        use serde_json::{json, Value};
+        let ids = ["lustify-v7", "cyberrealistic-pony-v13", "chroma1-hd", "flux2-klein-4b",
+            "juggernaut-xl-v9", "realvisxl-v5", "realistic-vision-v51", "z-image-turbo",
+            "sd-turbo", "nsfw-gen-v2", "qwen-image-2.1-8bit", "qwen-image-2.1-turbo"];
+        let rows = ids.iter().map(|id| {
+            let entry = IMAGE_CATALOG.iter().find(|c| c.id == *id).unwrap();
+            assert!(installed_image_model(&image_model_row(entry, false)).is_none());
+            let mut row = image_model_row(entry, true);
+            if *id == "qwen-image-2.1-8bit" {
+                row["installed"] = json!(false);
+                row["sharedBase"] = json!(true);
+            }
+            installed_image_model(&row).unwrap()
+        }).collect();
+        let mlx = FalscheMlx::mit_katalog(rows, Vec::new());
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let client = reqwest::Client::new();
+        let models: Value = client.get(format!("http://{api}/v1/models")).bearer_auth(T)
+            .send().await.unwrap().json().await.unwrap();
+        for id in ids {
+            let row = models["data"].as_array().unwrap().iter().find(|m| m["id"] == format!("mlx/{id}")).unwrap();
+            assert!(row["capabilities"].as_array().unwrap().contains(&json!("image_edit")));
+            assert_eq!(row["supports_strength"], true);
+            assert_eq!(row["supports_loras"], true);
+            assert_eq!(row["supports_mask"], id.starts_with("qwen"));
+            assert_eq!(row["edit_images"], if id.starts_with("qwen") { 10 } else { 1 });
+        }
+        for (id, ratio) in [("lustify-v7", ""), ("flux2-klein-4b", "source"), ("sd-turbo", "auto"), ("chroma1-hd", "original")] {
+            let mut input = json!({"model": format!("mlx/{id}"), "prompt": "blue sky", "image": PNG_1X1,
+                "negative_prompt":"rain", "strength":0.65, "guidance":3.5, "steps":8,
+                "loras":[{"name":"style/sky.safetensors", "strength":0.5}]});
+            if !ratio.is_empty() {
+                input["aspect_ratio"] = json!(ratio);
+                input["size"] = json!("1024x1024");
+            }
+            client.post(format!("http://{api}/v1/images/edits")).bearer_auth(T).json(&input)
+                .send().await.unwrap().error_for_status().unwrap();
+            let calls = mlx.aufrufe.lock().unwrap();
+            let (kind, args) = calls.last().unwrap();
+            assert_eq!(kind, "bild:ImageEdit");
+            assert_eq!(args["model"], id);
+            assert_eq!(args["image_base64"], PNG_1X1);
+            for key in ["strength", "negative_prompt", "steps", "guidance", "loras"] {
+                assert_eq!(args[key], input[key]);
+            }
+            for key in ["width", "height", "images"] { assert!(args.get(key).is_none()); }
+        }
+    }
+
     #[tokio::test]
     async fn image_edits_prefer_edit_alias_targets_and_forward_diffusion_options() {
         let mlx = FalscheMlx::mit_katalog(

@@ -24,6 +24,9 @@ torch==2.12.1 \
     --hash=sha256:e9b6f7d2dd66ea87a3ae620069d31335d594c06effb1a383bdd21cfe61e44ece \
     --hash=sha256:ec56e82be6a8b0c036771a77f7d32ad3c299770571af9815b3dafe61434389d5 \
     --hash=sha256:ef81f503912effea2ce3d9b12a2e3a6ed488943e91271c90c7a829f60baf6aa2
+# Diffusers uses PEFT to attach and remove per-request LoRA adapters.
+peft==0.22.0 \
+    --hash=sha256:397f09710e3e1b6ad730211468839aa271732b51a50e99d4f44f2a6e8d9a9f0b
 diffusers==0.38.0 \
     --hash=sha256:18e53f9e539096320470f62c6360a6fd5727ff28cffda566265316e13fcdb612 \
     --hash=sha256:1e094ec5c16f18c42fb89d37f07a94cf9aab3ebbe527ab059c609597b8857626
