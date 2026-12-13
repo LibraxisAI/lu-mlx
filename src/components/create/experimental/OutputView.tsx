@@ -153,7 +153,9 @@ export function GeneratingView() {
             No preview picture for this run. ComfyUI sends one from its December 2025 versions on, and not for every model. The video shows here when it is done.
           </p>
         )}
-        <p className="t-body text-gray-300 tracking-wide">{progressText || 'Generating…'}</p>
+        <p role="status" className={progressPhase === 'queued'
+          ? 'rounded-full bg-lu-accent/10 px-3 py-1 t-small text-lu-accent'
+          : 't-body text-gray-300 tracking-wide'}>{progressText || 'Generating…'}</p>
         {isLoading && !isMlxImageHost() && <ColdLoadLine />}
         {scenes && <SceneProgress />}
         {progress > 0 && !scenes && (

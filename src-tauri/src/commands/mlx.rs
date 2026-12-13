@@ -39,6 +39,9 @@ pub const MLX_PORT: u16 = 47712;
 #[path = "image_mflux.rs"]
 mod mflux;
 
+#[path = "mlx_queue.rs"]
+pub(crate) mod queue;
+
 /// The Qwen-Image 2.1 prompt enhancer, which runs in the place of an image.
 #[path = "mlx_enhancer.rs"]
 mod enhancer;
@@ -2799,7 +2802,7 @@ fn diffusers_body(req: &GenerateArgs, entry: &ImageCatalogEntry, staged: &std::p
     Ok(body)
 }
 
-pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
+pub async fn mlx_generate(_state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
     let req: GenerateArgs = serde_json::from_value(args.clone())
         .map_err(|e| crate::commands::bad_request(e.to_string()))?;
 
@@ -2865,8 +2868,9 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         // the unload below can take seconds, and in them a Remove of the
         // pack or an image in the sidecar would have read "nothing runs".
         let _claim = mflux::claim_run(req.run.clone()).ok_or_else(|| {
-            crate::commands::bad_request("An image is already being generated on this Mac. Wait for it to finish.")
+            crate::commands::bad_request("The image worker did not release its previous process. Please retry.")
         })?;
+        ticket.check()?;
         // Both engines load into the one memory the Mac has. What the
         // sidecar holds goes first, and a sidecar that does not answer is
         // not a reason to refuse the image.
@@ -2906,7 +2910,7 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
     }
     if mflux::busy() {
         return Err(crate::commands::bad_request(
-            "An image is already being generated on this Mac. Wait for it to finish.",
+            "The image worker did not release its previous process. Please retry.",
         ));
     }
     // A model that was removed while its tile was still picked. Sent on, the
@@ -2930,6 +2934,7 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
     let body = diffusers_body(&req, entry, &mflux::staged_images_dir(), &super::mlx_loras::loras_root())
         .map_err(crate::commands::bad_request)?;
     let at_image = SidecarImage::begin(req.run.clone());
+    ticket.check()?;
     let client = reqwest::Client::builder()
         // No limit on the whole request: a big pipeline (Chroma1-HD, Qwen-Image)
         // takes minutes to page in and many more to run. The watch below ends
@@ -3003,8 +3008,8 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
 /// installed prompt enhancer (`enhancer::enhance`). It takes the place of an
 /// image, so Cancel in Create ends it through `mlx_generate_cancel` by the
 /// name of its run, and the quit path ends it with an image's.
-pub async fn mlx_enhance_prompt(state: &AppState, args: &Value) -> CmdResult {
-    enhancer::enhance(state, args).await
+pub async fn mlx_enhance_prompt(state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
+    enhancer::enhance(state, args, ticket).await
 }
 
 /// Where generated stills live. Sibling of the video lane's outputs root and
@@ -3199,7 +3204,14 @@ pub(crate) fn real_run_install_mflux_engine(state: &AppState) -> bool {
 /// How far the image is that the second engine is making: `running`, `step`
 /// and `steps`. An image of the sidecar reports its steps where its pipeline
 /// counts them (`GET /progress`); one that does not leaves `running` false.
-pub fn mlx_generate_progress(_state: &AppState, _args: &Value) -> CmdResult {
+pub fn mlx_generate_progress(_state: &AppState, args: &Value) -> CmdResult {
+    if let Some(run) = args.get("run").and_then(Value::as_str) {
+        match queue::IMAGES.position(run) {
+            Some(1) => {}
+            Some(position) => return Ok(json!({"running":false, "phase":"queued", "position":position, "step":0, "steps":0})),
+            None => return Ok(json!({"running":false, "step":0, "steps":0})),
+        }
+    }
     let engine = mflux::progress();
     if engine.get("running").and_then(Value::as_bool) == Some(true) || !sidecar_at_an_image() {
         return Ok(engine);
@@ -3223,12 +3235,20 @@ pub fn mlx_generate_progress(_state: &AppState, _args: &Value) -> CmdResult {
 /// `stopped` is false when there was no such image.
 pub fn mlx_generate_cancel(_state: &AppState, args: &Value) -> CmdResult {
     let run = args.get("run").and_then(|v| v.as_str());
-    let engine = mflux::stop_run(run);
+    let Some((_ticket, active)) = queue::IMAGES.cancel(run) else {
+        return Ok(json!({ "ok": true, "stopped": false }));
+    };
+    if !active {
+        return Ok(json!({ "ok": true, "stopped": true }));
+    }
+    // The ticket already records cancellation during setup. If a process
+    // exists, interrupt it too. Keep the ticket until /cancel returns.
+    mflux::stop_run(run);
     let sidecar = cancel_sidecar_images(run);
     if sidecar {
         let _ = sidecar_ask(MLX_PORT, "POST", "/cancel");
     }
-    Ok(json!({ "ok": true, "stopped": engine || sidecar }))
+    Ok(json!({ "ok": true, "stopped": true }))
 }
 
 #[derive(serde::Deserialize)]
@@ -3272,7 +3292,7 @@ fn upscaler_for(asked: Option<&str>) -> Result<(&'static ImageCatalogEntry, &'st
 /// larger. Answers like `mlx_generate`: `image_base64`, `width`, `height`,
 /// `steps`, `output`. Progress and Cancel are those of `mlx_generate`
 /// (`mlx_generate_progress`, `mlx_generate_cancel` with the same `run`).
-pub async fn mlx_upscale(_state: &AppState, args: &Value) -> CmdResult {
+pub async fn mlx_upscale(_state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
     let req: UpscaleArgs = serde_json::from_value(args.clone()).map_err(|e| crate::commands::bad_request(e.to_string()))?;
     let (entry, pack) = upscaler_for(req.model.as_deref()).map_err(crate::commands::bad_request)?;
     ensure_image_engine_supported()?;
@@ -3314,7 +3334,8 @@ pub async fn mlx_upscale(_state: &AppState, args: &Value) -> CmdResult {
         return Err(crate::commands::bad_request("The previous image is still finishing. Try again in a moment."));
     }
     let _claim = mflux::claim_run(req.run.clone())
-        .ok_or_else(|| crate::commands::bad_request("An image is already being generated on this Mac. Wait for it to finish."))?;
+        .ok_or_else(|| crate::commands::bad_request("The image worker did not release its previous process. Please retry."))?;
+    ticket.check()?;
     let _ = mlx_unload(_state, &Value::Null).await;
     mflux::upscale(entry, pack, input, factor, req.seed).await
 }

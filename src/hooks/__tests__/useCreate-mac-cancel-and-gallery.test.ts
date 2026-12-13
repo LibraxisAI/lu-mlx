@@ -5,7 +5,7 @@
  *   Fund 8   After Cancel the engine may still be at the image for a moment
  *            (a model that is loading cannot be interrupted). A click on
  *            Create in that time was swallowed without a word. It is now
- *            answered with one line, and the image of the cancelled run
+ *            queued behind the stopping job, and the image of the cancelled run
  *            never reaches the gallery.
  *   Fund 9   The gallery writes the guidance the run took. For a pack that
  *            reads no slider that is the engine's number and not the slider's.
@@ -55,7 +55,6 @@ import { useCreateStore } from '../../stores/createStore'
 import type { ClassifiedModel } from '../../api/comfyui'
 
 const ZIMAGE: ClassifiedModel = { name: 'MLX Z-Image Turbo 4-bit', type: 'zimage', source: 'checkpoint', editImages: 0, ownSampling: true }
-const STILL = 'The previous image is still finishing. Try again in a moment.'
 const state = () => useCreateStore.getState()
 const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 0)) }) }
 
@@ -76,7 +75,7 @@ beforeEach(() => {
 })
 
 describe('Create again while the cancelled image is still finishing', () => {
-  it('is answered with a line, and the cancelled image never reaches the gallery', async () => {
+  it('queues a follow-up, and the cancelled image never reaches the gallery', async () => {
     mlx.wait = true
     const { result } = renderHook(() => useCreate())
     let first: Promise<void> = Promise.resolve()
@@ -90,22 +89,40 @@ describe('Create again while the cancelled image is still finishing', () => {
     expect(state().isGenerating).toBe(false)
     expect(state().error).toBeNull()
 
-    // The engine is still at it. A click now is told so.
+    act(() => state().setPrompt('a green apple'))
     await act(async () => { await result.current.generate() })
-    expect(state().error).toBe(STILL)
-    expect(mlx.runs).toHaveLength(1)
-
-    // It comes back with its image: dropped, and the line goes with it.
-    await act(async () => { mlx.finish!(); await first })
-    expect(state().gallery).toHaveLength(0)
+    expect(result.current.queuedImages).toHaveLength(1)
     expect(state().error).toBeNull()
-    expect(state().isGenerating).toBe(false)
-
-    // And now the click starts a run.
+    expect(mlx.runs).toHaveLength(1)
     mlx.wait = false
-    await act(async () => { await result.current.generate() })
-    expect(mlx.runs).toHaveLength(2)
-    expect(state().gallery).toHaveLength(1)
+    await act(async () => { mlx.finish!(); await first })
+    expect(state().gallery.map((item) => item.prompt)).toEqual(['a green apple'])
+    expect(result.current.queuedImages).toHaveLength(0)
+    expect(state().isGenerating).toBe(false)
+  })
+
+  it('keeps prompt snapshots in order and removes a queued job without stopping the current one', async () => {
+    mlx.wait = true
+    const { result } = renderHook(() => useCreate())
+    let first!: Promise<void>
+    act(() => { first = result.current.generate() })
+    await settle()
+    act(() => {
+      for (const prompt of ['second', 'cancel me', 'last']) {
+        state().setPrompt(prompt)
+        result.current.enqueueImage()
+      }
+      state().setPrompt('still typing')
+    })
+    expect(result.current.queuedImages.map((item) => item.prompt)).toEqual(['second', 'cancel me', 'last'])
+    act(() => result.current.cancelQueuedImage(result.current.queuedImages[1].id))
+    expect(mlx.runs).toHaveLength(1)
+    mlx.wait = false
+    await act(async () => { mlx.finish!(); await first })
+    expect(mlx.runs.map((r) => r.prompt)).toEqual(['a red apple', 'second', 'last'])
+    expect(state().prompt).toBe('still typing')
+    expect(state().gallery).toHaveLength(3)
+    expect(state().error).toBeNull()
   })
 
   it('a second click while a run is simply under way stays silent', async () => {

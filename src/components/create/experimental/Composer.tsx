@@ -141,7 +141,7 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
   // and only while it fits video, photos and marks.
   const swapBuilt = useCreateStore((s) => s.swapBuilt)
   const managerNoticeSeen = useWorkflowStore((s) => s.managerNoticeSeen)
-  const { generate, cancel, quota, mlxMissing, modelsLoaded } = useCreateExp()
+  const { generate, cancel, quota, mlxMissing, modelsLoaded, imageActive, queuedImages = [], enqueueImage, cancelQueuedImage } = useCreateExp()
   const imageModels = useCreateStore((s) => s.imageModelList)
   const videoModels = useCreateStore((s) => s.videoModelList)
   // Motion Control's list: on a Mac it stays empty until its LoRA is in.
@@ -455,6 +455,7 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
   // A Mac runs Enhance with SeedVR2 (macUpscale) and shows the tab only
   // with it installed, so models/upscale_models does not count there.
   const upscaleReady = macUpscale || localUpscaleReady({ backend, intent, upscaleModelCount })
+  const canQueue = imageActive && (isGenerating || !!otherTabRun) && backend === 'local' && (intent === 'image' || intent === 'edit')
   const canGenerate =
     !macSetupFirst &&
     (!needPrompt || optionalPrompt || prompt.trim().length > 0 || localMask.removes) &&
@@ -549,6 +550,18 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
       {/* The same in every tab, the Character tab included (David,
           16.11.2026): this width, this place, this frame. */}
       <div className="mx-auto w-full max-w-[660px] space-y-2.5">
+        {queuedImages.length > 0 && (
+          <ol aria-label="Queued images" className="flex flex-col gap-1 max-h-24 overflow-y-auto">
+            {queuedImages.map(({ id, prompt }, index) => (
+              <li key={id} className="flex items-center gap-2 rounded-full bg-lu-accent/10 px-3 py-1 t-small">
+                <span className="shrink-0 text-lu-accent">Queued (#{index + 2})</span>
+                <span className="min-w-0 flex-1 truncate text-gray-300">{prompt}</span>
+                <button type="button" className="shrink-0 hover:underline" onClick={() => cancelQueuedImage(id)}
+                  aria-label={`Cancel queued image ${index + 2}`}>Cancel</button>
+              </li>
+            ))}
+          </ol>
+        )}
         {special && !hub && <SpecialControls intent={intent} />}
         {intent === '3d' && <ThreeDControls {...threeDControlFacts(backend, studioPick)} studioId={studioPick} pictureFirst={backend === 'local' || isPictureFirstRun(threeDWay, studioPick)} />}
         {/* Swap Character's options are its own panel above (SpecialControls). */}
@@ -781,6 +794,12 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
                   <Button variant="ghost" size="sm" icon={SlidersHorizontal} iconOnly onClick={onOpenAdvanced} title="Advanced settings" />
                 </Tooltip>
               </>
+            )}
+            {canQueue && (
+              <Button variant="primary" size="md" disabled={!canGenerate || queuedImages.length >= 7}
+                onClick={enqueueImage} title="Queue the current prompt and settings">
+                {queuedImages.length >= 7 ? 'Queue full' : 'Queue'}
+              </Button>
             )}
             {hubRun?.running ? (
               <Button variant="danger" size="md" icon={X} onClick={hubRun.cancel} disabled={hubRun.cancelDisabled}>Cancel</Button>

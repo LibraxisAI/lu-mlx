@@ -63,6 +63,10 @@ async function waitForComfyBack(onStatus?: (m: string) => void, signal?: AbortSi
  * components need is read straight from useCreateStore.
  */
 interface CreateExpValue {
+  imageActive: boolean
+  queuedImages: { id: string; prompt: string }[]
+  enqueueImage: () => void
+  cancelQueuedImage: (id: string) => void
   generate: () => void | Promise<void>
   cancel: () => void | Promise<void>
   /** Video super-resolution on a finished cloud render (Lightbox "Enhance"). */
@@ -147,6 +151,7 @@ export function useCreateExp(): CreateExpValue {
 
 export function CreateExpProvider({ children }: { children: ReactNode }) {
   const {
+    imageActive, queuedImages, enqueueImage, cancelQueuedImage,
     generate, cancel, samplerList, schedulerList,
     connected, modelsLoaded, modelLoadError, mlxMissing, checkConnection, fetchModels, speakText,
   } = useCreate()
@@ -665,6 +670,7 @@ export function CreateExpProvider({ children }: { children: ReactNode }) {
   // such tab (intents.ts visibleIntents).
   const runOne = () => (backend === 'cloud' && useCreateStore.getState().intent() !== 'sound' ? cloud.generate() : generate())
   const value: CreateExpValue = {
+    imageActive, queuedImages, enqueueImage, cancelQueuedImage,
     generate: () => (batchReady() ? runBatchEdit(runOne) : runOne()),
     // Cancel routes by the backend that STARTED the run, not the current axis:
     // the header switch (or the license probe) can flip local/cloud mid-render,

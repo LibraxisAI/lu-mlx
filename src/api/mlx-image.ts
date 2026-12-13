@@ -187,8 +187,8 @@ export async function mlxGenerate(args: MlxGenerateArgs): Promise<MlxGenerateRes
 
 /** How far the image is that the second engine or the sidecar is making.
  *  `running` is false for a sidecar pipeline that counts no steps. */
-export async function mlxGenerateProgress(): Promise<{ running: boolean; step: number; steps: number }> {
-  return invokeMedia('mlx_generate_progress')
+export async function mlxGenerateProgress(run?: string): Promise<{ running: boolean; step: number; steps: number; phase?: string; position?: number }> {
+  return invokeMedia('mlx_generate_progress', run ? { run } : undefined)
 }
 
 /** End the image that is being made. The second engine's process is ended,
@@ -370,6 +370,8 @@ export const MAC_UPSCALE_TOOL = 'SeedVR2 3B'
 export interface MlxGenerateWatch {
   /** Called about once a second with the step the engine has finished. */
   onStep?: (step: number, steps: number) => void
+  /** Null when the job has reached the front and is loading. */
+  onQueue?: (position: number | null) => void
   /** Aborting it ends the engine's process (Cancel in Create). */
   signal?: AbortSignal
 }
@@ -383,21 +385,48 @@ function nameRun(): string {
 
 /** Run `job` while reporting its steps and listening for Cancel. `run` is
  *  the name the job's request carries. */
-async function watched<T>(run: string, job: () => Promise<T>, { onStep, signal }: MlxGenerateWatch): Promise<T> {
+async function watched<T>(run: string, job: () => Promise<T>, { onStep, onQueue, signal }: MlxGenerateWatch): Promise<T> {
   // The request may not have arrived at the moment Cancel is pressed, so the
   // stop is asked for again until the run has ended. It names its run: by
   // the time a repeated one arrives, the next image may be the one running.
   const stop = () => { void cancelMlxGenerate(run).catch(() => null) }
   if (signal?.aborted) throw new Error('The image was cancelled before it started.')
   signal?.addEventListener('abort', stop)
+  let finished = false
+  let polling = false
+  let queued = false
+  const showQueue = (position: number) => {
+    if (finished || signal?.aborted) return
+    queued = true
+    onQueue?.(position)
+  }
+  // The event gives immediate feedback. Polling by run recovers missed
+  // events and never borrows another client's steps.
+  const listener = onQueue ? import('@tauri-apps/api/event').then(({ listen }) =>
+    listen<{ run: string; phase: string; position: number }>('mlx-image-progress', ({ payload }) => {
+      if (payload.run === run && payload.phase === 'queued') showQueue(payload.position)
+    }),
+  ).catch(() => undefined) : undefined
   const poll = setInterval(() => {
     if (signal?.aborted) { stop(); return }
-    if (!onStep) return
-    void mlxGenerateProgress().then((p) => { if (p.running && p.steps > 0) onStep(p.step, p.steps) }).catch(() => null)
+    if (polling || (!onStep && !onQueue)) return
+    polling = true
+    void mlxGenerateProgress(run).then((p) => {
+      if (finished || signal?.aborted) return
+      if (p.phase === 'queued' && p.position) {
+        showQueue(p.position)
+        return
+      }
+      if (queued) onQueue?.(null)
+      queued = false
+      if (p.running && p.steps > 0) onStep?.(p.step, p.steps)
+    }).catch(() => null).finally(() => { polling = false })
   }, 1000)
   try {
     return await job()
   } finally {
+    finished = true
+    void listener?.then((off) => off?.()).catch(() => null)
     clearInterval(poll)
     signal?.removeEventListener('abort', stop)
   }
@@ -479,10 +508,8 @@ export async function generateMlxImageDataUrl(
       'The local image engine is not set up on this Mac yet (a one-time setup of the on-device image models is needed before local generation works).',
     )
   }
-  if (!status.running) {
-    await mlxStart()
-    await waitForMlxRunning()
-  }
+  // The shared Rust worker starts Diffusers after admission. Starting it
+  // here would bypass the queue (and Cancel) during a cold launch.
   // Cancel reaches the sidecar as well: it stops between two steps, and what
   // a request still brings back after that is dropped by Rust.
   const once = () => watched(run, () => mlxGenerate(plain), watch)

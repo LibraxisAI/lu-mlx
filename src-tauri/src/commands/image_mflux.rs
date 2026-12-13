@@ -1963,7 +1963,7 @@ fn run_child(
     let mut child = {
         let mut slot = runs.pid();
         if slot.is_some() {
-            return Err("An image is already being generated on this Mac. Wait for it to finish.".to_string());
+            return Err("The previous image process has not exited. Please retry.".to_string());
         }
         // Cancel came while the run had no process yet: it gets none.
         if runs.stopped.swap(false, SeqCst) {
@@ -3904,7 +3904,7 @@ mod tests {
         let generate = &src[src.find("pub async fn mlx_generate(").unwrap()..];
         assert!(generate.find("pack.upscales()").unwrap() < generate.find("mlx_unload(").unwrap(), "Generate would run the upscaler with a prompt");
         assert!(include_str!("../lib.rs").contains("commands::media_cmds::mlx_upscale,"));
-        assert!(include_str!("media_cmds.rs").contains("crate::commands::mlx::mlx_upscale(state.inner(), &args).await"));
+        assert!(include_str!("media_cmds.rs").contains("queue::submit(app, args, queue::Operation::Upscale).await"));
         // The catalogue says which model enhances.
         assert!(src.contains("\"upscaler\": c.mflux.is_some_and(|pack| pack.upscales()),"));
     }

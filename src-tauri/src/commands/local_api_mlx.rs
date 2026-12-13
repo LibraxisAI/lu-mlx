@@ -629,7 +629,18 @@ fn pflicht_text<'a>(body: &'a Map<String, Value>, feld: &'static str) -> Result<
     }
 }
 
+#[cfg(test)]
+#[test]
+fn image_queue_pressure_is_retryable() {
+    for msg in [super::mlx::queue::FULL, super::mlx::queue::TIMEOUT] {
+        assert_eq!(laufzeit_fehler(msg).status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
 fn laufzeit_fehler(msg: &str) -> Response {
+    if matches!(msg, super::mlx::queue::FULL | super::mlx::queue::TIMEOUT) {
+        return fehler_mit(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", msg, None, Some("image_queue_busy"));
+    }
     let lower = msg.to_ascii_lowercase();
     let status = if lower.contains("not installed") || lower.contains("unknown") {
         StatusCode::NOT_FOUND
@@ -2520,20 +2531,11 @@ impl MlxHost for AppMlx {
         let app = self.app.clone();
         Box::pin(async move {
             use tauri::Manager;
+            use crate::commands::mlx::queue::{submit, Operation};
             match art {
-                MlxArt::Image | MlxArt::ImageEdit => {
-                    crate::commands::mlx::ensure_diffusers_sidecar(&app, &args).await?;
-                    let st = app.state::<crate::state::AppState>();
-                    crate::commands::mlx::mlx_generate(st.inner(), &args).await
-                }
-                MlxArt::ImageUpscale => {
-                    let st = app.state::<crate::state::AppState>();
-                    crate::commands::mlx::mlx_upscale(st.inner(), &args).await
-                }
-                MlxArt::PromptEnhancer => {
-                    let st = app.state::<crate::state::AppState>();
-                    crate::commands::mlx::mlx_enhance_prompt(st.inner(), &args).await
-                }
+                MlxArt::Image | MlxArt::ImageEdit => submit(app, args, Operation::Generate).await,
+                MlxArt::ImageUpscale => submit(app, args, Operation::Upscale).await,
+                MlxArt::PromptEnhancer => submit(app, args, Operation::Enhance).await,
                 MlxArt::ImageCutout => {
                     tokio::task::spawn_blocking(move || {
                         let st = app.state::<crate::state::AppState>();

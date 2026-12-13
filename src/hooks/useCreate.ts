@@ -336,8 +336,26 @@ function withRunOverride(live: CreateState, override?: Partial<CreateState>, ste
   }
 }
 
-/** A click on Create after Cancel, while the engine is still at the image. */
-const PREVIOUS_IMAGE_FINISHING = 'The previous image is still finishing. Try again in a moment.'
+/** Only ordinary local MLX image and edit runs can accept follow-ups. */
+function queueableImage(s: CreateState): boolean {
+  const intent = s.intent()
+  if (!isMlxImageHost() || s.backend !== 'local' || (intent !== 'image' && intent !== 'edit')
+    || s.batchRun || s.sceneRun || s.batchSources.length > 1) return false
+  const lane = imageLaneModels(s.imageModelList, intent)
+  const model = lane.find((m) => m.name === s.imageModel) ?? lane[0]
+  return !!model && isMlxImageModel(model.name)
+}
+
+function macQueueProgress(position: number | null) {
+  const s = useCreateStore.getState()
+  s.setProgressPhase(position ? 'queued' : 'sampling')
+  s.setProgress(0, position ? `Queued (#${position}) — waiting for current image to finish` : 'Generating with MLX…')
+}
+
+interface PendingImage {
+  id: string
+  snapshot: CreateState
+}
 
 /**
  * Speak text (W67): the text becomes a voice track in the voice chosen in
@@ -1374,6 +1392,7 @@ export function useCreate() {
         setProgress(40, `Enhancing ${scale}x with MLX...`)
         const made = await upscaleOnMac(staged, { scale, seed: runSeed }, {
           signal: own.signal,
+          onQueue: macQueueProgress,
           onStep: (step, of) => setProgress(Math.min(95, 40 + Math.round((step / of) * 55)), `Enhancing ${scale}x, step ${step}/${of}`),
         })
         // Cancel ends the engine's process, and its last word is no result.
@@ -1397,7 +1416,6 @@ export function useCreate() {
       } finally {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
         imageStillFinishing.current = false
-        if (useCreateStore.getState().error === PREVIOUS_IMAGE_FINISHING) useCreateStore.getState().setError(null)
         if (abortRef.current === own) {
           abortRef.current = null
           useCreateStore.getState().setIsGenerating(false)
@@ -1488,6 +1506,7 @@ export function useCreate() {
       // be interrupted, and the second engine takes a moment to end.
       own.signal.addEventListener('abort', () => { imageStillFinishing.current = true })
       setIsGenerating(true)
+      useCreateStore.setState({ runIntent: intent })
       state.setProgressPhase('loading-model')
       setProgress(10, 'Starting MLX image generation...')
       addToPromptHistory(typedPrompt)
@@ -1572,6 +1591,7 @@ export function useCreate() {
             ...(cast ? { cast } : {}),
           }, {
             signal: own.signal,
+            onQueue: macQueueProgress,
             onStep: (step, of) => setProgress(Math.min(95, 10 + Math.round((step / of) * 85)), `${nth}Step ${step}/${of}`),
           })
           if (own.signal.aborted) break
@@ -1596,6 +1616,7 @@ export function useCreate() {
               ...(runLoras.length ? { loras: runLoras } : {}),
             }, {
               signal: own.signal,
+              onQueue: macQueueProgress,
               onStep: (step, of) => setProgress(Math.min(95, 60 + Math.round((step / of) * 35)), `${nth}HiRes step ${step}/${of}`),
             })
             if (own.signal.aborted) break
@@ -1630,8 +1651,6 @@ export function useCreate() {
       } finally {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
         imageStillFinishing.current = false
-        // The line that answered a click in the meantime has done its work.
-        if (useCreateStore.getState().error === PREVIOUS_IMAGE_FINISHING) useCreateStore.getState().setError(null)
         // A run that was cancelled must not clear the state of the next one.
         if (abortRef.current === own) {
           abortRef.current = null
@@ -3231,8 +3250,8 @@ export function useCreate() {
   // path, step 2 runs the video from it. The Mac wires its own engines into
   // the same chain: both steps go through runOnce, whose Mac branches run
   // the image on mflux with the LoRA and the video on MLX from that image.
-  const generateInner = useCallback(async () => {
-    const s = useCreateStore.getState()
+  const generateInner = useCallback(async (snapshot?: CreateState) => {
+    const s = snapshot ? withRunOverride(useCreateStore.getState(), snapshot) : useCreateStore.getState()
     const mac = isMlxImageHost()
     // 3D from text on this machine is two runs (C3D-PLAN 1.2): a picture
     // first, with the image model the user has, then the model from it. The
@@ -3407,7 +3426,7 @@ export function useCreate() {
         intent, imageModelType: s.imageModelList.find((m) => m.name === model)?.type ?? classifyModel(model),
       })
       if (problem) { s.setError(problem); return }
-      await runOnce({ selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { regions })
+      await runOnce({ ...snapshot, selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { regions })
       return
     }
     // W32: Images per run in batches of Batch size, one ComfyUI run after the
@@ -3438,7 +3457,7 @@ export function useCreate() {
       }
     }
     if (s.backend !== 'local' || !isLocalCharacter(s.selectedCharacter)) {
-      await runOnce()
+      await runOnce(snapshot)
       return
     }
     const intent = s.intent()
@@ -3474,13 +3493,13 @@ export function useCreate() {
     }
     if (plan.kind === 'image') {
       await runOnce(
-        { prompt: withTriggerWord(s.prompt, character.triggerWord), selectedLoras: withCharacterLora(s.selectedLoras, file, strength) },
+        { ...snapshot, prompt: withTriggerWord(s.prompt, character.triggerWord), selectedLoras: withCharacterLora(s.selectedLoras, file, strength) },
         { trigger: character.triggerWord },
       )
       return
     }
     if (plan.kind !== 'chain') {
-      await runOnce()
+      await runOnce(snapshot)
       return
     }
     const takesStart = s.videoModelList.find((m) => m.name === effVideo)?.startImage
@@ -3541,23 +3560,53 @@ export function useCreate() {
   const speakText = useCallback((text: string) => speakLocally(text, abortRef), [])
 
 
+  // Keep the entire Create recipe together (prompt rewrite, batch, HiRes
+  // passes and memory handoff). Rust arbitrates each engine call with the API.
+  // An explicit Queue click takes a snapshot. A double click on Create still
+  // starts just one job, and editing the composer never mutates a waiting job.
+  const pending = useRef<PendingImage[]>([])
+  const [queuedImages, setQueuedImages] = useState<{ id: string; prompt: string }[]>([])
+  const [imageActive, setImageActive] = useState(false)
+  const publishQueue = useCallback(() => {
+    setQueuedImages(pending.current.map(({ id, snapshot }) => ({ id, prompt: snapshot.prompt || 'Image edit' })))
+  }, [])
+  const cancelQueuedImage = useCallback((id: string) => {
+    pending.current = pending.current.filter((item) => item.id !== id)
+    publishQueue()
+  }, [publishQueue])
+  const enqueueImage = useCallback(() => {
+    const snapshot = useCreateStore.getState()
+    if (!generateInFlight.current || !imageActive || !queueableImage(snapshot) || pending.current.length >= 7) return
+    // Avoid retaining the whole gallery (including image data URLs) in
+    // every recipe while new results arrive.
+    pending.current.push({ id: uuid(), snapshot: { ...snapshot, gallery: [] } })
+    publishQueue()
+  }, [imageActive, publishQueue])
+
   const generate = useCallback(async () => {
-    // A run of another tab is going (a training, a render): this tab starts
-    // nothing until it is over (foreign-run.ts).
     if (foreignRun(useCreateStore.getState())) return
     if (generateInFlight.current) {
-      // Not a double click: the run was cancelled, the surface is free, and
-      // the engine is still at the image. Said, and not swallowed.
-      if (imageStillFinishing.current) useCreateStore.getState().setError(PREVIOUS_IMAGE_FINISHING)
+      if (imageStillFinishing.current) enqueueImage()
       return
     }
     generateInFlight.current = true
+    setImageActive(queueableImage(useCreateStore.getState()))
     try {
       await generateInner()
+      while (pending.current.length) {
+        const next = pending.current.shift()!
+        publishQueue()
+        await generateInner(next.snapshot)
+      }
     } finally {
       generateInFlight.current = false
+      setImageActive(false)
+      if (pending.current.length) {
+        pending.current = []
+        publishQueue()
+      }
     }
-  }, [generateInner])
+  }, [generateInner, enqueueImage, publishQueue])
 
   const cancel = useCallback(async () => {
     abortRef.current?.abort()
@@ -3607,6 +3656,7 @@ export function useCreate() {
     mlxMissing,
     checkConnection,
     fetchModels,
+    imageActive, queuedImages, enqueueImage, cancelQueuedImage,
     generate,
     cancel,
     speakText,
