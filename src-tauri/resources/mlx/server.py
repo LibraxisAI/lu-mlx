@@ -52,6 +52,8 @@ except ImportError as exc:
 # bridge uses for the "is the MLX server up?" probe in mlx_status.
 _pipe = None
 _pipe_repo = None
+_mps_touched = False
+_uvicorn_server = None
 # One lock guards every pipeline mutation (load / release / generate) so the
 # idle-unload thread can't free the model out from under an in-flight request,
 # and two concurrent requests can't both trigger a load.
@@ -121,7 +123,11 @@ def _takes_step_callback(pipe) -> bool:
 # A resident image pipeline pins multiple GB of unified memory. On a local
 # machine that must not linger forever after the user walks away, so a
 # background thread releases it once idle. 0 disables (set via env for tests).
+# PyTorch MPS also retains tens of GB of IOAccelerator graphics allocations
+# even after `torch.mps.empty_cache()`, so once idle with MPS touched the
+# worker exits cleanly (code 0) and is restarted on demand by `ensure_diffusers_sidecar`.
 IDLE_UNLOAD_SECONDS = int(os.environ.get("LU_MLX_IDLE_UNLOAD_SECONDS", "600"))
+IDLE_EXIT_AFTER_UNLOAD = os.environ.get("LU_MLX_IDLE_EXIT", "1") != "0"
 
 
 def _release_pipe():
@@ -133,20 +139,39 @@ def _release_pipe():
 
         _pipe = None
         _pipe_repo = None
+        if torch.backends.mps.is_available():
+            try:
+                torch.mps.synchronize()
+            except Exception as exc:
+                print(f"[mlx] mps.synchronize failed: {exc}", file=sys.stderr, flush=True)
         gc.collect()
         if torch.backends.mps.is_available():
             torch.mps.empty_cache()
+            gc.collect()
 
 
 def _idle_unload_loop():
     """Free the resident pipeline after IDLE_UNLOAD_SECONDS of no requests.
-    Keeps the server itself up (fast to reload), just drops the weights."""
+    When PyTorch MPS was touched, exit cleanly once idle so macOS reclaims
+    IOAccelerator graphics memory that empty_cache() leaves mapped."""
     while True:
         time.sleep(30)
-        if IDLE_UNLOAD_SECONDS <= 0 or _pipe is None:
+        if IDLE_UNLOAD_SECONDS <= 0:
             continue
-        if time.monotonic() - _last_activity >= IDLE_UNLOAD_SECONDS:
+        with _active_lock:
+            busy = _active > 0
+        if busy or time.monotonic() - _last_activity < IDLE_UNLOAD_SECONDS:
+            continue
+        if _pipe is not None:
             _release_pipe()
+        if IDLE_EXIT_AFTER_UNLOAD and _mps_touched:
+            with _pipe_lock:
+                with _active_lock:
+                    still_idle = _active == 0
+                if still_idle and _pipe is None and time.monotonic() - _last_activity >= IDLE_UNLOAD_SECONDS:
+                    if _uvicorn_server is not None:
+                        _uvicorn_server.should_exit = True
+                    return
 
 
 def _ensure_pipe(
@@ -156,7 +181,7 @@ def _ensure_pipe(
     disable_safety_checker: bool,
     local_files_only: bool = False,
 ):
-    global _pipe, _pipe_repo
+    global _pipe, _pipe_repo, _mps_touched
     # Caller already holds _pipe_lock.
     if _pipe is not None and _pipe_repo == repo:
         return _pipe
@@ -166,6 +191,8 @@ def _ensure_pipe(
     from diffusers import AutoPipelineForText2Image
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
+    if device == "mps":
+        _mps_touched = True
     torch_dtype = torch.float32
     if device == "mps":
         torch_dtype = torch.bfloat16 if dtype == "bfloat16" else torch.float16
@@ -353,6 +380,7 @@ def health():
         "model_repo": _pipe_repo,
         "idle_seconds": idle,
         "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
+        "mps_allocated": _mps_touched,
     }
 
 
@@ -498,9 +526,11 @@ if __name__ == "__main__":
         _fatal(f"port {port} is already in use", 3)
     finally:
         probe.close()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    _uvicorn_server = uvicorn.Server(config)
     threading.Thread(target=_idle_unload_loop, daemon=True).start()
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+        _uvicorn_server.run()
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:  # noqa: BLE001 - the last word before the process ends

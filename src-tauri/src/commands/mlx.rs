@@ -396,11 +396,14 @@ async fn probe_health() -> (bool, Value, Value) {
     }
 }
 
-/// Free the resident image model but keep the sidecar running (fast reload on
-/// the next generate). The web calls this to reclaim unified memory on demand;
-/// the sidecar also auto-unloads after an idle timeout on its own.
+/// Free the resident image model and stop our owned idle sidecar so macOS
+/// immediately reclaims PyTorch MPS IOAccelerator graphics memory (which
+/// `torch.mps.empty_cache()` alone leaves mapped). The next generate restarts
+/// the sidecar on demand via `ensure_diffusers_sidecar`.
 pub async fn mlx_unload(_state: &AppState, _args: &Value) -> CmdResult {
     if !sidecar_running() {
+        // Reap any already-exited child handle so no zombie lingers.
+        let _ = sidecar().is_alive();
         return Ok(json!({ "ok": true, "was_loaded": false, "running": false }));
     }
     let client = reqwest::Client::builder()
@@ -410,10 +413,16 @@ pub async fn mlx_unload(_state: &AppState, _args: &Value) -> CmdResult {
     match client.post(format!("http://127.0.0.1:{MLX_PORT}/unload")).send().await {
         Ok(resp) => {
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({ "ok": true }));
+            let was_loaded = v.get("was_loaded").and_then(|b| b.as_bool()).unwrap_or(false);
+            let mut running = true;
+            if !sidecar_at_an_image() && sidecar().is_alive() {
+                let _ = tokio::task::spawn_blocking(stop_sidecar).await;
+                running = false;
+            }
             Ok(json!({
                 "ok": true,
-                "was_loaded": v.get("was_loaded").and_then(|b| b.as_bool()).unwrap_or(false),
-                "running": true,
+                "was_loaded": was_loaded,
+                "running": running,
             }))
         }
         Err(e) => Err(crate::commands::internal(format!("mlx unload: {e}"))),
@@ -3075,15 +3084,21 @@ impl SidecarSlot {
     /// Look after the child. One that has ended is reaped here, its reason is
     /// read from the log, and an engine that proved to miss a package loses
     /// its record so the setup button comes back.
+    /// A clean exit (code 0, e.g. idle exit reclaiming MPS memory) is reaped
+    /// without recording an error — the next generate starts the worker again.
     fn failure(&mut self) -> Option<String> {
         if let Some(side) = self.live.as_mut() {
             if let Ok(Some(status)) = side.child.try_wait() {
-                let said = read_log_from(&side.log, side.log_from);
-                let verdict = sidecar_failure_reason(&said, status.code());
-                if verdict.engine_damaged {
-                    mark_engine_broken(&side.engine_root);
+                if status.success() {
+                    self.failure = None;
+                } else {
+                    let said = read_log_from(&side.log, side.log_from);
+                    let verdict = sidecar_failure_reason(&said, status.code());
+                    if verdict.engine_damaged {
+                        mark_engine_broken(&side.engine_root);
+                    }
+                    self.failure = Some(verdict.message);
                 }
-                self.failure = Some(verdict.message);
                 self.live = None;
             }
         }
@@ -3096,8 +3111,23 @@ impl SidecarSlot {
     }
 
     /// End the server we started and forget how the last one ended.
+    /// Prefers a graceful interrupt so uvicorn exits cleanly without a crash
+    /// report, falling back to kill + wait so no zombie can survive.
     fn stop(&mut self) {
         if let Some(mut side) = self.live.take() {
+            if crate::process_util::interrupt(&side.child) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    if let Ok(Some(_)) = side.child.try_wait() {
+                        self.failure = None;
+                        return;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
             let _ = side.child.kill();
             let _ = side.child.wait();
         }
@@ -3106,6 +3136,33 @@ impl SidecarSlot {
 }
 
 static SIDECAR: std::sync::Mutex<SidecarSlot> = std::sync::Mutex::new(SidecarSlot::new());
+static SIDECAR_REAPER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ensure_sidecar_reaper() {
+    use std::sync::atomic::Ordering;
+    if SIDECAR_REAPER_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("lu-mlx-sidecar-reaper".into())
+        .spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if !sidecar().is_alive() {
+                SIDECAR_REAPER_ACTIVE.store(false, Ordering::Release);
+                if sidecar().is_alive()
+                    && SIDECAR_REAPER_ACTIVE
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+}
 
 fn sidecar() -> std::sync::MutexGuard<'static, SidecarSlot> {
     SIDECAR.lock().unwrap_or_else(|e| e.into_inner())
@@ -3509,6 +3566,8 @@ pub fn mlx_start(_state: &AppState, _args: &Value) -> CmdResult {
         .spawn()
         .map_err(|e| crate::commands::internal(format!("spawn mlx server: {}", os_error::english(&e))))?;
     side.hold(child, log_path, log_from, root);
+    drop(side);
+    ensure_sidecar_reaper();
 
     Ok(started)
 }
@@ -4505,6 +4564,35 @@ mod tests {
         // every Unix. With it the test binary did not compile on Linux.
         assert!(!crate::test_support::pid_is_taken(pid), "the child was not ended and reaped");
         assert!(!slot.is_alive());
+    }
+
+    /// Clean exit code 0 (such as idle MPS memory reclamation) is reaped
+    /// without recording a failure or leaving a zombie process behind.
+    #[cfg(unix)]
+    #[test]
+    fn clean_zero_exit_reaps_without_recording_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        fake_engine(temp.path(), &ENGINE_PACKAGES, true);
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        let mut slot = SidecarSlot::new();
+        slot.hold(child, temp.path().join("server.log"), 0, temp.path().to_path_buf());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slot.is_alive() {
+            assert!(std::time::Instant::now() < deadline, "clean child was never reaped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(slot.failure(), None, "exit 0 must not surface as an error");
+        assert_eq!(engine_state(temp.path()), EngineState::Ready);
+        assert!(!crate::test_support::pid_is_taken(pid), "cleanly exited child remained a zombie");
+    }
+
+    #[test]
+    fn server_py_releases_mps_and_exits_cleanly_when_idle() {
+        assert!(SERVER_PY.contains("torch.mps.synchronize()"));
+        assert!(SERVER_PY.contains("torch.mps.empty_cache()"));
+        assert!(SERVER_PY.contains("LU_MLX_IDLE_EXIT"));
+        assert!(SERVER_PY.contains("_uvicorn_server.should_exit = True"));
     }
 
     /// Fund 8. Only this run's output counts, and each ending has its sentence.
