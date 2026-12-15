@@ -11,7 +11,8 @@ import { Rec, HOWTO_OUT } from './rec'
 //    "Recommended" badge sits on the strongest starter the card can carry.
 //  - ModelsStep.tsx installSelected + wait-for-download.ts: the built-in path
 //    awaits the finished file before the engine starts on it.
-//  - Onboarding.tsx welcome: "Your chats stay on your machine."
+//  - onboarding-guide.ts, welcome "How it works": "In Local mode your chats,
+//    models and generated media stay on your disk."
 //
 // FIXTURES (said in the report too):
 //  - detect_gpus answers one graphics card with 12 GB (initScript wraps
