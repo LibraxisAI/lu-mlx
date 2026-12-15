@@ -46,7 +46,7 @@
  * Bildschirm als naechster kommt, die zweite schreibt den Provider-Store und
  * ruft dann die erste. Beides ist Routenwahl des Assistenten.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Minus, Square, X as XIcon, ArrowRight } from 'lucide-react'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -68,13 +68,17 @@ import { BackendsStep } from './BackendsStep'
 import { ComfyStep } from './ComfyStep'
 import { ModelsStep } from './ModelsStep'
 import { EmbeddingsStep } from './EmbeddingsStep'
+import { OnboardingIntro } from './OnboardingIntro'
+import { OnboardingPreferences } from './OnboardingPreferences'
+import { OnboardingQuickStart } from './OnboardingQuickStart'
+import { FINISH_LABEL } from './onboarding-guide'
 
 
 // Bug (h): the dedicated 'theme' onboarding step was removed because users
 // kept ending up on Light by accident, and the project standard is "dark
-// always". Light mode stays available in Settings → General → Appearance
-// for users who explicitly want it; we just don't push them through the
-// choice on first launch anymore.
+// always". That still holds: there is no theme STEP and nobody is pushed
+// through the choice. The welcome screen's preferences card offers the same
+// setting as Settings → General → Appearance, with Dark preselected.
 // Added 'embeddings' step (GH #45 2026-05-23): suggests pulling
 // `nomic-embed-text` (~274 MB) before completing onboarding so Document
 // Chat / RAG works out of the box. The step shows a Skip button and
@@ -95,6 +99,18 @@ export function Onboarding() {
   const isDark = settings.theme === 'dark'
   const skin = onboardingSkin(isDark)
   const { bgClass, primaryBtn } = skin
+
+  // The skin above is only half of a theme: `.lu-control`, `.lu-primary` and
+  // every `dark:` variant read the class on <html>. AppShell owns that class,
+  // but the wizard's own window never mounts AppShell and index.html paints
+  // `dark` from the first frame, so without this a click on Light left a white
+  // screen with controls drawn for dark. Same rule as AppShell, so in the main
+  // window the two effects write the same value.
+  useEffect(() => {
+    const dark = settings.theme !== 'light'
+    document.documentElement.classList.toggle('dark', dark)
+    document.documentElement.classList.toggle('light', !dark)
+  }, [settings.theme])
 
   // Der geteilte Kern: welche Maschine gefunden und welche gewaehlt wurde,
   // und die vier Installer mit ihrem einen Takt.
@@ -273,7 +289,7 @@ export function Onboarding() {
         {step === 'welcome' && (
           <motion.div
             key="welcome"
-            className="max-w-sm w-full text-center space-y-4"
+            className="max-w-lg w-full text-center space-y-3"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
@@ -294,9 +310,8 @@ export function Onboarding() {
             <h1 className="text-[1.5rem] leading-[1.21] font-semibold tracking-tight">
               LU <span className="text-[12px] font-normal opacity-60 align-middle">by LU Labs</span>
             </h1>
-            <p className={`text-[12px] leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Private, local AI chat that works right away. No extra software to install. Your chats stay on your machine.
-            </p>
+            <OnboardingIntro skin={skin} isMac={isMacOS()} />
+            <OnboardingPreferences skin={skin} settings={settings} updateSettings={updateSettings} />
             <button
               onClick={() => {
                 setStep('backends')
@@ -310,8 +325,8 @@ export function Onboarding() {
         )}
 
         {/* Step 2 (theme picker) was removed in Bug (h). Light mode is
-            still available in Settings → General → Appearance for users
-            who want it explicitly. */}
+            a row of the preferences card above and stays available in
+            Settings → General → Appearance. */}
 
         {/* Step 3: Backend Detection */}
         {step === 'backends' && (
@@ -384,7 +399,7 @@ export function Onboarding() {
         {step === 'done' && (
           <motion.div
             key="done"
-            className="max-w-sm w-full text-center space-y-4"
+            className="max-w-lg w-full text-center space-y-3"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
@@ -400,8 +415,9 @@ export function Onboarding() {
                 ? `Connected to ${detectedBackends.find(b => b.id === selectedBackend)?.name || detectedBackends[0].name}. You're ready to go.`
                 : 'You can configure backends and install models anytime from Settings and the Models tab.'}
             </p>
+            <OnboardingQuickStart skin={skin} isMac={isMacOS()} />
             <button onClick={finish} className={primaryBtn} disabled={handover.phase === 'running'}>
-              {handover.phase === 'running' ? 'Opening LU…' : <>Get Started <ArrowRight size={14} /></>}
+              {handover.phase === 'running' ? 'Opening LU…' : <>{FINISH_LABEL} <ArrowRight size={14} /></>}
             </button>
             {handover.phase === 'failed' && (
               <p className="t-micro text-red-400">{handover.error}</p>
