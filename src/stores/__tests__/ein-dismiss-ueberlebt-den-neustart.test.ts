@@ -5,7 +5,7 @@
 // Nutzers bei jedem Start.
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../api/backend', () => ({ isTauri: () => false, backendCall: vi.fn(), openExternal: vi.fn() }))
+vi.mock('../../api/backend', () => ({ isMacOS: () => false, isTauri: () => false, backendCall: vi.fn(), openExternal: vi.fn() }))
 
 import { useUpdateStore } from '../updateStore'
 

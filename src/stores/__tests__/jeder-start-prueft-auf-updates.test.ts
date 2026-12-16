@@ -26,6 +26,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('../../api/backend', () => ({
+  isMacOS: () => false,
   isTauri: () => false, // Dev-Pfad, also die GitHub-Route und ein zaehlbares fetch
   openExternal: vi.fn(),
 }))

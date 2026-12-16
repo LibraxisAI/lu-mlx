@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // update, they were never getting as far as starting the download.
 
 vi.mock('../../api/backend', () => ({
+  isMacOS: () => false,
   isTauri: () => true,
   backendCall: vi.fn(),
   openExternal: vi.fn(),

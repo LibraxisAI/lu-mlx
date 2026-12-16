@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock dependencies before importing the store
 vi.mock('../../api/backend', () => ({
+  isMacOS: () => false,
   isTauri: () => false, // tests run in dev mode (GitHub API path)
   openExternal: vi.fn(),
 }))

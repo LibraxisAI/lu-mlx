@@ -2353,7 +2353,7 @@ export function SettingsPage() {
                   <Shield size={12} className="mt-0.5 shrink-0 text-emerald-500" />
                   <div>
                     <p className="text-gray-700 dark:text-gray-300 font-medium mb-0.5">Local mode runs on your machine.</p>
-                    <p>In local mode chat, agent runs, and image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports. In both modes it checks GitHub Releases for updates and counts each press of the Cloud switch. Your local data lives in <DataFolderWhere />.</p>
+                    <p>In local mode chat, agent runs, and image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports. In both modes it {!isMacOS() && 'checks GitHub Releases for updates and '}counts each press of the Cloud switch. Your local data lives in <DataFolderWhere />.</p>
                   </div>
                 </div>
               </div>
@@ -2364,7 +2364,7 @@ export function SettingsPage() {
                   <div>
                     <p className="text-gray-700 dark:text-gray-300 font-medium mb-0.5">Local by default.</p>
                     <p>Chat, agent runs, image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports.</p>
-                    <p className="mt-1">On its own LU uses the network for two things. It asks GitHub Releases for a new version a few seconds after start and at most every six hours after that; a new version is downloaded in the background unless you switch that off under Updates, and installing always needs your click. And it counts each press of the Cloud switch with LU Labs: which way it was pressed, platform and app version, no identifier. A click on a way into LU Cloud counts the same way (a model, a plan, a pack, the sign in, or hiding the Cloud features), never which model.</p>
+                    <p className="mt-1">{isMacOS() ? 'Oh My LU does not check for updates automatically. It' : 'On its own LU uses the network for two things. It asks GitHub Releases for a new version a few seconds after start and at most every six hours after that; a new version is downloaded in the background unless you switch that off under Updates, and installing always needs your click. And it'} counts each press of the Cloud switch with LU Labs: which way it was pressed, platform and app version, no identifier. A click on a way into LU Cloud counts the same way (a model, a plan, a pack, the sign in, or hiding the Cloud features), never which model.</p>
                     <p className="mt-1">While you are signed in to LU Cloud, the app also checks your account at lu-labs.ai every five minutes, and a press of the Cloud switch is counted for your account as well.</p>
                     <p className="mt-1">Everything else that goes online you start yourself: model and engine downloads, cloud providers you set up with your own API keys, web search in agent runs, and Remote Access.</p>
                   </div>
@@ -2796,15 +2796,8 @@ export function lastCheckedText(ts: number, now: number = Date.now()): string {
 }
 
 export function UpdateSection() {
-  const { currentVersion, latestVersion, updateAvailable, releaseNotes, dismissed, isChecking, lastChecked, lastCheckFailed, noBuildForPlatform, autoDownload, downloadStatus, downloadProgress, downloadedBytes, totalBytes, errorMessage, progressNote, checkForUpdate, downloadUpdate, installAndRestart, clearDismiss, setAutoDownload, openReleasePage } = useUpdateStore()
-  // Defensive: only treat the persisted `latestVersion` as actually newer if a
-  // semver compare confirms it. Otherwise the binary was updated out-of-band
-  // and the persisted value is stale (e.g. localStorage still says 2.3.8 while
-  // the binary is now 2.4.1). In that case both `updateAvailable` and the
-  // "Latest Version" row should hide so we don't display a confusing inversion.
-  const latestIsActuallyNewer = !!(latestVersion && isNewerVersion(latestVersion, currentVersion))
-  const displayLatestVersion = latestIsActuallyNewer ? latestVersion : null
-  const showUpdate = updateAvailable && latestIsActuallyNewer
+  const currentVersion = useUpdateStore((s) => s.currentVersion)
+  const openReleasePage = useUpdateStore((s) => s.openReleasePage)
   const reopenReleaseNotes = useReleaseNotesStore((s) => s.reopen)
 
   return (
@@ -2824,174 +2817,197 @@ export function UpdateSection() {
           </span>
         </div>
 
-        {/* Latest version, only show if it's actually newer than current */}
-        {displayLatestVersion && (
-          <div className="flex items-center justify-between">
-            <span className="text-[0.65rem] text-gray-500">Latest Version</span>
-            <span className={`text-[0.65rem] font-mono ${showUpdate ? 'text-emerald-400' : 'text-gray-300'}`}>
-              v{displayLatestVersion}
-            </span>
-          </div>
-        )}
-
-        {/* Status. Same pipeline as the header badge: in-app download, then a
-            click to restart. openReleasePage survives only as the dev-mode
-            fallback, there is no updater outside Tauri. */}
-        {showUpdate ? (
-          <div className="rounded-lg bg-emerald-500/[0.08] border border-emerald-500/20 p-3">
-            <div className="flex items-center gap-2 mb-2">
-              <ArrowUpCircle size={14} className="text-emerald-600 dark:text-emerald-400" />
-              <span className="text-[0.65rem] font-medium text-emerald-400">Update available!</span>
-            </div>
-            {releaseNotes && downloadStatus !== 'downloading' && downloadStatus !== 'downloaded' && (
-              <p className="text-[0.55rem] text-gray-500 leading-relaxed mb-2.5 line-clamp-4 whitespace-pre-line">{releaseNotes}</p>
-            )}
-
-            {(downloadStatus === 'downloading' || downloadStatus === 'downloaded') && (
-              <div className="mb-2.5">
-                <div className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${downloadStatus === 'downloaded' ? 'bg-emerald-500' : 'bg-blue-500'}`}
-                    style={{ width: `${downloadProgress}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between mt-1">
-                  <span className="text-[0.55rem] text-gray-500">
-                    {/* On the lane where LU installs itself the short steps
-                        after the download report a word instead of a
-                        percentage they do not have. */}
-                    {progressNote ?? (downloadStatus === 'downloaded' ? 'Download complete' : `${downloadProgress}%`)}
-                  </span>
-                  {totalBytes > 0 && (
-                    <span className="text-[0.55rem] text-gray-600">
-                      {formatBytes(downloadedBytes)} / {formatBytes(totalBytes)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {downloadStatus === 'error' && errorMessage && (
-              <p className="text-[0.6rem] text-red-400/80 leading-relaxed mb-2.5">{errorMessage}</p>
-            )}
-
-
-            <div className="flex gap-2">
-              {!isTauri() ? (
-                <button
-                  onClick={openReleasePage}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <Download size={11} /> View Release
-                </button>
-              ) : downloadStatus === 'idle' ? (
-                <button
-                  onClick={() => { void downloadUpdate() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <Download size={11} /> Download Update
-                </button>
-              ) : downloadStatus === 'downloading' ? (
-                <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-blue-400/80">
-                  <Loader2 size={11} className="animate-spin" /> Downloading...
-                </span>
-              ) : downloadStatus === 'downloaded' ? (
-                <button
-                  onClick={() => { void installAndRestart() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <RefreshCw size={11} /> Restart Now
-                </button>
-              ) : downloadStatus === 'installing' ? (
-                <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-emerald-400/80">
-                  <Loader2 size={11} className="animate-spin" /> Installing...
-                </span>
-              ) : (
-                <button
-                  onClick={() => { void downloadUpdate() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-red-500/15 text-red-400 hover:bg-red-500/25 transition-colors"
-                >
-                  <RotateCcw size={11} /> Retry
-                </button>
-              )}
-              {dismissed === displayLatestVersion && (
-                <button
-                  onClick={clearDismiss}
-                  className="px-3 py-1.5 rounded-md text-[0.6rem] text-gray-500 hover:text-gray-300 hover:bg-white/[0.04] transition-colors"
-                >
-                  Show Badge Again
-                </button>
-              )}
-            </div>
-          </div>
-        ) : noBuildForPlatform ? (
-          /* The server answered and the release has no Mac build in it (yet).
-             That is neither a failed check nor "you are on the latest
-             version", so it gets its own quiet line and no tick. */
-          <div className="flex items-center gap-2 t-micro text-gray-600" data-testid="update-no-build">
-            No update for this Mac yet.
-          </div>
-        ) : lastCheckFailed ? (
-          /* R2-12: hier stand der gruene Haken auch dann, wenn die Pruefung gar
-             nicht durchgekommen war. Eine ruhige Zeile sagt, was wirklich
-             passiert ist, ohne aus einem Netzfehler einen Alarm zu machen. */
-          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-check-failed">
-            Could not check for updates. Check your connection and try again.
-          </div>
-        ) : lastChecked ? (
-          <div className="space-y-0.5" data-testid="update-latest">
-            <div className="flex items-center gap-2 text-[0.6rem] text-gray-600">
-              <Check size={12} className="text-emerald-500" />
-              You are on the latest version.
-            </div>
-            <div className="pl-5 text-[0.55rem] text-gray-600" data-testid="update-last-checked">
-              {lastCheckedText(lastChecked)}
-            </div>
+        {isMacOS() ? (
+          <div className="space-y-2 t-micro text-gray-500">
+            <p>
+              Oh My LU does not check for automatic updates from Locally Uncensored.
+              To update, download and install a signed macOS DMG from Oh My LU releases.
+            </p>
+            <button onClick={openReleasePage} className="text-lu-accent hover:text-lu-accent-hover transition-colors">
+              View Oh My LU releases
+            </button>
           </div>
         ) : (
-          /* Noch keine Pruefung ist durchgekommen. R2-12 hat den Haken vom
-             FEHLGESCHLAGENEN Versuch getrennt; hier fehlt der Versuch ganz.
-             Der Haken stand trotzdem da: beim Anlauf, bis die erste Pruefung
-             fuenf Sekunden spaeter zurueck ist, und nach jedem Neustart, weil
-             `onRehydrateStorage` den Zeitpunkt der letzten Pruefung wegwirft,
-             sobald die gespeicherte Version nicht neuer ist als die laufende.
-             T13 hat am 12.09.2026 auf der Box gemessen, was daran teuer ist:
-             der Satz stand vor UND nach dem Druck auf Check for updates
-             zeichengleich da, also sagt er dem Nutzer nichts darueber, ob
-             ueberhaupt jemand nachgesehen hat. Eine Zusage ohne Messung ist
-             hier dasselbe wie eine falsche. */
-          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-not-checked">
-            Not checked yet.
-          </div>
+          <AutomaticUpdates />
         )}
-
-        {/* Auto-download. Downloads only, installing always stays a click, so
-            the app never restarts under the user's hands. */}
-        <label className="flex items-start justify-between gap-3 cursor-pointer">
-          <span>
-            <span className="block text-[0.65rem] text-gray-300">Download updates automatically</span>
-            <span className="block text-[0.55rem] text-gray-600 leading-relaxed">
-              Fetches the update in the background so installing is one click. Never restarts on its own.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={autoDownload}
-            onChange={(e) => setAutoDownload(e.target.checked)}
-            className="mt-0.5 accent-emerald-500"
-          />
-        </label>
-
-        {/* Manual check */}
-        <button
-          onClick={() => { void checkForUpdate(true) }}
-          disabled={isChecking}
-          className="text-[0.6rem] text-gray-500 hover:text-gray-300 transition-colors disabled:opacity-40"
-        >
-          {isChecking ? 'Checking...' : 'Check for updates'}
-        </button>
       </div>
     </Section>
+  )
+}
+
+function AutomaticUpdates() {
+  const { currentVersion, latestVersion, updateAvailable, releaseNotes, dismissed, isChecking, lastChecked, lastCheckFailed, autoDownload, downloadStatus, downloadProgress, downloadedBytes, totalBytes, errorMessage, progressNote, checkForUpdate, downloadUpdate, installAndRestart, clearDismiss, setAutoDownload, openReleasePage } = useUpdateStore()
+  // Defensive: only treat the persisted `latestVersion` as actually newer if a
+  // semver compare confirms it. Otherwise the binary was updated out-of-band
+  // and the persisted value is stale (e.g. localStorage still says 2.3.8 while
+  // the binary is now 2.4.1). In that case both `updateAvailable` and the
+  // "Latest Version" row should hide so we don't display a confusing inversion.
+  const latestIsActuallyNewer = !!(latestVersion && isNewerVersion(latestVersion, currentVersion))
+  const displayLatestVersion = latestIsActuallyNewer ? latestVersion : null
+  const showUpdate = updateAvailable && latestIsActuallyNewer
+
+  return (
+    <>
+      {/* Latest version, only show if it's actually newer than current */}
+      {displayLatestVersion && (
+        <div className="flex items-center justify-between">
+          <span className="text-[0.65rem] text-gray-500">Latest Version</span>
+          <span className={`text-[0.65rem] font-mono ${showUpdate ? 'text-emerald-400' : 'text-gray-300'}`}>
+            v{displayLatestVersion}
+          </span>
+        </div>
+      )}
+
+      {/* Status. Same pipeline as the header badge: in-app download, then a
+          click to restart. openReleasePage survives only as the dev-mode
+          fallback, there is no updater outside Tauri. */}
+      {showUpdate ? (
+        <div className="rounded-lg bg-emerald-500/[0.08] border border-emerald-500/20 p-3">
+          <div className="flex items-center gap-2 mb-2">
+            <ArrowUpCircle size={14} className="text-emerald-600 dark:text-emerald-400" />
+            <span className="text-[0.65rem] font-medium text-emerald-400">Update available!</span>
+          </div>
+          {releaseNotes && downloadStatus !== 'downloading' && downloadStatus !== 'downloaded' && (
+            <p className="text-[0.55rem] text-gray-500 leading-relaxed mb-2.5 line-clamp-4 whitespace-pre-line">{releaseNotes}</p>
+          )}
+
+          {(downloadStatus === 'downloading' || downloadStatus === 'downloaded') && (
+            <div className="mb-2.5">
+              <div className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${downloadStatus === 'downloaded' ? 'bg-emerald-500' : 'bg-blue-500'}`}
+                  style={{ width: `${downloadProgress}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between mt-1">
+                <span className="text-[0.55rem] text-gray-500">
+                  {/* On the lane where LU installs itself the short steps
+                      after the download report a word instead of a
+                      percentage they do not have. */}
+                  {progressNote ?? (downloadStatus === 'downloaded' ? 'Download complete' : `${downloadProgress}%`)}
+                </span>
+                {totalBytes > 0 && (
+                  <span className="text-[0.55rem] text-gray-600">
+                    {formatBytes(downloadedBytes)} / {formatBytes(totalBytes)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {downloadStatus === 'error' && errorMessage && (
+            <p className="text-[0.6rem] text-red-400/80 leading-relaxed mb-2.5">{errorMessage}</p>
+          )}
+
+
+          <div className="flex gap-2">
+            {!isTauri() ? (
+              <button
+                onClick={openReleasePage}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <Download size={11} /> View Release
+              </button>
+            ) : downloadStatus === 'idle' ? (
+              <button
+                onClick={() => { void downloadUpdate() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <Download size={11} /> Download Update
+              </button>
+            ) : downloadStatus === 'downloading' ? (
+              <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-blue-400/80">
+                <Loader2 size={11} className="animate-spin" /> Downloading...
+              </span>
+            ) : downloadStatus === 'downloaded' ? (
+              <button
+                onClick={() => { void installAndRestart() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <RefreshCw size={11} /> Restart Now
+              </button>
+            ) : downloadStatus === 'installing' ? (
+              <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-emerald-400/80">
+                <Loader2 size={11} className="animate-spin" /> Installing...
+              </span>
+            ) : (
+              <button
+                onClick={() => { void downloadUpdate() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-red-500/15 text-red-400 hover:bg-red-500/25 transition-colors"
+              >
+                <RotateCcw size={11} /> Retry
+              </button>
+            )}
+            {dismissed === displayLatestVersion && (
+              <button
+                onClick={clearDismiss}
+                className="px-3 py-1.5 rounded-md text-[0.6rem] text-gray-500 hover:text-gray-300 hover:bg-white/[0.04] transition-colors"
+              >
+                Show Badge Again
+              </button>
+            )}
+          </div>
+        </div>
+      ) : lastCheckFailed ? (
+        /* R2-12: hier stand der gruene Haken auch dann, wenn die Pruefung gar
+           nicht durchgekommen war. Eine ruhige Zeile sagt, was wirklich
+           passiert ist, ohne aus einem Netzfehler einen Alarm zu machen. */
+        <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-check-failed">
+          Could not check for updates. Check your connection and try again.
+        </div>
+      ) : lastChecked ? (
+        <div className="space-y-0.5" data-testid="update-latest">
+          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600">
+            <Check size={12} className="text-emerald-500" />
+            You are on the latest version.
+          </div>
+          <div className="pl-5 text-[0.55rem] text-gray-600" data-testid="update-last-checked">
+            {lastCheckedText(lastChecked)}
+          </div>
+        </div>
+      ) : (
+        /* Noch keine Pruefung ist durchgekommen. R2-12 hat den Haken vom
+           FEHLGESCHLAGENEN Versuch getrennt; hier fehlt der Versuch ganz.
+           Der Haken stand trotzdem da: beim Anlauf, bis die erste Pruefung
+           fuenf Sekunden spaeter zurueck ist, und nach jedem Neustart, weil
+           `onRehydrateStorage` den Zeitpunkt der letzten Pruefung wegwirft,
+           sobald die gespeicherte Version nicht neuer ist als die laufende.
+           T13 hat am 12.09.2026 auf der Box gemessen, was daran teuer ist:
+           der Satz stand vor UND nach dem Druck auf Check for updates
+           zeichengleich da, also sagt er dem Nutzer nichts darueber, ob
+           ueberhaupt jemand nachgesehen hat. Eine Zusage ohne Messung ist
+           hier dasselbe wie eine falsche. */
+        <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-not-checked">
+          Not checked yet.
+        </div>
+      )}
+
+      {/* Auto-download. Downloads only, installing always stays a click, so
+          the app never restarts under the user's hands. */}
+      <label className="flex items-start justify-between gap-3 cursor-pointer">
+        <span>
+          <span className="block text-[0.65rem] text-gray-300">Download updates automatically</span>
+          <span className="block text-[0.55rem] text-gray-600 leading-relaxed">
+            Fetches the update in the background so installing is one click. Never restarts on its own.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={autoDownload}
+          onChange={(e) => setAutoDownload(e.target.checked)}
+          className="mt-0.5 accent-emerald-500"
+        />
+      </label>
+
+      {/* Manual check */}
+      <button
+        onClick={() => { void checkForUpdate(true) }}
+        disabled={isChecking}
+        className="text-[0.6rem] text-gray-500 hover:text-gray-300 transition-colors disabled:opacity-40"
+      >
+        {isChecking ? 'Checking...' : 'Check for updates'}
+      </button>
+    </>
   )
 }
 

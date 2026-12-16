@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { ArrowUpCircle, Download, RefreshCw, RotateCcw, X, Loader2 } from 'lucide-react'
 import { useUpdateStore, initUpdateChecker } from '../../stores/updateStore'
 import { formatBytes } from '../../lib/formatters'
-import { isTauri } from '../../api/backend'
+import { isMacOS, isTauri } from '../../api/backend'
 import { ICON_LG } from '../ui/icon-size'
 
 export function UpdateBadge() {
@@ -23,6 +23,7 @@ export function UpdateBadge() {
     downloadUpdate,
     installAndRestart,
     dismissUpdate,
+    openReleasePage,
   } = useUpdateStore()
 
   const [open, setOpen] = useState(false)
@@ -41,7 +42,7 @@ export function UpdateBadge() {
   }, [])
 
   const showBadge = updateAvailable && latestVersion && dismissed !== latestVersion
-  if (!showBadge) return null
+  if (isMacOS() || !showBadge) return null
 
   const isDownloading = downloadStatus === 'downloading'
   const isDownloaded = downloadStatus === 'downloaded'
@@ -285,7 +286,7 @@ export function UpdateBadge() {
                 <>
                   <button
                     onClick={() => {
-                      window.open(`https://github.com/purpledoubled/locally-uncensored/releases/latest`, '_blank')
+                      openReleasePage()
                       setOpen(false)
                     }}
                     className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[0.65rem] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 transition-colors"

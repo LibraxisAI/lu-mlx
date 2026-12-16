@@ -30,6 +30,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const calls: string[] = []
 
 vi.mock('../../api/backend', () => ({
+  isMacOS: () => false,
   isTauri: () => true,
   openExternal: vi.fn(),
   backendCall: vi.fn(async (cmd: string) => {

@@ -24,6 +24,7 @@ const backendCall = vi.fn()
 const linux = { yes: true }
 
 vi.mock('../../api/backend', () => ({
+  isMacOS: () => false,
   isTauri: () => true,
   isLinux: () => linux.yes,
   openExternal: vi.fn(),
