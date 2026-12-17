@@ -2,6 +2,317 @@
 
 All notable changes to Locally Uncensored are documented here.
 
+## [3.1.8] - unreleased
+
+On the computer this is the first release after 3.1.6: 3.1.7 came out only as
+a phone package. 3.1.8 brings everything listed under 3.1.7 below to Windows,
+Linux and macOS as well, among it the agent that works on your whole computer,
+a main window that no longer freezes on Windows after setup, a character
+trainer that keeps the NVIDIA card, and the credits left in the prompt window.
+On top of that, a long open thought stays light, HEIC photos work in the chat,
+Linux starts without a tray, and Windows gets an agent sandbox as a beta.
+LU Cloud keeps its open models: seventeen video models and eight image models
+in the cloud catalogue.
+
+### Added
+- **Agent sandbox on Windows (beta, off by default).** Settings, Agent, "Run
+  agent commands in a sandbox" now works on Windows too. Switched on, the
+  agent stays in its folders and its commands and code run at low integrity
+  in a Windows job: they write only in the chat's folder and the sandbox's
+  temp folder, not in your other folders or the registry, and your key and
+  token folders stay closed. LU's own saved keys and sign-in are sealed while
+  it is on. The settings text says what Windows does not allow: browser
+  profiles and the passwords in the Windows Credential Manager stay readable,
+  USB sticks and network drives are not covered, and the internet cannot be
+  blocked. Stop ends everything a command started.
+- **Cmd+, opens the settings (#342).** Cmd+, on a Mac and Ctrl+, on Windows
+  and Linux open the settings in this window. The shortcut help and the
+  palette's Settings entry list the keys. A comma typed in a text field stays
+  in the field.
+- **The folded thinking block shows the last lines while it thinks.** While a
+  thought runs, the folded block shows its last three to four lines under the
+  header, in Chat, Agent and the Code tab, at a fixed height. It goes away
+  when the thought is over. The seconds stand small behind "Thinking" in the
+  block header instead of in a second line under the chat.
+- **MiMo and Hy get their own model family.** MiMo V2.6 Flash, Hy4 and Hy4
+  flash on LU Cloud no longer stand under Other. Hy also takes the older
+  Hunyuan text models.
+
+### Fixed
+- **A long open thought no longer slows the window.** A thought of about
+  100,000 characters streaming with the thinking block open made frames and
+  clicks slow. The open block now renders in pieces and only parses the
+  growing last one. Same look, in Chat, Agent and the Code tab.
+- **The Code tab shows the thought before the answer.** While the answer
+  streamed, the live thought of that round stood under it. It now stands
+  before the answer it belongs to.
+- **HEIC photos in the chat.** An iPhone HEIC photo was refused with "Use a
+  valid PNG, JPEG, WebP or GIF image.", and an older chat that held one could
+  fail on every further turn. LU now redraws a HEIC photo as JPEG or PNG
+  before it is sent. Where the system cannot open HEIC (Windows and Linux
+  without a HEIC decoder), one short sentence asks you to save it as JPG or
+  PNG; nothing is sent. A picture in the history that no model reads is
+  redrawn or left out, so old chats answer again.
+- **Linux: no tray, no crash.** On a computer with several users, LU quit at
+  start for the second user when the tray icon could not be written. The icon
+  now goes into the user's own cache folder, and a tray that cannot be built
+  is one line in the log: LU starts without it and the close button quits.
+- **The large HTML preview lies over the whole app.** "Open large" was drawn
+  inside the chat column, so the sidebar cut it on the left and the text field
+  lay over its bottom. It now covers the window, and Esc closes it at once.
+- **A numbered line keeps its number.** A line such as "391." in an answer
+  read "1.".
+- **A failed step says so.** A failed tool call read "Wrote ..." or "Opened
+  ...". It now reads "Could not write ...", and a call you turned down on its
+  card reads "Declined: open ...". A command that ran and ended with an error
+  code still reads "Ran", with the code beside it. A step LU stopped at the
+  edge of the agent's folders reads "Stopped: ...", and a note under it says
+  why and offers the way on. A step you stopped with Stop reads "Stopped: ..."
+  too, no longer "Declined".
+- A declined link asks again.
+- **The Code tab names the real sandbox folder** instead of a fixed
+  `~/agent-workspace`.
+- **The character trainer clears its own pip cache.** After a setup that
+  loads, the download cache in the trainer's folder is removed. A failed setup
+  keeps it for the retry. pip's global cache and the model caches are never
+  touched.
+- **Voice installs keep pip's downloads to themselves.** Installing voice
+  input or Piper left about 50 MB in your global pip cache. pip now loads into
+  a folder of LU's own, which is removed when the install ends.
+- **Benchmark Export writes its time in your local time** instead of UTC.
+
+### Security
+- Harden preview isolation on Linux.
+
+## [3.1.7] - 2026-12-14
+
+Released only as a phone package (an Android pre-release). On Windows, Linux
+and macOS these changes arrive with 3.1.8.
+
+The agent works on your whole computer, the window no longer freezes on
+Windows, and the character trainer finds the NVIDIA card again.
+LU Cloud keeps its open models: seventeen video models and eight image models
+in the cloud catalogue.
+
+### Added
+- **Credits left in the prompt window.** With an LU Cloud model, Chat, Agent
+  and Code show the credits you have left right after the Cloud mark under the
+  text field, in red when they run low or will not cover the next request, and
+  "Out of credits" when they are gone. A click opens your account. The number
+  updates after each answer and agent step, never while idle. The phone shows
+  it at the end of the settings button under the field. Local models and your
+  own provider keys show nothing.
+- **Bypass never asks.** In Bypass (Agent chat switch, Code tab preset) the
+  agent no longer stops at the card before an unknown web address or before a
+  risky action in the LU browser (sending a form, a login, a consent box).
+  Ask and Auto keep both cards. Key and password folders stay closed, and a
+  turn from the paired phone or a watcher never runs as Bypass.
+- **An announced step is no ending in the Code tab either.** A round that only
+  announces its next step gets a push to do it, as in the Agent tab (A135): at
+  most two per run, never two without a tool call in between.
+- **The agent works on the whole computer.** Agent and Code start in the
+  chat's folder, and folders added to the chat count as inside, but they are
+  no longer locked in: they read, write and run commands anywhere by absolute
+  path, `~/Desktop` and `C:\Users\...` included, with PowerShell or cmd on
+  Windows and bash or zsh on Mac and Linux, so python, pip, node and git run as
+  usual. The approval mode decides when it asks. Ask: a card before commands
+  and changes, and before anything outside the folders, reading too, with
+  "Allow outside for this chat". Auto: a card only before deleting or
+  overwriting outside the folders, changing system or program folders,
+  writing to the registry and asking for admin rights. Bypass: no cards. Keys,
+  tokens, password stores and browser profiles stay closed in every mode. The
+  agent sandbox in Settings, Agent is the one switch that keeps it in its
+  folder, off by default; "Let the agent look outside its folder" is gone. A
+  turn from the paired phone and a watcher stay in the folder, and a card about
+  a place outside is answered at the computer only.
+- **Python, pip, npm and Temp in the app data folders are ordinary places.**
+  On Windows the agent was refused all of `AppData`, and with it the Python
+  the standard installer puts in `%LOCALAPPDATA%\Programs`, `pip --user`,
+  `npm -g` and `%TEMP%`. Now only the secret parts stay closed in every mode:
+  browser profiles, `Microsoft\Credentials`, `Protect` and `Vault`, password
+  managers, wallets, messenger logins, keys and LU's own data. The same on Mac
+  (`~/Library/Application Support`) and Linux (`~/.config`). Temp is free by
+  the approval mode; changing the installed tools asks under Auto. A call on a
+  secret place gets no card any more, the tool refuses it at once with a clear
+  sentence.
+- **Live memory meters in the Model Manager.** The foot of the left rail now
+  shows how full graphics memory (VRAM) and working memory (RAM) are, updated
+  every second while the page is open, so loading, unloading or offloading a
+  model can be seen to happen. The tooltip names the card, one line per card
+  on a multi-GPU machine. A Mac shows one meter for its shared memory with the
+  graphics' part inside it. Without a measured card the VRAM meter stays
+  hidden. Windows reads every vendor through the system's GPU counters, Linux
+  NVIDIA through the driver's NVML and AMD through sysfs; Intel on Linux and
+  phones show RAM only.
+
+### Fixed
+- **A long thought no longer freezes the Code tab
+  ([#334](https://github.com/PurpleDoubleD/locally-uncensored/issues/334)).**
+  With Think on High, a thought of 15,000 tokens or more with code in it made
+  the Code tab stop responding while it streamed. The thought is now written
+  once per frame like the answer, a finished code block is not highlighted
+  again, and the folded preview shows only the end it has room for. Nothing is
+  cut from the thought.
+- **The loop guard sees the same check repeated (#334).** The agent could run
+  the same command with the same output round after round, with a line of text
+  in between, and no guard stopped it. It now gets a nudge on the third
+  identical round and stops on the fifth. A change in between, a plan step
+  done or output that moves on starts the count over.
+- **Benchmark Export saves the report.** In the app it opens the system's Save
+  dialog; on the Mac the button did nothing before.
+- **An empty text field shows no scrollbar
+  ([#336](https://github.com/PurpleDoubleD/locally-uncensored/issues/336)).**
+  On macOS an empty multi-line field (Chat, Code, Create image and video) showed
+  a scrollbar over its placeholder. The field is now sized to hold its text
+  exactly and only scrolls when the text is really taller than the field may
+  grow.
+- **The agent no longer stops in the middle of a task (#314).** A round that
+  only announced the next step ("STAGE 1 CONTINUED: CSS styling", "Now let me
+  write style.css:") called no tool and ended the run without a word, with the
+  work half done. The agent is now told to do that step. This happens at most
+  twice per run and never twice without a tool call in between, so it cannot
+  turn into a loop.
+- **Opening web pages asks far less often.** The agent asked before every page
+  it opened in the LU browser, also with every Agent Permission on Auto. That
+  card is not the permission level but the check for web addresses the model
+  put together itself, which can carry chat text out. It now also lets through
+  a site you called by its name ("the Spiegel site" opens spiegel.de), and one
+  yes counts for the whole site in that chat instead of for one address. The
+  card says where it is turned off (Settings, Search Provider).
+- **Windows: the main window froze, or never appeared, after setup.** On a
+  PC without ComfyUI, the check for the read aloud voice looked for ComfyUI
+  on the whole disk at every start, and it did so on the thread that draws
+  the window. Until it finished the window took no input and the tray icon
+  did not answer. That check and the other startup checks that touch the disk
+  or start a program (Python, Git, the graphics card probe, the memory
+  figure) now run in the background. The disk search for ComfyUI stops after
+  20 seconds, skips the system folders, and its answer, a miss too, is kept
+  for ten minutes. A window whose page has not loaded after a minute now
+  gets a frame and a notice with the steps that help (restart, repair
+  WebView2, update the graphics driver), and a loading screen that takes
+  longer than 20 seconds says what to do
+  ([#321](https://github.com/PurpleDoubleD/locally-uncensored/issues/321),
+  [#306](https://github.com/PurpleDoubleD/locally-uncensored/discussions/306)).
+- **Character trainer setup on NVIDIA lost the graphics card (since
+  11.12.2026).** bitsandbytes 0.51.0 needs PyTorch 2.6 or newer, and the
+  trainer's cu121 PyTorch is 2.5.1, so installing the trainer package swapped
+  it for a PyTorch from PyPI that cannot see the card ("PyTorch in the trainer
+  environment cannot see your NVIDIA card"). The package step now holds
+  PyTorch and torchvision at the exact build the setup installed and pins
+  bitsandbytes to 0.50.2. Set up and Repair both bring an environment that was
+  already broken back to the CUDA build, without a full rebuild.
+- **A new folder or an added repo counts in the running agent chat.** Changing
+  the agent's folder in the middle of a chat used to wait for the next message,
+  and a repo added next to it could not be read at all. The next tool call now
+  works in the new folder, a file in the added repo is reached by its path, and
+  the agent is told once. In the folder dialog of a running chat, Change and
+  Add another repo apply at once, without Save.
+- **Thoughts stand in the order they happened.** When the model thought
+  several times in one turn, the thought of the running round stood on top of
+  the earlier ones. It now sits under the earlier thoughts and tool calls, in
+  Chat, Agent and Code, on the desktop and on the phone.
+- **Tool calls after an interim answer stand under it.** When the model
+  answered in between and then went on with tools, the new calls appeared
+  above that answer, which stayed at the bottom of the message. Text, tools
+  and thoughts now read as one timeline with the newest at the bottom, in
+  Agent, Code and on the phone. A short line between two calls still folds
+  into the steps; a real interim answer stays visible where it was said.
+- **A follow-up message reads only the new part.** In Agent and Code the tool
+  list was picked anew for every message and stands in front of the whole
+  chat, so a message that needed another tool made a local model read the
+  entire conversation again (measured: 2,859 of 2,859 tokens). A chat now keeps
+  the tools it was offered and adds new ones at the end. The status line says
+  "Reading the new messages" with their size instead of the size of the whole
+  chat. Cloud models are not affected.
+- **A failed auto-compaction no longer holds up the turn.** When the summary
+  could not be written at the start of an Agent or Code turn, the run asked
+  the model for it up to four more times, each as slow as the first, and the
+  turn looked hung until Stop. The run now goes straight on and trims the
+  oldest turns instead. A call that fails is tried once more, one that ran out
+  of time is not. A summary whose connection broke off is no longer kept as
+  if it were finished (it stopped mid-sentence and replaced the turns). The
+  line in the chat says in one sentence what happened and what happens now,
+  and the support log records why the summary failed.
+- **No compaction after a restart when the chat fits.** For the LU Engine the
+  size of the context was taken from the model list, which kept the size the
+  engine had when the list was read. When the engine was started again with a
+  larger one (Agent mode, or a size picked in the header), auto-compaction
+  still counted against the old, smaller number and summarised a chat that
+  fit, most often at the first message after an app restart. LU now asks the
+  running engine each time. The mark on the context bar sits where
+  auto-compaction really starts in Agent and Code.
+- **The context list reaches the model's own maximum.** The ceiling is read
+  from the model file (1M for Qwen 4 35B A3B), but a list opened right after
+  the start was built before LU had read the files and ended at 128K. It now
+  updates once the files are read, shows `1M · max`, and warns under the list
+  when the LU Engine says the chosen size does not fit the graphics card or the
+  memory.
+- **The cache of a chat holds for 30 minutes.** A model now stays loaded for 30
+  minutes after the last answer by default (Settings, "Unload the chat model
+  when unused"), so a follow-up in that time starts at once. On Ollama a switch
+  between Chat and Agent no longer loads the model again with another window
+  and loses what it had already read; loading a model ahead also keeps it 30
+  minutes instead of 10.
+- **A local chat at its limit keeps the start of its prompt.** The trim of a
+  full local chat cut one turn further on every send, so the model read the
+  whole conversation again each time. The cut now stays in place for several
+  turns.
+- **Ask or Bypass for the agent in one switch.** A switch in the Agent chat
+  header (and in Settings, and in the phone's chat options) lets tools run
+  without asking. Blocked tools stay blocked. The agent read its permissions
+  once per message, so a change only reached the next message; it now counts
+  from the next tool call, also in a run that is going on.
+- **The keyboard stays open in Create on Android.** On a phone with Android 16
+  the keyboard opened and closed again at once in the prompt of Create, while
+  the chat worked. When the keyboard or a rotation moves the prompt to another
+  place on the page, the field now takes the focus and the caret with it, so
+  Android has no reason to close the keyboard. Checked in the emulator with
+  Android 14, 15 and 16, not yet on a Samsung phone with Android 16.
+- **Create on an AMD card next to the processor graphics.** On a Ryzen
+  7000/9000 desktop with a Radeon card, ComfyUI could compute on the graphics
+  inside the processor and stopped with "CUDA error: invalid kernel file". When
+  no card is picked, LU now asks the installed PyTorch which cards it sees and
+  starts ComfyUI on the dedicated card it has kernels for. The processor
+  graphics also no longer adds its own package to the install. Tested on
+  simulated cards, not on a real Ryzen with a Radeon
+  ([#307](https://github.com/PurpleDoubleD/locally-uncensored/issues/307)).
+- **FLUX 2 Klein runs next to Qwen-Image 2.1.** With both installed, Klein 4B
+  loaded Qwen-Image's text encoder and stopped with "mat1 and mat2 shapes
+  cannot be multiplied". Klein 4B and Z-Image now take only the Qwen 3 4B
+  encoder, Klein 9B only the Qwen 3 8B one, and a missing file is named for
+  download instead ([#299](https://github.com/PurpleDoubleD/locally-uncensored/issues/299),
+  [#302](https://github.com/PurpleDoubleD/locally-uncensored/pull/302), thanks
+  to mr-codastic).
+- **An own workflow with KSamplerAdvanced takes the seed of the run.** The
+  seed went to an input that node does not have, so every run made the same
+  picture or clip. It now goes to the stage that adds the noise, also in
+  workflows imported before
+  ([#303](https://github.com/PurpleDoubleD/locally-uncensored/pull/303), thanks
+  to HEOJUNFO).
+- **Compaction on a local model waits as long as a chat reply.** It stopped
+  after 120 seconds even while the model was still writing the summary. It now
+  allows at least the Chat Reply Timeout, and none when that is Off
+  ([#279](https://github.com/PurpleDoubleD/locally-uncensored/issues/279),
+  [#304](https://github.com/PurpleDoubleD/locally-uncensored/pull/304), thanks
+  to STiFLeR7).
+- **Auto GPU layers count every graphics card.** On a PC with two cards and no
+  chat card picked, LU planned against one card and left layers on the
+  processor that both cards together held
+  ([#297](https://github.com/PurpleDoubleD/locally-uncensored/issues/297),
+  [#305](https://github.com/PurpleDoubleD/locally-uncensored/pull/305), thanks
+  to mr-codastic).
+- **Phone app: a booked training or preset step is never offered again.** When
+  the connection dropped while LU Cloud was already working, the page said the
+  upload stopped and offered "Try again", which booked and charged a second
+  run. It now says the run goes on and points to the shelf or the gallery.
+
+### Security
+- Hardened isolation of the preview and browser windows from the rest of
+  the app.
+- Keys, tokens, password stores, browser profiles and LU's own data stay
+  closed to the agent in every approval mode, Bypass included. A call on such
+  a place gets no card to approve; the tool refuses it.
+
 ## [3.1.6] - 2026-12-08
 
 A fix release on top of 3.1.5. LU Cloud keeps its open models: seventeen

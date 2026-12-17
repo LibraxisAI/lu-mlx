@@ -24,12 +24,14 @@ import { DROP_WITHOUT_FILES, dropMissedItsFiles } from '../../lib/chat-drop'
 import { useComposerFillStore } from '../../stores/composerFillStore'
 import { loadChatDrafts, newChatKey, storeChatDrafts, type ChatDrafts } from '../../lib/chat-drafts'
 import { MAX_CHAT_IMAGES, prepareChatImages } from '../../lib/chat-image-input'
+import { fileKind } from '../../lib/media-file'
 import { blindModelNotice } from '../../lib/chat-attachment-input'
 import { chatToolsReach } from '../../lib/chat-tools-reach'
 import { isMlxImageHost } from '../../api/mlx-image'
 import { FILE_ONLY_TEXT, MAX_CHAT_FILES, TOO_MANY_FILES_MESSAGE, binarySummaryOnlyMessage, isBinaryAttachment, prepareChatFile, type ChatFileInput } from '../../lib/chat-files'
 import { fileExtension } from '../../lib/file-magic'
 import { ChatFileChip } from './ChatFileChip'
+import { CloudCreditsLeft } from './CloudCreditsLeft'
 import { COMPOSER_MAX_W } from './composer-width'
 import { consumeComposerFocusPending } from '../../hooks/useKeyboardShortcuts'
 import { useChatNoticeStore, CHAT_NOTICE_MS } from '../../stores/chatNoticeStore'
@@ -517,12 +519,16 @@ export function ChatInput({ onSend, onStop, isGenerating, waitingForLocalLane, p
 
   const addFiles = useCallback(async (picked: FileList | File[]) => {
     const all = Array.from(picked)
-    const imageFiles = all.filter(f => f.type.startsWith('image/'))
+    // A picture by its type, or by its name where the picker gave none (a HEIC
+    // from some pickers, A93): it goes the way of every picture, redrawn as
+    // PNG or JPEG, never as a file.
+    const isPicture = (f: File) => fileKind(f) === 'image'
+    const imageFiles = all.filter(isPicture)
     // Create on: a clip or a sound track is an input for an order, up to the
     // size the server takes. Checked here, before any upload, so nobody waits
     // for a refusal. With Create off they are files like any other.
-    const mediaFiles = createOn ? all.filter(f => !f.type.startsWith('image/') && mediaKindOf(f) !== null) : []
-    const otherFiles = all.filter(f => !f.type.startsWith('image/') && !mediaFiles.includes(f))
+    const mediaFiles = createOn ? all.filter(f => !isPicture(f) && mediaKindOf(f) !== null) : []
+    const otherFiles = all.filter(f => !isPicture(f) && !mediaFiles.includes(f))
     if (mediaFiles.length > 0) {
       const notices = useChatNoticeStore.getState()
       const fits: PendingMedia[] = []
@@ -1371,6 +1377,13 @@ export function ChatInput({ onSend, onStop, isGenerating, waitingForLocalLane, p
               <span>Cloud</span>
             </span>
           )}
+
+          {/* What is left of the LU Cloud credits (3.1.7), right after the
+              money state it belongs to. On this row and not in the session
+              strip above: a new chat has no strip yet, and that is exactly
+              where a user starts. Plain figure, no frame; null for a local
+              model, an own provider and signed out, so no place is taken. */}
+          <CloudCreditsLeft />
 
           <div className="flex-1 min-w-0" />
 

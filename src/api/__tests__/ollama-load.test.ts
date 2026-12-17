@@ -22,7 +22,7 @@ describe('loadModel', () => {
     const options = mocks.localFetch.mock.calls[0][1] as { body: string }
     expect(JSON.parse(options.body)).toMatchObject({
       model: 'qwen:30b',
-      keep_alive: '10m',
+      keep_alive: '30m',
       options: { num_ctx: 16_384 },
     })
   })

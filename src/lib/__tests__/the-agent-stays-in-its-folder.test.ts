@@ -65,6 +65,18 @@ describe('the shell gate', () => {
     expect(scanShellPaths("grep x '/Users/a/b'").check).toEqual(['/Users/a/b'])
   })
 
+  it('3.1.8, purple: a switch of a Windows program is no path there, a real path still is', async () => {
+    for (const c of ['whoami /groups | findstr Mandatory', 'dir /s /b', 'reg add HKCU\\Software\\X /f', 'robocopy a b /MIR', 'ipconfig /all', 'tasklist /FI "IMAGENAME eq x.exe"', 'findstr /i:x y', 'cmd /c echo hi']) {
+      expect(scanShellPaths(c, true).check, c).toEqual([])
+      expect(await shellReachOutside(c, jail, undefined, true), c).toBeNull()
+    }
+    expect(scanShellPaths('type C:\\Users\\a\\x.txt /a', true).check).toEqual(['C:\\Users\\a\\x.txt'])
+    expect(scanShellPaths('dir /Windows/System32', true).check).toEqual(['/Windows/System32'])
+    expect(scanShellPaths('dir \\\\server\\share', true).check).toEqual(['\\\\server\\share'])
+    // On a Mac or Linux `/groups` stays a path.
+    expect(scanShellPaths('ls /groups').check).toEqual(['/groups'])
+  })
+
   it('the refusal tells the model to stop looking, and where to allow more', () => {
     const text = outsideRefusal({ path: '/', why: 'root' })
     expect(text).toMatch(/^Refused:/)
@@ -80,7 +92,7 @@ describe('the shell gate', () => {
     expect(scanCodePaths("open('/tmp/out.txt','w')")).toBeNull()
   })
 
-  it('every way into the shell asks the gate, unless the user allowed more', () => {
+  it('every way into the shell asks the gate; in the folder only while the agent is kept there (3.1.7)', () => {
     const src = readFileSync('src/api/mcp/builtin-tools.ts', 'utf8')
     const fn = (name: string) => { const a = src.indexOf(`async function ${name}(`); return src.slice(a, src.indexOf('\n}\n', a)) }
     const fg = fn('executeShellExecute')
@@ -89,16 +101,22 @@ describe('the shell gate', () => {
     expect(fg.indexOf('outsideFolderRefusal(command')).toBeLessThan(fg.indexOf('if (args.background)'))
     expect(fn('executeShellExecuteBg')).toMatch(/outsideFolderRefusal\(command/)
     expect(fn('executeCodeExecute')).toMatch(/scanCodePaths\(/)
-    expect(fn('outsideFolderRefusal')).toMatch(/agentShellOutsideFolder === true/)
+    // 3.1.7: the mode decides (lib/agent-reach-live.ts), not a setting in the page.
+    expect(fn('outsideFolderRefusal')).toMatch(/reachModeFor\(run\) === 'computer'/)
+    expect(fn('outsideFolderRefusal')).toMatch(/closedRefusal/)
+    expect(fn('executeCodeExecute')).toMatch(/reachModeFor\(run\)/)
     // "Outside" is the backend jail's own answer, the one the file tools get.
     expect(fn('outsideFolderRefusal')).toMatch(/fs_info/)
   })
 
-  it('the switch is off unless the user turns it on, and the agent cannot turn it on', async () => {
+  it('3.1.7: the old switch is gone, and the sandbox that replaces it is not the agent\'s to change', async () => {
     const page = readFileSync('src/components/settings/SettingsPage.tsx', 'utf8')
-    expect(page).toMatch(/enabled=\{settings\.agentShellOutsideFolder === true\}/)
+    expect(page).not.toMatch(/agentShellOutsideFolder/)
+    expect(page).toMatch(/<AgentSandboxSetting \/>/)
+    const store = readFileSync('src/stores/settingsStore.ts', 'utf8')
+    expect(store).toMatch(/delete \(state\.settings as unknown as Record<string, unknown>\)\.agentShellOutsideFolder/)
     const { lockedRule } = await import('../settings-catalog')
-    expect(lockedRule('agentShellOutsideFolder')).toBeTruthy()
+    expect(lockedRule('sandboxLevel')).toBeTruthy()
   })
 
   it('the phone remote runs the same gate in the desktop, always on', () => {

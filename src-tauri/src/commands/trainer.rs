@@ -841,6 +841,58 @@ fn apply_trainer_cache_env(cmd: &mut Command, root: &Path, customized: bool) {
     }
 }
 
+/// pip's download cache for the trainer SETUP, always inside the trainer's own
+/// folder: `<root>/cache/pip`, the same folder [`trainer_cache_env`] names.
+///
+/// Unlike the Hugging Face and torch caches, pip's cache is worth nothing once
+/// the setup is through: it holds the wheels that are now installed in the
+/// venv, torch alone about 2.5 GB. Left at pip's OS default it stayed behind
+/// in the user's profile for good, even after LU was removed (purple test
+/// 3.1.7, F3: 2.8 GB in `%LOCALAPPDATA%\pip\cache`). So the two setup pip
+/// calls write here, whatever the root, and [`clear_setup_pip_cache`] empties
+/// it once the setup has been proven to load. A failed setup keeps it, so the
+/// next try does not fetch torch a second time.
+fn setup_pip_cache(root: &Path) -> PathBuf {
+    root.join("cache").join("pip")
+}
+
+/// [`apply_trainer_cache_env`] plus the setup's own pip cache (see
+/// [`setup_pip_cache`]). Only pip's variable is set beyond the migration rule;
+/// the model caches keep their place.
+fn apply_setup_cache_env(cmd: &mut Command, root: &Path, customized: bool) {
+    apply_trainer_cache_env(cmd, root, customized);
+    cmd.env("PIP_CACHE_DIR", setup_pip_cache(root));
+}
+
+/// Empties the trainer's own pip cache after a setup that loads, and says so in
+/// the log. Touches nothing but [`setup_pip_cache`]: never pip's global cache,
+/// never the model caches, never a folder a link points to. Returns the bytes
+/// freed.
+fn clear_setup_pip_cache(root: &Path) -> Option<(PathBuf, u64)> {
+    let dir = setup_pip_cache(root);
+    let meta = fs::symlink_metadata(&dir).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    let bytes = crate::install_state::dir_size(&dir);
+    fs::remove_dir_all(&dir).ok()?;
+    Some((dir, bytes))
+}
+
+/// The log line for [`clear_setup_pip_cache`].
+fn log_setup_pip_cache_cleared(root: &Path, state: &Arc<Mutex<crate::state::InstallState>>) {
+    if let Some((dir, bytes)) = clear_setup_pip_cache(root) {
+        push_log(
+            state,
+            &format!(
+                "Removed the trainer's own pip download cache ({:.1} GB) at {}, the packages are installed.",
+                bytes as f64 / 1_000_000_000.0,
+                dir.display(),
+            ),
+        );
+    }
+}
+
 fn venv_python(root: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     { root.join("venv").join("Scripts").join("python.exe") }
@@ -1522,6 +1574,59 @@ pub(crate) fn index_cuda(index: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// The version of an installed distribution as its `.dist-info` folder names
+/// it, `torch-2.5.1+cu121.dist-info` → `2.5.1+cu121`. File names only, like
+/// `torch_installed`, so the status poll can afford it.
+fn installed_dist_version(root: &Path, dist: &str) -> Option<String> {
+    let prefix = format!("{}-", dist.to_lowercase());
+    site_packages_dirs(root).iter().find_map(|d| {
+        fs::read_dir(d).ok()?.filter_map(Result::ok).find_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let version = name.to_lowercase().strip_prefix(&prefix)?.strip_suffix(".dist-info")?.to_string();
+            // `torch-` must not match `torch_audio-…` or a dist whose name
+            // merely starts with ours: a version starts with a digit.
+            version.starts_with(|c: char| c.is_ascii_digit()).then_some(version)
+        })
+    })
+}
+
+/// A torch version without a local tag is PyPI's build, not one of the
+/// channels LU installs from (they all tag theirs, `+cu121`, `+cu128`,
+/// `+rocm6.4`). See `torch_needs_replacing`.
+pub(crate) fn torch_is_off_channel(version: Option<&str>) -> bool {
+    version.is_some_and(|v| !v.contains('+'))
+}
+
+/// Exact pins for the trainer package step that musubi-tuner v0.3.4 leaves
+/// open. bitsandbytes is the one that broke (A138): 0.51.0 came out on
+/// 11.12.2026 18:34Z, wants torch>=2.6, and the cu121 channel ends at 2.5.1,
+/// so pip swapped LU's CUDA torch for PyPI's and the trainer lost the card.
+/// 0.50.2 is the release every working trainer ran on since 27.08.2026 (and
+/// the one the abliterate tool pins). Raise it only together with a measured
+/// run on cu121 and cu128.
+const TRAINER_PINS: &[&str] = &["bitsandbytes==0.50.2"];
+
+/// The constraints file for `pip install -e .`: the torch and torchvision
+/// that step 3 just put there, to the exact build, and the pins above. With
+/// torch held, no package can pull another torch in again; pip has to find a
+/// version of it that fits, or stop with a conflict that names it.
+pub(crate) fn trainer_constraints(torch: Option<&str>, torchvision: Option<&str>) -> String {
+    let mut out = String::from("# Written by LU before each install of the trainer package.\n");
+    if let Some(v) = torch {
+        out.push_str(&format!("torch=={v}\n"));
+    }
+    if let Some(v) = torchvision {
+        out.push_str(&format!("torchvision=={v}\n"));
+    }
+    for pin in TRAINER_PINS {
+        out.push_str(pin);
+        out.push('\n');
+    }
+    out
+}
+
+const TRAINER_CONSTRAINTS_FILE: &str = ".lu-trainer-constraints.txt";
+
 /// Whether pip has to replace the torch that is there.
 ///
 /// This used to be "compute capability 12 or more", so every RTX 50 machine
@@ -1529,6 +1634,12 @@ pub(crate) fn index_cuda(index: &str) -> Option<(u32, u32)> {
 /// the right build in place, and a cancel in that window destroyed a working
 /// environment. A repair, an interrupted setup and a build older than the
 /// channel this card needs are the three cases that really need it.
+///
+/// A fourth case since A138 (11.12.2026): a torch without a `+cu…`/`+rocm…`
+/// tag did not come from any channel LU installs from. It is PyPI's build,
+/// pulled in when a later package wanted a newer torch, and on Windows that
+/// build is CPU only. It is replaced on every card, not only on Blackwell,
+/// so the Set up button heals such a venv as well as a repair does.
 pub(crate) fn torch_needs_replacing(
     repairing: bool,
     cap_major: Option<u32>,
@@ -1536,8 +1647,9 @@ pub(crate) fn torch_needs_replacing(
     torch_present: bool,
     installed: Option<(u32, u32)>,
     wanted: Option<(u32, u32)>,
+    off_channel: bool,
 ) -> bool {
-    if repairing || interrupted {
+    if repairing || interrupted || (torch_present && off_channel) {
         return true;
     }
     if !torch_present || cap_major.is_none_or(|c| c < 12) {
@@ -3219,6 +3331,7 @@ fn provision_trainer_env(
         torch_installed(root),
         installed_torch_cuda(root),
         index_cuda(torch_index),
+        torch_is_off_channel(installed_dist_version(root, "torch").as_deref()),
     );
     let needed_gib = if !torch_installed(root) {
         TRAINER_SETUP_NEEDS_GIB
@@ -3323,7 +3436,7 @@ fn provision_trainer_env(
         || {
             let mut torch = foreign_system_command(&vpy_for_torch);
             torch.args(&torch_args);
-            apply_trainer_cache_env(&mut torch, root, trainer_root_is_customized());
+            apply_setup_cache_env(&mut torch, root, trainer_root_is_customized());
             torch
         },
         "torch install",
@@ -3335,15 +3448,27 @@ fn provision_trainer_env(
     // caught by `musubi_installed` and does not need torch fetched again.
     mark_setup_finished(root);
 
-    // 4) musubi + deps
+    // 4) musubi + deps, with torch held where step 3 put it (A138). Without
+    // the constraints, any dependency that wants a newer torch than the
+    // channel has makes pip fetch PyPI's, which is what bitsandbytes 0.51.0
+    // did to every cu121 install on 11.12.2026.
     set_status(state, status_kind, &format!("{tag} (4/4): installing the trainer package..."));
+    let constraints_path = root.join(TRAINER_CONSTRAINTS_FILE);
+    let constraints = trainer_constraints(
+        installed_dist_version(root, "torch").as_deref(),
+        installed_dist_version(root, "torchvision").as_deref(),
+    );
+    fs::write(&constraints_path, &constraints)
+        .map_err(|e| format!("Could not write the trainer's pip constraints: {}", crate::os_error::english(&e)))?;
+    push_log(state, &format!("Holding these versions: {}", constraints.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join(", ")));
+    let constraints_arg = constraints_path.to_string_lossy().to_string();
     let vpy_for_pkg = vpy.clone();
     pip_with_retry(
         || {
             let mut pkg = foreign_system_command(&vpy_for_pkg);
-            pkg.args(["-m", "pip", "install", "--progress-bar", "off", "--no-input", "-e", "."])
+            pkg.args(["-m", "pip", "install", "--progress-bar", "off", "--no-input", "-c", &constraints_arg, "-e", "."])
                 .current_dir(repo_dir(root));
-            apply_trainer_cache_env(&mut pkg, root, trainer_root_is_customized());
+            apply_setup_cache_env(&mut pkg, root, trainer_root_is_customized());
             pkg
         },
         "musubi install",
@@ -3375,11 +3500,15 @@ fn provision_trainer_env(
             }
             match probe_trainer_env(root, &venv_exe, gpu, device, "after the runtime install").verdict {
                 Preflight::TorchBroken(again) => tail = again,
-                _ => return Ok(()),
+                _ => {
+                    log_setup_pip_cache_cleared(root, state);
+                    return Ok(());
+                }
             }
         }
         return Err(format!("PyTorch does not load in the trainer environment.\n{tail}"));
     }
+    log_setup_pip_cache_cleared(root, state);
     Ok(())
 }
 
@@ -3433,7 +3562,7 @@ pub async fn trainer_setup_plan(app: tauri::AppHandle) -> Result<serde_json::Val
             TorchPlan::NoWheels(_) => None,
         };
         let present = torch_installed(&root);
-        let replaces = torch_needs_replacing(false, cap, setup_was_interrupted(&root), present, installed_torch_cuda(&root), wanted);
+        let replaces = torch_needs_replacing(false, cap, setup_was_interrupted(&root), present, installed_torch_cuda(&root), wanted, torch_is_off_channel(installed_dist_version(&root, "torch").as_deref()));
         let items = setup_plan_items(needs_python, !musubi_source_present(&root), !present || replaces, !musubi_installed(&root));
         let download: u64 = items.iter().map(|(_, b)| b).sum();
         serde_json::json!({
@@ -3448,15 +3577,27 @@ pub async fn trainer_setup_plan(app: tauri::AppHandle) -> Result<serde_json::Val
     .map_err(|e| format!("trainer_setup_plan task: {e}"))
 }
 
+/// A139: async plus `spawn_blocking`. Without a ComfyUI in the config the
+/// ComfyUI folder comes from the disk search, which never runs on the main
+/// thread; as a plain command this status would have answered without it.
 #[tauri::command]
-pub fn character_trainer_status(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
+pub async fn character_trainer_status(app: tauri::AppHandle, base: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        character_trainer_status_blocking(&app, state.inner(), base)
+    })
+    .await
+    .map_err(|e| format!("character_trainer_status task: {e}"))?
+}
+
+fn character_trainer_status_blocking(
+    app: &tauri::AppHandle,
+    state: &AppState,
     base: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let base = TrainBase::from_arg(base.as_deref());
-    let root = trainer_root(&app);
-    let comfy = active_comfy_dir(state.inner());
+    let root = trainer_root(app);
+    let comfy = active_comfy_dir(state);
     // File presence only, plus the one thing files cannot tell us. A torch
     // that is on disk but will not import passes every check above, so before
     // trainer_env_broken existed the Set up button stayed hidden in exactly
@@ -3720,11 +3861,33 @@ fn training_command(vpy: &str, repo: &Path, step: &TrainStep<'_>) -> Command {
 
 #[allow(non_snake_case)]
 // The arguments are the fields of the IPC call (api/trainer.ts), one each.
+//
+// A139: async plus `spawn_blocking`, like character_trainer_status. The
+// "running" slot is taken under one lock, so two clicks still start one run.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn start_character_training(
+pub async fn start_character_training(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    setId: String,
+    name: String,
+    triggerWord: String,
+    steps: Option<u32>,
+    preset: Option<String>,
+    kind: Option<String>,
+    base: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        start_character_training_blocking(app.clone(), state.inner(), setId, name, triggerWord, steps, preset, kind, base)
+    })
+    .await
+    .map_err(|e| format!("start_character_training task: {e}"))?
+}
+
+#[allow(clippy::too_many_arguments, non_snake_case)]
+fn start_character_training_blocking(
+    app: tauri::AppHandle,
+    state: &AppState,
     setId: String,
     name: String,
     triggerWord: String,
@@ -3765,7 +3928,7 @@ pub fn start_character_training(
     push_log(&state.trainer_run, &format!("Trainer setting: {}, base model {}.", preset.label(), base.label()));
 
     let root = trainer_root(&app);
-    let comfy = active_comfy_dir(state.inner());
+    let comfy = active_comfy_dir(state);
     let vpy = venv_python(&root);
     if !vpy.exists() {
         set_status(&state.trainer_run, "error", "Trainer environment is missing. Run the trainer install first.");
@@ -3819,7 +3982,7 @@ pub fn start_character_training(
     // T-65: the training thread outlives this `State` borrow, so resolve
     // ComfyUI's ACTUAL address here (user-configured host/port from AppState,
     // not a hardcoded localhost:8188) and move the verdict in.
-    let comfy_vram_target = crate::commands::process::comfy_vram_target(state.inner());
+    let comfy_vram_target = crate::commands::process::comfy_vram_target(state);
     // Same reason, same pattern: resolved for real (nvidia-smi and all)
     // inside the thread, from the Hardware tab's own pick, so a repair mid
     // run and the training step after it measure and train the same card.
@@ -6328,7 +6491,7 @@ mod shutdown_tests {
         // that imports nothing. Source-pinned for the same reason as the
         // state.rs guard below: the whole fix is this one `&&`.
         let src = include_str!("trainer.rs");
-        let status = &src[src.find("pub fn character_trainer_status").expect("status fn")..];
+        let status = &src[src.find("fn character_trainer_status_blocking").expect("status fn")..];
         let status = &status[..status.find("\"basesReady\"").expect("json body")];
         assert!(
             status.contains("&& !state.trainer_env_broken.load(Ordering::SeqCst)"),
@@ -6511,7 +6674,7 @@ mod journey_tests {
     #[test]
     fn every_run_checks_the_capability_floor_before_choosing_a_precision() {
         let src = include_str!("trainer.rs");
-        let body = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let body = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let body = &body[..body.find("pub fn character_training_status").expect("end of run")];
         let floor_at = body.find("capability_floor_refusal(").expect("the run checks the floor at all");
         let precision_at = body.find("train_precision_for_capability(cap)").expect("the run picks a precision");
@@ -6564,7 +6727,7 @@ mod journey_tests {
     #[test]
     fn a_run_checks_the_memory_after_the_preset_is_settled_and_before_the_first_step() {
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         let at = |needle: &str| run.find(needle).unwrap_or_else(|| panic!("missing: {needle}"));
         let check = at("let mut short = ram_short();");
@@ -6581,7 +6744,7 @@ mod journey_tests {
         // hand the raw Python tail to the note; only the training step named
         // the cause. All four children now end through end_failed_run.
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         assert_eq!(run.matches("if let Err(e) = run_streamed(c").count(), 4, "the run drives four children");
         assert_eq!(run.matches("end_failed_run(&run, &e, vram_mib)").count(), 4, "each child failure goes through the helper");
@@ -6701,7 +6864,7 @@ mod progress_line_tests {
         // children nothing is alive either, so Cancel there only sets the flag.
         // Each of the four children is preceded by a check of that flag.
         let src = include_str!("trainer.rs");
-        let body = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let body = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let body = &body[..body.find("info!(\"character training complete\")").expect("end of the run")];
         let checks = body.matches("if cancel_requested(&cancel) {").count();
         assert_eq!(checks, 4, "one cancel check per child, before its spawn");
@@ -7001,7 +7164,7 @@ mod captions_and_low_vram_tests {
     #[test]
     fn a41_the_switch_rewrites_the_dataset_and_reaches_the_panel() {
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         let at = run.find("low_vram_fallback_for(base, vram_mib, &precision, preset)").expect("the run asks");
         let verdict = run.find("vram_verdict_for(base, vram_mib, &precision, preset)").expect("then the verdict");
@@ -7017,7 +7180,7 @@ mod captions_and_low_vram_tests {
     #[test]
     fn the_run_threads_the_preset_into_every_place_that_depends_on_it() {
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         assert!(run.contains("TrainPreset::from_arg(preset.as_deref())"));
         assert!(run.contains("dataset_toml(&img_dir, &cache_dir, repeats, preset)"));
@@ -7046,7 +7209,7 @@ mod captions_and_low_vram_tests {
     #[test]
     fn the_run_threads_the_kind_into_the_file_name_and_keeps_a_style_out_of_the_references() {
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         assert!(run.contains("TrainKind::from_arg(kind.as_deref())"));
         assert!(run.contains("let out_name = kind.output_name(&lora_name, base);"));
@@ -7170,7 +7333,7 @@ mod captions_and_low_vram_tests {
     #[test]
     fn the_run_resolves_and_reports_the_files_of_its_base() {
         let src = include_str!("trainer.rs");
-        let run = &src[src.find("pub fn start_character_training").expect("start fn")..];
+        let run = &src[src.find("fn start_character_training_blocking").expect("start fn")..];
         let run = &run[..run.find("pub fn character_training_status").expect("end of run")];
         assert!(run.contains("let base = TrainBase::from_arg(base.as_deref());"));
         assert!(run.contains("base.refusal()"));
@@ -7327,23 +7490,80 @@ mod setup_tests {
     #[test]
     fn an_rtx_50_with_the_right_torch_is_not_reinstalled() {
         // David's PC, 21.11.2026: every Set up on a 5080 ran --force-reinstall.
-        assert!(!torch_needs_replacing(false, Some(12), false, true, Some((12, 8)), Some((12, 8))));
-        assert!(!torch_needs_replacing(false, Some(12), false, true, Some((13, 0)), Some((12, 8))), "a newer build serves the card");
+        assert!(!torch_needs_replacing(false, Some(12), false, true, Some((12, 8)), Some((12, 8)), false));
+        assert!(!torch_needs_replacing(false, Some(12), false, true, Some((13, 0)), Some((12, 8)), false), "a newer build serves the card");
     }
 
     #[test]
     fn torch_is_replaced_when_it_is_wrong_or_half_there() {
-        assert!(torch_needs_replacing(false, Some(12), false, true, Some((12, 1)), Some((12, 8))), "cu121 on Blackwell");
-        assert!(torch_needs_replacing(false, Some(12), false, true, None, Some((12, 8))), "a CPU build on Blackwell");
-        assert!(torch_needs_replacing(false, Some(8), true, true, Some((12, 1)), Some((12, 1))), "an interrupted setup");
-        assert!(torch_needs_replacing(true, Some(8), false, true, Some((12, 1)), Some((12, 1))), "a repair");
+        assert!(torch_needs_replacing(false, Some(12), false, true, Some((12, 1)), Some((12, 8)), false), "cu121 on Blackwell");
+        assert!(torch_needs_replacing(false, Some(12), false, true, None, Some((12, 8)), false), "a CPU build on Blackwell");
+        assert!(torch_needs_replacing(false, Some(8), true, true, Some((12, 1)), Some((12, 1)), false), "an interrupted setup");
+        assert!(torch_needs_replacing(true, Some(8), false, true, Some((12, 1)), Some((12, 1)), false), "a repair");
+    }
+
+    #[test]
+    fn a_torch_from_pypi_is_replaced_on_every_card() {
+        // A138, 11.12.2026: bitsandbytes 0.51.0 pulled PyPI's torch 2.15.0
+        // into cu121 venvs. On Windows that is a CPU build (no CUDA in its
+        // version.py), on Linux a CUDA build of PyPI's choice; neither carries
+        // a channel tag, and both must go, also on a pre-Blackwell card.
+        assert!(torch_is_off_channel(Some("2.15.0")));
+        assert!(!torch_is_off_channel(Some("2.5.1+cu121")));
+        assert!(!torch_is_off_channel(Some("2.9.1+rocm6.4")));
+        assert!(!torch_is_off_channel(None), "no torch is a first install, not a wrong one");
+        assert!(torch_needs_replacing(false, Some(8), false, true, None, Some((12, 1)), true), "Windows: CPU torch on an RTX 30");
+        assert!(torch_needs_replacing(false, Some(8), false, true, Some((13, 0)), Some((12, 1)), true), "Linux: PyPI's CUDA torch");
+        assert!(torch_needs_replacing(false, None, false, true, None, None, true), "a ROCm venv that got PyPI's torch");
+        assert!(!torch_needs_replacing(false, Some(8), false, false, None, Some((12, 1)), true), "nothing there to replace");
+    }
+
+    #[test]
+    fn the_constraints_hold_torch_to_the_exact_build_and_pin_bitsandbytes() {
+        let c = trainer_constraints(Some("2.5.1+cu121"), Some("0.20.1+cu121"));
+        let pins: Vec<&str> = c.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(pins, ["torch==2.5.1+cu121", "torchvision==0.20.1+cu121", "bitsandbytes==0.50.2"]);
+        // Nothing readable: bitsandbytes is still pinned, torch is not guessed.
+        let c = trainer_constraints(None, None);
+        assert_eq!(c.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>(), ["bitsandbytes==0.50.2"]);
+        // 0.51.0 wants torch>=2.6; the cu121 channel ends at 2.5.1.
+        assert!(!TRAINER_PINS.iter().any(|p| p.starts_with("bitsandbytes==0.51")));
+    }
+
+    #[test]
+    fn the_installed_versions_are_read_from_the_dist_info_names() {
+        let root = std::env::temp_dir().join(format!("lu-a138-dist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sp = root.join("venv").join("lib").join("python3.12").join("site-packages");
+        fs::create_dir_all(sp.join("torch-2.5.1+cu121.dist-info")).unwrap();
+        fs::create_dir_all(sp.join("torchvision-0.20.1+cu121.dist-info")).unwrap();
+        fs::create_dir_all(sp.join("torch_audio_helper-1.0.dist-info")).unwrap();
+        assert_eq!(installed_dist_version(&root, "torch").as_deref(), Some("2.5.1+cu121"));
+        assert_eq!(installed_dist_version(&root, "torchvision").as_deref(), Some("0.20.1+cu121"));
+        assert_eq!(installed_dist_version(&root, "bitsandbytes"), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_trainer_package_is_installed_with_the_constraints() {
+        // The proof that step 4 cannot swap torch again: the constraints are
+        // written from what step 3 left, and handed to that very pip call.
+        let src = include_str!("trainer.rs");
+        let body = &src[src.find("fn provision_trainer_env(").expect("provision")..];
+        let step4 = &body[body.find("// 4) musubi + deps").expect("step 4")..];
+        let step4 = &step4[..step4.find("\"musubi install\"").expect("musubi install")];
+        let write = step4.find("fs::write(&constraints_path").expect("constraints written in step 4");
+        let pip = step4.find(r#""-c", &constraints_arg, "-e", ".""#).expect("pip gets -c before -e .");
+        assert!(write < pip, "written before pip runs");
+        assert!(step4.contains(r#"installed_dist_version(root, "torch")"#));
+        assert!(step4.contains(r#"installed_dist_version(root, "torchvision")"#));
     }
 
     #[test]
     fn nothing_to_replace_on_a_first_install_or_an_older_card() {
-        assert!(!torch_needs_replacing(false, Some(12), false, false, None, Some((12, 8))));
-        assert!(!torch_needs_replacing(false, Some(8), false, true, Some((12, 1)), Some((12, 8))));
-        assert!(!torch_needs_replacing(false, None, false, true, None, None));
+        assert!(!torch_needs_replacing(false, Some(12), false, false, None, Some((12, 8)), false));
+        assert!(!torch_needs_replacing(false, Some(8), false, true, Some((12, 1)), Some((12, 8)), false));
+        assert!(!torch_needs_replacing(false, None, false, true, None, None, false));
     }
 
     #[test]
@@ -7381,5 +7601,86 @@ mod setup_tests {
         assert_eq!(all.len(), 4);
         let bytes: u64 = all.iter().map(|(_, b)| b).sum();
         assert!((3_000_000_000..3_200_000_000).contains(&bytes), "the screen says about 3 GB: {bytes}");
+    }
+}
+
+/// purple test 3.1.7, F3: the setup left about 2.8 GB of pip downloads in the
+/// global pip cache of the user's profile, and they stayed there after LU was
+/// removed. The setup now keeps pip's cache in the trainer folder and empties
+/// that one folder once the environment loads.
+#[cfg(test)]
+mod f3_the_setup_cleans_its_own_pip_cache {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("lu-trainer-f3-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_setup_pip_calls_write_into_the_trainer_folder_even_on_the_default_root() {
+        let root = Path::new("/data/musubi");
+        let mut cmd = Command::new("python");
+        apply_setup_cache_env(&mut cmd, root, false);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(
+            envs,
+            vec![("PIP_CACHE_DIR".to_string(), Some(root.join("cache").join("pip").to_string_lossy().into_owned()))],
+            "only pip moves on the default root, the model caches stay where they were",
+        );
+        assert_eq!(setup_pip_cache(root), trainer_cache_env(root)[0].1, "the same folder the customized root uses");
+    }
+
+    #[test]
+    fn clearing_removes_only_the_trainer_pip_cache() {
+        let root = scratch("only");
+        let pip = root.join("cache").join("pip").join("http-v2");
+        fs::create_dir_all(&pip).unwrap();
+        fs::write(pip.join("torch.whl"), vec![0u8; 4096]).unwrap();
+        let hf = root.join("cache").join("huggingface");
+        fs::create_dir_all(&hf).unwrap();
+        fs::write(hf.join("model.safetensors"), b"keep").unwrap();
+        fs::create_dir_all(root.join("venv")).unwrap();
+
+        let (dir, bytes) = clear_setup_pip_cache(&root).expect("there was a cache to clear");
+        assert_eq!(dir, root.join("cache").join("pip"));
+        assert_eq!(bytes, 4096);
+        assert!(!dir.exists());
+        assert!(hf.join("model.safetensors").exists(), "the model cache is not the setup's to clear");
+        assert!(root.join("venv").exists());
+        assert!(clear_setup_pip_cache(&root).is_none(), "nothing left, nothing to say");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_its_place_is_not_followed() {
+        let root = scratch("link");
+        let elsewhere = root.join("someone-elses-cache");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("wheel"), b"x").unwrap();
+        fs::create_dir_all(root.join("cache")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("cache").join("pip")).unwrap();
+        assert!(clear_setup_pip_cache(&root).is_none());
+        assert!(elsewhere.join("wheel").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_setup_uses_it_and_clears_it_only_after_the_environment_loads() {
+        let src = include_str!("trainer.rs");
+        let start = src.find("fn provision_trainer_env(").expect("provision");
+        let body = &src[start..start + src[start..].find("\n}\n").expect("end")];
+        assert_eq!(body.matches("apply_setup_cache_env(&mut").count(), 2, "torch and the package step");
+        assert!(!body.contains("apply_trainer_cache_env(&mut"), "no setup pip call left on the old cache rule");
+        let probe = body.find("\"after setup\")").expect("probe");
+        let cleared: Vec<usize> = body.match_indices("log_setup_pip_cache_cleared(root, state)").map(|(i, _)| i).collect();
+        assert_eq!(cleared.len(), 2, "both ways out that end in a loading environment");
+        assert!(cleared.iter().all(|&i| i > probe), "never before the environment was proven to load");
     }
 }
