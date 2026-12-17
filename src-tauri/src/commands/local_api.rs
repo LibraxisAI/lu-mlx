@@ -1070,6 +1070,9 @@ pub(crate) struct UpstreamZiel {
 pub(crate) async fn upstream_ziel(state: &LocalApiState, gewuenscht: &str, pfad: &str) -> Result<UpstreamZiel, Box<Response>> {
     let mut gewuenscht = gewuenscht.to_string();
     let mlx_liste = super::local_api_mlx::mlx_modelle(state).await;
+    if let Some(error) = super::local_api_mlx::missing_qwen_edit_2511(&mlx_liste, &gewuenscht) {
+        return Err(error);
+    }
     // Eine Engine-ID aus 3.0.8 (`lu/<voller Pfad>`) meint das Modell dieses Namens.
     if let Some(neu) = alte_engine_id_lesen(&gewuenscht) {
         gewuenscht = neu;
@@ -3772,7 +3775,6 @@ mod mlx_lane_tests {
         ]);
         for (requested, picked) in [
             ("flux2-klein-4b", "qwen-image-2.1-turbo"),
-            ("Qwen/Qwen-Image-Edit-2511", "qwen-image-2.1-8bit"),
             ("mlx/qwen-image-2.1-8bit", "qwen-image-2.1-8bit"),
         ] {
             let response = c
@@ -3865,7 +3867,7 @@ mod mlx_lane_tests {
                 }],
                 serde_json::json!([
                     "vision-cutout", "lama-erase", "seedvr2-3b", "qwen-image-2.1-4bit",
-                    "flux2-klein-4b", "Qwen/Qwen-Image-Edit-2511"
+                    "flux2-klein-4b"
                 ]),
             ),
         ] {
@@ -3889,14 +3891,44 @@ mod mlx_lane_tests {
             assert_eq!(capabilities["installed_loras"], serde_json::json!([lora]));
             assert_eq!(capabilities["models"], capabilities["cached_models"]);
             let models = capabilities["models"].as_array().unwrap();
+            assert!(!models.contains(&serde_json::json!("Qwen/Qwen-Image-Edit-2511")));
             for id in images.iter().map(|m| m.id.as_str()).chain([
                 "z-image-turbo",
                 "flux2-klein-4b",
-                "Qwen/Qwen-Image-Edit-2511",
             ]) {
                 assert!(models.contains(&serde_json::json!(id)), "{id}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn qwen_edit_2511_has_no_fallback_to_qwen_image_21() {
+        let mlx = FalscheMlx::mit_katalog(
+            vec![MlxModell {
+                id: "qwen-image-2.1-turbo".into(),
+                kind: MlxArt::ImageEdit,
+                ..MlxModell::default()
+            }],
+            Vec::new(),
+        );
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let client = reqwest::Client::new();
+        for model in ["mlx/qwen-edit-2511", "qwen-image-edit-2511", "Qwen/Qwen-Image-Edit-2511"] {
+            let response = client
+                .post(format!("http://{api}/v1/images/edits"))
+                .bearer_auth(T)
+                .json(&serde_json::json!({"model": model, "prompt": "Change the background", "image": PNG_1X1}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "model_not_found");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.contains("'qwen-image-edit'"), "{message}");
+            assert!(message.contains(model), "{message}");
+        }
+        assert!(mlx.aufrufe.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -719,7 +719,7 @@ export function tauriMockInit(opts: TauriMockOptions) {
   // Same fields the Rust structs serialise. The setup walks its phases one
   // poll at a time so a spec can watch it; the launch token is a fixed fake.
   const VOICE_MODELS = [
-    { id: 'stt-faster-whisper-base-en', name: 'Whisper base.en (CTranslate2)', role: 'stt', license: 'MIT', attribution: null, bytes: 147769510, revision: 'e2e' },
+    { id: 'stt-faster-whisper-base', name: 'Whisper base multilingual (CTranslate2)', role: 'stt', license: 'MIT', attribution: null, bytes: 147882941, revision: 'e2e' },
     { id: 'tts-pocket-tts-english', name: 'Kyutai Pocket TTS, English', role: 'tts', license: 'CC-BY-4.0', attribution: 'Pocket TTS by Kyutai, licensed under CC BY 4.0.', bytes: 219088535, revision: 'e2e' },
     { id: 'tts-voice-alba', name: 'alba', role: 'tts-voice', license: 'CC-BY-4.0', attribution: 'Voice "alba" from recordings by Alba MacKenna, licensed under CC BY 4.0.', bytes: 6194424, revision: 'e2e' },
   ]

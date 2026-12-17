@@ -137,7 +137,9 @@ pub fn kanonische_mlx_id(raw: &str) -> &str {
     let nackt = trimmed.strip_prefix("mlx/").unwrap_or(trimmed);
     match nackt.to_ascii_lowercase().as_str() {
         "flux2-klein-4b" | "black-forest-labs/flux.2-klein-4b" => "flux-klein-4b",
-        "qwen/qwen-image-edit-2511" | "qwen-edit-2511" => "qwen-image-edit",
+        "qwen/qwen-image-edit-2511" | "qwen-image-edit-2511" | "qwen-edit-2511" | "qwen-image-edit" => {
+            "qwen-image-edit"
+        }
         "qwen/qwen-image-2512" => "qwen-image",
         "tongyi-mai/z-image-turbo" => "z-image-turbo",
         "black-forest-labs/flux.1-schnell" => "flux-schnell",
@@ -152,7 +154,7 @@ pub fn kanonische_mlx_id(raw: &str) -> &str {
 
 /// Ordered candidate catalog IDs for external/Studio/HuggingFace model aliases.
 ///
-/// Checks exact catalog IDs first (`flux2-klein-4b`, `flux-klein-4b`, `qwen-image-edit`,
+/// Checks exact catalog IDs first (`flux2-klein-4b`, `flux-klein-4b`,
 /// `qwen-image-2.1-8bit`, `ltx-2-3-22b-distilled`, `ltx-2.3-distilled`, `10eros-v1.5-dmd-hybrid-q8`,
 /// etc.), then falls back to installed models of the same family when the exact quantization pack
 /// is not cached locally.
@@ -173,21 +175,6 @@ pub fn mlx_alias_kandidaten(raw: &str) -> Vec<&'static str> {
             "juggernaut-xl-v9",
             "realvisxl-v5",
             "lustify-v7",
-            "cyberrealistic-pony-v13",
-            "realistic-vision-v51",
-        ],
-        "qwen/qwen-image-edit-2511" | "qwen-edit-2511" | "qwen-image-edit" => vec![
-            "qwen-image-edit",
-            "qwen-image-2.1-8bit",
-            "qwen-image-2.1-turbo",
-            "qwen-image-2.1-4bit",
-            "flux2-klein-4b",
-            "flux2-klein-4b-4bit",
-            "chroma1-hd",
-            "juggernaut-xl-v9",
-            "realvisxl-v5",
-            "lustify-v7",
-            "z-image-turbo",
             "cyberrealistic-pony-v13",
             "realistic-vision-v51",
         ],
@@ -281,11 +268,10 @@ fn mlx_modell_finden_fuer_arten<'a>(
 
 const MAX_VIDEO_ARTIFACTS: usize = 8;
 
-fn video_artifact_store() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>
-{
-    static STORE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>,
-    > = std::sync::OnceLock::new();
+type VideoArtifactStore = std::sync::Mutex<std::collections::VecDeque<(String, Vec<u8>)>>;
+
+fn video_artifact_store() -> &'static VideoArtifactStore {
+    static STORE: std::sync::OnceLock<VideoArtifactStore> = std::sync::OnceLock::new();
     STORE.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
 }
 
@@ -512,6 +498,22 @@ pub async fn mlx_modelle(state: &LocalApiState) -> Vec<MlxModell> {
         .unwrap_or_default()
 }
 
+/// Qwen-Image-Edit-2511 is a distinct model, including when requested by an alias.
+pub(super) fn missing_qwen_edit_2511(installiert: &[MlxModell], requested: &str) -> Option<Box<Response>> {
+    if kanonische_mlx_id(requested) != "qwen-image-edit" || mlx_modell_finden(installiert, requested).is_some() {
+        return None;
+    }
+    Some(Box::new(fehler_mit(
+        StatusCode::NOT_FOUND,
+        "invalid_request_error",
+        &format!(
+            "Requested model '{requested}' requires the Qwen-Image-Edit-2511 MLX catalog entry ('qwen-image-edit'), which is not available. Call GET /v1/models for installed models."
+        ),
+        Some("model"),
+        Some("model_not_found"),
+    )))
+}
+
 /// Resolve an MLX model for a specific endpoint family (`erwartet`).
 ///
 /// If `gewuenscht` is `None` or empty, selects the first installed model whose
@@ -522,33 +524,27 @@ pub async fn mlx_modell_aufloesen(
     gewuenscht: Option<&str>,
     erwartet: &[MlxArt],
     endpoint_label: &str,
-) -> Result<(Arc<dyn MlxHost>, MlxModell), Response> {
-    let Some(host) = state.mlx.as_ref().cloned() else {
-        return Err(fehler_mit(
-            StatusCode::NOT_FOUND,
-            "invalid_request_error",
-            "The LU MLX lane currently reports no installed models on this machine. Install an MLX model in LU → Models or Create, then call GET /v1/models.",
-            Some("model"),
-            Some("lane_unavailable"),
-        ));
-    };
-    let installiert = mlx_modelle(state).await;
-    if installiert.is_empty() {
-        return Err(fehler_mit(
-            StatusCode::NOT_FOUND,
-            "invalid_request_error",
-            "The LU MLX lane currently reports no installed models on this machine. Install an MLX model in LU → Models or Create, then call GET /v1/models.",
-            Some("model"),
-            Some("lane_unavailable"),
-        ));
-    }
-
+) -> Result<(Arc<dyn MlxHost>, MlxModell), Box<Response>> {
     let req = gewuenscht.unwrap_or("").trim();
+    let installiert = mlx_modelle(state).await;
+    if let Some(error) = missing_qwen_edit_2511(&installiert, req) {
+        return Err(error);
+    }
+    let Some(host) = state.mlx.as_ref().filter(|_| !installiert.is_empty()).cloned() else {
+        return Err(Box::new(fehler_mit(
+            StatusCode::NOT_FOUND,
+            "invalid_request_error",
+            "The LU MLX lane currently reports no installed models on this machine. Install an MLX model in LU → Models or Create, then call GET /v1/models.",
+            Some("model"),
+            Some("lane_unavailable"),
+        )));
+    };
+
     if req.is_empty() {
         if let Some(m) = installiert.into_iter().find(|m| erwartet.contains(&m.kind)) {
             return Ok((host, m));
         }
-        return Err(fehler_mit(
+        return Err(Box::new(fehler_mit(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
             &format!(
@@ -556,7 +552,7 @@ pub async fn mlx_modell_aufloesen(
             ),
             Some("model"),
             Some("model_not_found"),
-        ));
+        )));
     }
 
     // Image stays available as a legacy fallback for edit requests.
@@ -567,7 +563,7 @@ pub async fn mlx_modell_aufloesen(
         .or_else(|| mlx_modell_finden(&installiert, req))
         .cloned()
     else {
-        return Err(fehler_mit(
+        return Err(Box::new(fehler_mit(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
             &format!(
@@ -575,11 +571,11 @@ pub async fn mlx_modell_aufloesen(
             ),
             Some("model"),
             Some("model_not_found"),
-        ));
+        )));
     };
 
     if !erwartet.is_empty() && !erwartet.contains(&m.kind) {
-        return Err(fehler_mit(
+        return Err(Box::new(fehler_mit(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
             &format!(
@@ -588,44 +584,44 @@ pub async fn mlx_modell_aufloesen(
             ),
             Some("model"),
             Some("invalid_value"),
-        ));
+        )));
     }
 
     Ok((host, m))
 }
 
-fn json_koerper_lesen(body: Koerper) -> Result<Map<String, Value>, Response> {
-    let bytes = body.map_err(koerper_abgelehnt)?;
+fn json_koerper_lesen(body: Koerper) -> Result<Map<String, Value>, Box<Response>> {
+    let bytes = body.map_err(|err| Box::new(koerper_abgelehnt(err)))?;
     let val: Value = serde_json::from_slice(&bytes).map_err(|e| {
-        fehler_mit(
+        Box::new(fehler_mit(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
             &format!("Body is not JSON: {e}"),
             None,
             Some("invalid_body"),
-        )
+        ))
     })?;
     val.as_object().cloned().ok_or_else(|| {
-        fehler_mit(
+        Box::new(fehler_mit(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
             "Body must be a JSON object.",
             None,
             Some("invalid_body"),
-        )
+        ))
     })
 }
 
-fn pflicht_text<'a>(body: &'a Map<String, Value>, feld: &'static str) -> Result<&'a str, Response> {
+fn pflicht_text<'a>(body: &'a Map<String, Value>, feld: &'static str) -> Result<&'a str, Box<Response>> {
     match body.get(feld).and_then(Value::as_str).map(str::trim) {
         Some(s) if !s.is_empty() => Ok(s),
-        _ => Err(fehler_mit(
+        _ => Err(Box::new(fehler_mit(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
             &format!("Missing required parameter: '{feld}'."),
             Some(feld),
             Some("missing_required_parameter"),
-        )),
+        ))),
     }
 }
 
@@ -662,7 +658,7 @@ pub async fn handle_images_generations(
 ) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let angefragt = map.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let nutzung = Arc::clone(&state.nutzung);
@@ -672,7 +668,7 @@ pub async fn handle_images_generations(
         Ok(p) => p.to_string(),
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
     let (host, modell) = match mlx_modell_aufloesen(
@@ -686,7 +682,7 @@ pub async fn handle_images_generations(
         Ok(x) => x,
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
 
@@ -777,7 +773,7 @@ pub async fn handle_images_edits(
 ) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let angefragt = map.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let nutzung = Arc::clone(&state.nutzung);
@@ -832,7 +828,7 @@ pub async fn handle_images_edits(
         Ok(x) => x,
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
 
@@ -922,7 +918,7 @@ pub async fn handle_images_edits(
                 Ok(p) => p,
                 Err(r) => {
                     nutzung.fehler();
-                    return r;
+                    return *r;
                 }
             };
             let (width, height) = groesse_lesen_mit_ratio(
@@ -1017,7 +1013,7 @@ pub async fn handle_videos_generations(
 ) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let angefragt = map.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let nutzung = Arc::clone(&state.nutzung);
@@ -1027,7 +1023,7 @@ pub async fn handle_videos_generations(
         Ok(p) => p.to_string(),
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
     let (host, modell) = match mlx_modell_aufloesen(
@@ -1041,7 +1037,7 @@ pub async fn handle_videos_generations(
         Ok(x) => x,
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
 
@@ -1261,10 +1257,13 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
         } else if m.id == "qwen-image-edit" {
             models.push("Qwen/Qwen-Image-Edit-2511".to_string());
             cached_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
+            if m.kind == MlxArt::ImageEdit {
+                edit_models.push("Qwen/Qwen-Image-Edit-2511".to_string());
+            }
         }
     }
     if hat_bild_generator {
-        for alias in ["z-image-turbo", "flux2-klein-4b", "Qwen/Qwen-Image-Edit-2511"] {
+        for alias in ["z-image-turbo", "flux2-klein-4b"] {
             if !models.iter().any(|x| x == alias) {
                 models.push(alias.to_string());
             }
@@ -1354,7 +1353,7 @@ pub async fn handle_models_load(
 ) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let req_model = map.get("model").and_then(Value::as_str).unwrap_or("").trim();
     let task = map.get("task").and_then(Value::as_str).unwrap_or("images");
@@ -1368,6 +1367,9 @@ pub async fn handle_models_load(
                 "status": "ready",
             }))
             .into_response();
+        }
+        if let Some(error) = missing_qwen_edit_2511(&installiert, req_model) {
+            return *error;
         }
         return fehler_mit(
             StatusCode::NOT_FOUND,
@@ -1414,7 +1416,7 @@ pub async fn handle_audio_generations(
 async fn audio_gemeinsam(state: LocalApiState, body: Koerper, default_binary: bool) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let angefragt = map.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let nutzung = Arc::clone(&state.nutzung);
@@ -1453,7 +1455,7 @@ async fn audio_gemeinsam(state: LocalApiState, body: Koerper, default_binary: bo
         Ok(x) => x,
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
 
@@ -1539,7 +1541,7 @@ pub async fn handle_mesh3d_generations(
 ) -> Response {
     let map = match json_koerper_lesen(body) {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let angefragt = map.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let nutzung = Arc::clone(&state.nutzung);
@@ -1572,7 +1574,7 @@ pub async fn handle_mesh3d_generations(
         Ok(x) => x,
         Err(r) => {
             nutzung.fehler();
-            return r;
+            return *r;
         }
     };
 

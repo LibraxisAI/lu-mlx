@@ -132,14 +132,17 @@ else
 fi
 
 # ── internal shelf is optional: write failure must not fail the release ──
-dummy_dmg="$FIXTURE/LU.dmg"
+dummy_dmg="$FIXTURE/LU-9.9.9+new.dmg"
 printf 'not-a-real-dmg\n' > "$dummy_dmg"
 writable="$FIXTURE/shelf-ok"
-mkdir -p "$writable"
+mkdir -p "$writable/LU/9.9.9"
+printf 'old-build\n' > "$writable/LU/9.9.9/LU.dmg"
 shelf_out="$(macos_try_internal_shelf "$writable" "$dummy_dmg" "9.9.9" 2>&1)"
 shelf_st=$?
-if [[ "$shelf_st" -eq 0 && -f "$writable/LU/9.9.9/LU.dmg" && -s "$writable/LU/9.9.9/SHA256SUMS.txt" && "$shelf_out" == *"Internal shelf:"* ]]; then
-    pass "internal shelf writes when permitted"
+if [[ "$shelf_st" -eq 0 && "$shelf_out" == *"Internal shelf:"* ]] \
+    && (cd "$writable/LU/9.9.9" && cmp -s "$dummy_dmg" LU.dmg \
+        && cmp -s "$dummy_dmg" LU-9.9.9+new.dmg && shasum -a 256 -c SHA256SUMS.txt); then
+    pass "internal shelf refreshes both DMG names and their checksums"
 else
     fail "internal shelf writes when permitted" "status=$shelf_st out=$shelf_out"
 fi

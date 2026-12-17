@@ -7,11 +7,13 @@ own two models and the speech settings of the app did not reach it.
 """
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from pipecat.frames.frames import ErrorFrame, TranscriptionFrame, TTSAudioRawFrame, TTSSpeakFrame
 from pipecat.tests.utils import SleepFrame, run_test
+from pipecat.transcriptions.language import Language
 from pydantic import ValidationError
 
 from lu_voice_loop.config import SessionConfig
@@ -104,8 +106,37 @@ async def test_an_utterance_goes_to_the_service_as_wav_and_comes_back_as_words(m
     assert [f.text for f in frames if isinstance(f, TranscriptionFrame)] == ["Hello from LFM3."]
     body = seen[0].read()
     assert b'name="model"' in body and b"lfm3-audio:2b" in body
+    assert b'name="language"' not in body
+    assert next(f for f in frames if isinstance(f, TranscriptionFrame)).language is None
     assert b"RIFF" in body and b"WAVE" in body
     assert "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, None), ("auto", None), ("pl", "pl")])
+async def test_whisper_receives_the_configured_language_or_detects_it(configured, expected):
+    class PolishWhisper:
+        def transcribe(self, audio, *, language, **kwargs):
+            assert language == expected
+            return [SimpleNamespace(text=" Dzień dobry. ", no_speech_prob=0.1)], SimpleNamespace(language="pl")
+
+    engines = Hollow()
+    engines.whisper = PolishWhisper()
+    stt, _ = speech_services(session(stt_language=configured), engines)
+    [frame] = [f async for f in stt.run_stt(b"\x00\x01" * 16000)]
+    assert isinstance(frame, TranscriptionFrame)
+    assert frame.text == "Dzień dobry."
+    assert frame.language == Language.PL
+
+
+async def test_http_stt_sends_an_explicit_hint_and_uses_reported_language(monkeypatch):
+    seen = fake_service(monkeypatch, lambda r: httpx.Response(200, json={"text": "Bonjour.", "language": "fr"}))
+    stt, _ = speech_services(session(
+        stt_language="fr",
+        stt={"url": OLLAMA + "/v1/audio/transcriptions", "model": "lfm3-audio:2b"},
+    ), Hollow())
+    [frame] = [f async for f in stt.run_stt(b"\x00\x01" * 16000)]
+    assert frame.language == Language.FR
+    assert b'name="language"\r\n\r\nfr\r\n' in seen[0].read()
 
 
 async def test_the_lu_engine_gets_its_key(monkeypatch):

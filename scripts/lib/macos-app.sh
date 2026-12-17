@@ -14,7 +14,7 @@ _MACOS_APP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_REPO_ROOT="$(cd "$_MACOS_APP_LIB_DIR/../.." && pwd)"
 
 LU_APP_PRODUCT_NAME="${LU_APP_PRODUCT_NAME:-LU}"
-LU_APP_BUNDLE_ID="${LU_APP_BUNDLE_ID:-com.purpledoubled.locally-uncensored}"
+LU_APP_BUNDLE_ID="${LU_APP_BUNDLE_ID:-io.libraxis.oh-my-lu}"
 LU_KEYS_DIR="${LU_KEYS_DIR:-${KEYS_DIR:-$HOME/.keys}}"
 KEYS_DIR="${KEYS_DIR:-$LU_KEYS_DIR}"
 # Operator archive shelf (iCloud Drive `_RELEASES`). Override the parent with
@@ -210,24 +210,32 @@ macos_write_sha256sums() {
 # release/macos/; Apple notary + staple already succeeded by the time this
 # runs. A sandbox / ACL denial on mkdir must warn and return 0 — never fail
 # the lane. Quote `$shelf`: the default parent path contains a space.
-macos_try_internal_shelf() {
+macos_try_internal_shelf() (
     local shelf="${1:-}"
     local dmg="${2:-}"
     local version="${3:-}"
     local product="${LU_APP_PRODUCT_NAME:-LU}"
-    local internal base
+    local internal base canonical stage
     [[ -n "$shelf" && -d "$shelf" && -n "$dmg" && -f "$dmg" && -n "$version" ]] || return 0
     internal="$shelf/$product/$version"
     base="$(basename "$dmg")"
+    canonical="$product.dmg"
+    local names=("$base")
+    [[ "$base" == "$canonical" ]] || names+=("$canonical")
     if mkdir -p "$internal" \
-        && cp -f "$dmg" "$internal/" \
-        && macos_write_sha256sums "$internal" "$base"; then
-        ok "Internal shelf: $internal"
-        return 0
+        && stage="$(mktemp -d "$internal/.stage.XXXXXX")"; then
+        trap 'rm -rf "$stage"' EXIT
+        if cp "$dmg" "$stage/$base" \
+            && { [[ "$base" == "$canonical" ]] || cp "$stage/$base" "$stage/$canonical"; } \
+            && macos_write_sha256sums "$stage" "${names[@]}" \
+            && (cd "$stage" && mv -f "${names[@]}" "$internal/" && mv -f SHA256SUMS.txt "$internal/"); then
+            ok "Internal shelf: $internal"
+            return 0
+        fi
     fi
     warn "Internal shelf skipped (could not write $internal) — operator copies under release/macos/ are the ship artifacts"
     return 0
-}
+)
 
 macos_signing_identity_file() {
     echo "${LU_SIGNING_IDENTITY_FILE:-$LU_KEYS_DIR/signing-identity.txt}"

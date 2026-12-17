@@ -438,7 +438,7 @@ pub fn probe_first_launch_import() -> Result<Value, String> {
             return Ok(json!({ "available": false, "reason": "existing fork profile" }));
         }
         let probe = probe_persistent(&source);
-        return Ok(json!({
+        Ok(json!({
             "available": probe.available || (source.parent().is_some_and(Path::is_dir) && upstream_config()?.is_file()),
             "storeBackup": probe.store_backup,
             "ragChunks": probe.rag_chunks,
@@ -447,7 +447,7 @@ pub fn probe_first_launch_import() -> Result<Value, String> {
             "excludes": probe.excludes,
             "keychainService": KEYCHAIN_SERVICE,
             "upstreamKeychainService": UPSTREAM_KEYCHAIN_SERVICE,
-        }));
+        }))
     }
     #[cfg(not(all(not(test), desktop, target_os = "macos")))]
     {
@@ -479,12 +479,12 @@ pub fn import_first_launch_profile() -> Result<Value, String> {
             report.refused.extend(stores.refused);
             report.excluded_keys = stores.excluded_keys;
         }
-        return Ok(json!({
+        Ok(json!({
             "copied": report.copied,
             "skipped": report.skipped,
             "refused": report.refused,
             "excludedKeys": report.excluded_keys,
-        }));
+        }))
     }
     #[cfg(not(all(not(test), desktop, target_os = "macos")))]
     {

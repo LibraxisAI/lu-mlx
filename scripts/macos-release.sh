@@ -182,7 +182,7 @@ stage_operator_copies() {
         shelf_parent="${LU_INTERNAL_RELEASES:-$LU_INTERNAL_RELEASES_DEFAULT}"
         macos_try_internal_shelf \
             "$shelf_parent" \
-            "$dmg" \
+            "$versioned" \
             "$VERSION"
     fi
 }

@@ -35,7 +35,7 @@ lu_install_bundle_id() {
 
 lu_install_verify() {
     local bundle="$1" got expected
-    expected="${LU_APP_BUNDLE_ID:-com.purpledoubled.locally-uncensored}"
+    expected="${LU_APP_BUNDLE_ID:-io.libraxis.oh-my-lu}"
     [[ -d "$bundle/Contents/MacOS" ]] || {
         lu_install_error "not an application bundle: $bundle"
         return 1
@@ -105,6 +105,9 @@ lu_install_built_app() (
     trap '/bin/rmdir "$lock_directory"' EXIT
     lu_install_assert_idle || return 1
     lu_install_verify "$source_bundle" || return 1
+    if [[ -d "$destination" ]]; then
+        lu_install_verify "$destination" || return 1
+    fi
     capsule="$(/usr/bin/mktemp -d "$parent/.lu-install.XXXXXX")" || return 1
     printf 'install_transaction: %s\n' "$capsule"
     lu_install_copy "$source_bundle" "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1

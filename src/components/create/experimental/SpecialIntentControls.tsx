@@ -747,20 +747,20 @@ function MacTrainControls() {
   const setView = useUIStore((s) => s.setView)
   const setCategoryFilter = useModelStore((s) => s.setCategoryFilter)
   const [status, setStatus] = useState<MacTrainStatus | null>(null)
-  const [failed, setFailed] = useState(false)
+  const probe = useMemo(() => ({ trainBaseId, isGenerating }), [trainBaseId, isGenerating])
+  const [failedProbe, setFailedProbe] = useState<typeof probe | null>(null)
 
   useEffect(() => {
     // A fast switch between bases starts a second ask before the first has
     // answered: only the answer of the base that is picked now may land.
     let live = true
-    setFailed(false)
-    getMacTrainStatus(trainBaseId)
+    getMacTrainStatus(probe.trainBaseId)
       .then((s) => { if (live) setStatus(s) })
-      .catch(() => { if (live) setFailed(true) })
+      .catch(() => { if (live) setFailedProbe(probe) })
     return () => { live = false }
-  }, [isGenerating, trainBaseId])
+  }, [probe])
 
-  if (failed) {
+  if (failedProbe === probe) {
     return <div className="t-label text-gray-600 text-center" data-testid="mac-train-note">The trainer could not be asked whether it is ready. Restart the app and try again.</div>
   }
   // The status on screen still belongs to the previous base until the new

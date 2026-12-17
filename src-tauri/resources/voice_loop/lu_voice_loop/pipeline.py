@@ -628,10 +628,11 @@ def turn_strategies(config: SessionConfig) -> tuple[UserTurnStrategies | None, P
 
 def speech_services(config: SessionConfig, engines: Engines) -> tuple[FrameProcessor, FrameProcessor]:
     """The ear and the voice of a session: the app's choice, else the built-in models."""
+    language = config.stt_language if config.stt_language != "auto" else None
     if config.stt is not None:
-        stt = HttpSTTService(url=config.stt.url, model=config.stt.model, api_key=config.stt.api_key)
+        stt = HttpSTTService(url=config.stt.url, model=config.stt.model, api_key=config.stt.api_key, language=language)
     else:
-        stt = SharedWhisperSTTService(whisper_model=engines.whisper)
+        stt = SharedWhisperSTTService(whisper_model=engines.whisper, language=language)
     if config.tts is not None:
         tts = HttpTTSService(url=config.tts.url, model=config.tts.model, voice=config.tts.voice, api_key=config.tts.api_key)
     else:

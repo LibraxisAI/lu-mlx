@@ -2902,12 +2902,12 @@ pub async fn mlx_generate(_state: &AppState, args: &Value, ticket: &queue::Ticke
         };
         return mflux::generate(entry, pack, request).await;
     }
-    if !req.images.is_empty() || req.image_base64.is_some() {
-        if !diffusers_editable(entry.id) || req.images.len() > 1 || req.mask.is_some() {
-            return Err(crate::commands::bad_request(format!(
-                "{} needs one unmasked source image for img2img. For masks or multiple images pick Qwen-Image 2.1.", entry.name
-            )));
-        }
+    if (!req.images.is_empty() || req.image_base64.is_some())
+        && (!diffusers_editable(entry.id) || req.images.len() > 1 || req.mask.is_some())
+    {
+        return Err(crate::commands::bad_request(format!(
+            "{} needs one unmasked source image for img2img. For masks or multiple images pick Qwen-Image 2.1.", entry.name
+        )));
     }
     if !req.cast.is_empty() {
         // C55: run without the cast, the picture would pass for one with the

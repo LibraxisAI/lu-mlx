@@ -1363,6 +1363,7 @@ fn argv_from_system_stats(port: u16) -> Vec<String> {
 }
 
 /// First pid in `lsof -F p` output (`p12345` lines).
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn pid_from_lsof_f(output: &str) -> Option<u32> {
     for line in output.lines() {
         let line = line.trim();
@@ -1378,6 +1379,7 @@ pub(crate) fn pid_from_lsof_f(output: &str) -> Option<u32> {
 }
 
 /// cwd from `lsof -F n` (`n/path` lines). Skips the socket name (`n*:8080`).
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn cwd_from_lsof_f(output: &str) -> Option<PathBuf> {
     for line in output.lines() {
         let line = line.trim();
@@ -5363,10 +5365,6 @@ pub(crate) fn ollama_vram_target(state: &AppState) -> Result<String, (String, St
 ///
 /// `base` comes from `AppState::ollama_base` via [`ollama_vram_target`] — see
 /// the T-65 note above for why it is not a constant here.
-pub(crate) fn offload_ollama_loaded_models_at(base: &str) -> VramRelease {
-    offload_ollama_loaded_models_at_named(base).0
-}
-
 pub(crate) fn offload_ollama_loaded_models_at_named(base: &str) -> (VramRelease, Vec<String>) {
     let unreachable = |why: &str| {
         (
@@ -5818,7 +5816,7 @@ mod vram_release_tests {
     fn ollama_is_asked_on_the_configured_base_not_11434() {
         let (base, rx) = one_shot("200 OK", r#"{"models":[{"name":"qwen3:8b"}]}"#);
         assert!(!base.ends_with(":11434"), "the ephemeral port must not be the default");
-        assert_eq!(offload_ollama_loaded_models_at(&base), VramRelease::Released);
+        assert_eq!(offload_ollama_loaded_models_at_named(&base), (VramRelease::Released, vec!["qwen3:8b".into()]));
         let ps = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no /api/ps");
         assert!(ps.starts_with("GET /api/ps "), "{ps}");
         let evict = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no eviction");
@@ -5833,11 +5831,12 @@ mod vram_release_tests {
     #[test]
     fn nothing_loaded_and_not_ours_are_different_answers() {
         let (base, _rx) = one_shot("200 OK", r#"{"models":[]}"#);
-        assert_eq!(offload_ollama_loaded_models_at(&base), VramRelease::NothingLoaded);
+        assert_eq!(offload_ollama_loaded_models_at_named(&base), (VramRelease::NothingLoaded, Vec::new()));
 
         let (dead_port, _held) = crate::test_support::refusing_port();
         let dead = format!("http://127.0.0.1:{dead_port}");
-        let verdict = offload_ollama_loaded_models_at(&dead);
+        let (verdict, unloaded) = offload_ollama_loaded_models_at_named(&dead);
+        assert!(unloaded.is_empty());
         let (target, why) = verdict
             .not_responsible()
             .unwrap_or_else(|| panic!("a dead port read as {verdict:?}"));

@@ -36,7 +36,7 @@ Pocket TTS ships more voices than LU offers. Left out on purpose: "cosette" (Exp
 
 | Model | License | Source | Fetched |
 | --- | --- | --- | --- |
-| Whisper base.en (CTranslate2) | MIT | https://huggingface.co/Systran/faster-whisper-base.en | by the Voice setup, revision 3d3d5dee2648 |
+| Whisper base multilingual (CTranslate2) | MIT | https://huggingface.co/Systran/faster-whisper-base | by the Voice setup, revision ebe41f70d5b6 |
 | Kyutai Pocket TTS, English | CC-BY-4.0 | https://huggingface.co/kyutai/pocket-tts-without-voice-cloning | by the Voice setup, revision d29db7978e46 |
 | alba | CC-BY-4.0 | https://huggingface.co/kyutai/tts-voices/blob/main/alba-mackenna/casual.wav | by the Voice setup, revision e041936c7547 |
 | anna | CC-BY-4.0 | https://huggingface.co/kyutai/tts-voices/blob/main/vctk/p228_023_enhanced.wav | when the user picks this voice, revision e041936c7547 |

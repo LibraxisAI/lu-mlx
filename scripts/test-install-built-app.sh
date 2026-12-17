@@ -18,7 +18,7 @@ write_fake_app() {
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>com.purpledoubled.locally-uncensored</string>
+  <string>io.libraxis.oh-my-lu</string>
   <key>CFBundleShortVersionString</key>
   <string>0.0.0-test</string>
   <key>CFBundleVersion</key>
@@ -68,6 +68,11 @@ setup_case wrong_bundle_id
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.example.stranger' \
     "$case_root/source.app/Contents/Info.plist"
 # restore verify_signature override still in place; identity check should fire first
+reject_install
+
+setup_case upstream_bundle_at_destination
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.purpledoubled.locally-uncensored' \
+    "$case_root/apps/LU.app/Contents/Info.plist"
 reject_install
 
 setup_case copy_failure

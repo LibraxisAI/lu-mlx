@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { listModels, pullModel as pullModelApi, pullModelTauri, deleteModel as deleteModelApi } from '../api/ollama'
 import { isTauri, backendCall } from '../api/backend'
 import { isMobile } from '../lib/device-kind'
+import { MOBILE_BUILD } from '../lib/mobile-host'
 import { singleModelSlot } from '../lib/capabilities'
 import {
   inventoryOwesRetry, refetchWhenComfyReady, type ComfyReadyStatus,
@@ -103,7 +104,7 @@ function armComfyInventoryRetry(refetch: () => Promise<void>): void {
   if (comfyRetryRunning) return
   // Mac is connect-only, not "no ComfyUI": a user instance still needs the
   // second inventory pass on desktop when the first poll raced startup.
-  if (isMobile()) return
+  if (MOBILE_BUILD || isMobile()) return
   comfyRetryRunning = true
   useModelStore.getState().beginInventoryRefresh()
   void refetchWhenComfyReady({
@@ -442,7 +443,7 @@ export function useModels() {
       let comfyAnswered = true
       // Probe on every desktop OS so a Mac with its own ComfyUI is counted.
       // Spawn stays refused (`comfy_supported_here`); this is connect-only.
-      const desktop = !isMobile()
+      const desktop = !MOBILE_BUILD && !isMobile()
       const comfyOk = desktop && (await checkComfyConnection())
       if (desktop && !comfyOk) comfyAnswered = false
       if (comfyOk) {

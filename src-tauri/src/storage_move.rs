@@ -127,6 +127,7 @@ fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
+#[cfg(unix)]
 fn files_below(root: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
     files_below_excluding(root, &[])
 }

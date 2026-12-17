@@ -145,7 +145,7 @@ On Linux the packages were built in a container and a session ran there in a bro
 
 ## Known limits
 
-- Voice is English only: the speech recognition model and the voices are English.
+- Built-in speech recognition uses multilingual Whisper and detects the language by default. A voice session can set `stt_language` to an ISO language code such as `pl`, or leave it unset for automatic detection. Existing Voice setups download the multilingual model through Voice setup. Built-in Pocket TTS in the voice session uses the English voice pack.
 - The voices are fixed. LU does not clone a voice from a recording.
 - Speaking while LU speaks relies on the echo cancellation of the system. With loud speakers and no headset the first words of an interruption can be quiet or missing.
 - A first start after setup or after a restart takes much longer than later ones.
@@ -153,6 +153,6 @@ On Linux the packages were built in a container and a session ran there in a bro
 
 ## Credits
 
-Speech recognition: Whisper base.en through faster-whisper (MIT). Voice: Pocket TTS by Kyutai, licensed under CC BY 4.0. Voice "alba" from recordings by Alba MacKenna (kyutai/tts-voices, alba-mackenna/casual.wav), licensed under CC BY 4.0. Twelve voices (anna, azelma, charles, eponine, eve, fantine, george, jane, mary, michael, paul, vera) from the CSTR VCTK Corpus (version 0.92) by Junichi Yamagishi, Christophe Veaux and Kirsten MacDonald, University of Edinburgh, licensed under CC BY 4.0. Two voices (javert, marius) from the Unmute Voice Donation Project, released as CC0. The setup and the Voice settings show the credit line of the voice you chose. Pipeline: Pipecat (BSD-2-Clause), with Silero VAD (MIT) and Smart Turn (BSD-2-Clause).
+Speech recognition: Whisper base multilingual through faster-whisper (MIT). Voice: Pocket TTS by Kyutai, licensed under CC BY 4.0. Voice "alba" from recordings by Alba MacKenna (kyutai/tts-voices, alba-mackenna/casual.wav), licensed under CC BY 4.0. Twelve voices (anna, azelma, charles, eponine, eve, fantine, george, jane, mary, michael, paul, vera) from the CSTR VCTK Corpus (version 0.92) by Junichi Yamagishi, Christophe Veaux and Kirsten MacDonald, University of Edinburgh, licensed under CC BY 4.0. Two voices (javert, marius) from the Unmute Voice Donation Project, released as CC0. The setup and the Voice settings show the credit line of the voice you chose. Pipeline: Pipecat (BSD-2-Clause), with Silero VAD (MIT) and Smart Turn (BSD-2-Clause).
 
 The full list is in [third-party/VOICE-AND-COMPUTER-NOTICES.md](third-party/VOICE-AND-COMPUTER-NOTICES.md).

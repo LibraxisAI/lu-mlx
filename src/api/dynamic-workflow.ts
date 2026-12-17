@@ -1314,11 +1314,8 @@ export async function buildDynamicWorkflow(
   }
   let qwen1EditImageRef: [string, number] | null = null
 
-  let posId: string
-  let negId: string
-
-  posId = String(n++)
-  negId = String(n++)
+  const posId = String(n++)
+  const negId = String(n++)
 
   if (strategy === 'unet_qwenimage') {
     // ONE node carries prompt and negative prompt, the reference image and
