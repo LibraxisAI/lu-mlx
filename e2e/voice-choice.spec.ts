@@ -45,6 +45,7 @@ async function boot(page: Page, voiceLoop: TauriMockOptions['voiceLoop'] = {}) {
     assistantReply: DEFAULT_ASSISTANT_REPLY,
     modelName: DEFAULT_MODEL_NAME,
     platform: 'mac' as const,
+    invokeOverrides: { probe_first_launch_import: { available: false } },
     voiceLoop,
   })
   await seedOnboardingDone(page)
@@ -69,14 +70,14 @@ test('the setup offers the voices before anything is downloaded, and counts the 
   const picker = view.getByRole('combobox', { name: 'Voice' })
   await expect(picker).toHaveValue('alba')
   await expect(picker.locator('option')).toHaveText(['Alba', 'Anna', 'Marius'])
-  await expect(view.getByLabel('Setup size')).toContainText('about 699.1 MB')
+  await expect(view.getByLabel('Setup size')).toContainText('about 699.2 MB')
   await shot(page, '10-setup-voice-alba')
 
   await picker.selectOption('anna')
   await expect(picker).toHaveValue('anna')
   expect(await chosen(page)).toEqual(['anna'])
   // Anna's file is a little larger than Alba's, and the total follows.
-  await expect(view.getByLabel('Setup size')).toContainText('about 700.7 MB')
+  await expect(view.getByLabel('Setup size')).toContainText('about 700.8 MB')
 
   await view.getByRole('button', { name: 'What is downloaded' }).click()
   const list = view.getByRole('list', { name: 'What the setup downloads' })

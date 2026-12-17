@@ -206,6 +206,13 @@ function chatBackend(opts: BackendOptions) {
         ctl.cancelled = true
         ctl.cancels += 1
         return Promise.resolve(null)
+      case 'proxy_localhost': {
+        const url = String(args?.url ?? '')
+        if (url.startsWith('http://127.0.0.1:8127/')) {
+          return fetch(url, { method: args?.method || 'GET', body: args?.body }).then((r) => r.text())
+        }
+        return inner(cmd, args)
+      }
       case 'proxy_localhost_stream_chunked': {
         const url = String(args?.url ?? '')
         if (!url.includes('/chat/completions')) return inner(cmd, args)

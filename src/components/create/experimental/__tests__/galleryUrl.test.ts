@@ -272,9 +272,13 @@ describe('recoverGalleryUrl — local MLX renders on disk', () => {
 
     recoverGalleryUrl(item)
     await flush()
+    expect(useCreateStore.getState().gallery[0].unavailable).toBeUndefined()
+    // A second onError after disk restore means the restored bytes themselves
+    // could not be decoded — mark unavailable without re-reading disk.
     recoverGalleryUrl(item)
     await flush()
     expect(vi.mocked(backendCall).mock.calls.length).toBe(1)
+    expect(useCreateStore.getState().gallery[0].unavailable).toBe(true)
   })
 
   it('never asks ComfyUI about a file we own on disk', async () => {
