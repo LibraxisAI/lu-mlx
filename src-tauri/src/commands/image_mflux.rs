@@ -3718,8 +3718,11 @@ mod tests {
         // An edit: checked before the sidecar's model is unloaded, and the
         // sidecar never runs one without its image.
         assert!(generate.find("mflux::request_images(").unwrap() < generate.find("mlx_unload(").unwrap());
-        let refusal = generate.find("if !req.images.is_empty()").expect("the sidecar would drop the image");
-        assert!(hook < refusal && refusal < generate.find(".post(").unwrap());
+        let source = generate
+            .find("let has_source_image = !req.images.is_empty() || req.image_base64.is_some();")
+            .expect("the sidecar must check both source image inputs");
+        let refusal = generate.find("if has_source_image").expect("the sidecar would drop the image");
+        assert!(hook < source && source < refusal && refusal < generate.find(".post(").unwrap());
         let models = body("pub(crate) fn image_model_row(");
         assert!(models.contains("\"editImages\": c.mflux.map_or(diffusers_edits, |pack| pack.edit_images())"));
         assert!(models.contains("\"userSampling\": c.mflux.map(|pack| pack.user_sampling())"));

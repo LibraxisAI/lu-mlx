@@ -2902,7 +2902,8 @@ pub async fn mlx_generate(_state: &AppState, args: &Value, ticket: &queue::Ticke
         };
         return mflux::generate(entry, pack, request).await;
     }
-    if (!req.images.is_empty() || req.image_base64.is_some())
+    let has_source_image = !req.images.is_empty() || req.image_base64.is_some();
+    if has_source_image
         && (!diffusers_editable(entry.id) || req.images.len() > 1 || req.mask.is_some())
     {
         return Err(crate::commands::bad_request(format!(
