@@ -166,7 +166,7 @@ describe('the model list arms that second pass, and holds the counter while it r
       useModels.indexOf('function armComfyInventoryRetry'),
       useModels.indexOf('export function __resetComfyInventoryRetryForTests'),
     )
-    expect(arm).toMatch(/if \(isMobile\(\)\) return/)
+    expect(arm).toMatch(/if \(MOBILE_BUILD \|\| isMobile\(\)\) return/)
     expect(arm).not.toMatch(/if \(isMacOS\(\)\) return/)
     expect(arm).not.toMatch(/if \(!hasComfy\(\)\) return/)
   })
