@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ShieldCheck, Unlock, Sparkles, Cpu, Loader2, Image as ImageIcon, Video as VideoIcon, Music as MusicIcon, KeyRound, Download, X } from 'lucide-react'
+import { ShieldCheck, Unlock, Sparkles, Cpu, Loader2, Image as ImageIcon, Video as VideoIcon, Music as MusicIcon, KeyRound, Download, X, FolderOpen } from 'lucide-react'
 import { HardwareChip, TILE_BAR, TILE_BAR_FILL, TILE_BUSY, TILE_CONTROL } from './ModelTiles'
 import { MacMediaTile, memoryFit, type MacMediaTileState } from './MacMediaTile'
 import { ModelEmptyState } from './ModelPageParts'
@@ -21,11 +21,17 @@ import { Modal } from '../ui/Modal'
 import { ModalActions, ModalButton } from '../ui/ModalActions'
 import { ICON_MD, ICON_SM } from '../ui/icon-size'
 import { openExternal } from '../../api/backend'
+import { openMlxLoraFolder } from '../../api/mlx-loras'
+import type { PlaceId } from '../../api/storage'
+import { useMacStorage } from '../../hooks/useMacStorage'
+import { useUIStore } from '../../stores/uiStore'
 import { getTotalRamGb } from '../../lib/hardware'
 import { formatBytes } from '../../lib/formatters'
 import { MAC_IMAGE_SETUP_SIZE, MAC_MUSIC_ENGINE_SIZE, MAC_VIDEO_ENGINE_SIZE } from '../../lib/mac-setup-sizes'
 import { installedRowMatchesSearch } from '../../lib/model-search'
 import { memoryNeedGb } from '../../lib/mac-memory-fit'
+import { withDetail } from '../../lib/error-text'
+import { driveLine, macPlaceRows, onSystemDrive, placeRowParts } from '../../lib/storage-folder'
 import type { MlxCatalogModel, MlxKind, MlxLane, MlxMedia } from '../../hooks/useMlxMedia'
 import { mlxPercent, mlxProgressDetail, mlxProgressText } from '../../lib/mlx-progress'
 
@@ -49,6 +55,12 @@ const NOUN: Record<MlxKind, string> = { image: 'image', video: 'video', music: '
 
 /** What a lane makes, for the empty Installed view. */
 const MADE: Record<MlxKind, string> = { image: 'Images', video: 'Videos', music: 'Tracks' }
+
+const STORAGE_PLACES: Record<MlxKind, readonly PlaceId[]> = {
+  image: ['mlx:mflux', 'mlx:hf-home'],
+  video: ['mlx:mlx-video'],
+  music: ['mlx:acestep'],
+}
 
 function tileState(m: MlxCatalogModel, lane: MlxLane): MacMediaTileState {
   if (m.installed) return { kind: 'installed' }
@@ -74,10 +86,13 @@ interface Props {
 
 export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
   const lane = media[kind]
+  const storage = useMacStorage()
+  const openSettingsAt = useUIStore((s) => s.openSettingsAt)
   const [catalogue, setCatalogue] = useState<Catalogue>('mainstream')
   const [tier, setTier] = useState<MemoryTier>('all')
   const [memoryGb, setMemoryGb] = useState<number | null>(null)
   const [removing, setRemoving] = useState<MlxCatalogModel | null>(null)
+  const [folderError, setFolderError] = useState<string | null>(null)
 
   useEffect(() => {
     getTotalRamGb().then((r) => { if (r > 0) setMemoryGb(r) }).catch(() => {})
@@ -138,6 +153,48 @@ export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
     <Hinweis ton="fehler" onDismiss={() => media.clearError(kind)}>{lane.error}</Hinweis>
   )
 
+  const places = Array.isArray(storage.status?.places)
+    ? storage.status.places.filter((p) => STORAGE_PLACES[kind].includes(p.id))
+    : []
+  const placeRows = places.length > 0 ? macPlaceRows(places, storage.status?.modelsRoot) : []
+  async function openFolder(id: string) {
+    setFolderError(null)
+    try {
+      await openMlxLoraFolder(id)
+    } catch (e) {
+      setFolderError(withDetail('Could not open the folder.', e))
+    }
+  }
+
+  const storageBar = placeRows.length > 0 && (
+    <div className="space-y-2" data-testid="mac-storage-bar">
+      <div className="lu-tile flex flex-wrap items-start gap-2 px-3.5 py-2.5">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          {placeRows.map((row) => (
+            <div key={row.key} className="flex flex-wrap items-center gap-2" data-place={row.ids.join(' ')}>
+              <div className="min-w-0 flex-1">
+                <p className="t-micro font-medium text-gray-700 dark:text-gray-200">
+                  {row.label}{row.parts.length > 1 ? ` · ${placeRowParts(row)}` : ''}
+                </p>
+                <code className="block t-micro font-mono break-all select-text text-gray-600 dark:text-gray-300">{row.path}</code>
+                <p className="t-micro text-gray-500 dark:text-gray-400" title={onSystemDrive(row.drive) ? 'On this Mac’s system drive' : undefined}>
+                  {driveLine(row.drive)}{onSystemDrive(row.drive) ? ' · A storage folder on another drive keeps the system drive free.' : ''}
+                </p>
+              </div>
+              <button type="button" className="lu-control shrink-0" onClick={() => { void openFolder(row.ids[0]) }} aria-label={`Open folder for ${row.label}`}>
+                <FolderOpen size={ICON_SM} /> Open folder
+              </button>
+            </div>
+          ))}
+        </div>
+        <button type="button" className="lu-control shrink-0" onClick={() => openSettingsAt({ tab: 'backends', section: 'storage' })}>
+          Change storage folder
+        </button>
+      </div>
+      {folderError && <Hinweis ton="fehler" onDismiss={() => setFolderError(null)}>{folderError}</Hinweis>}
+    </div>
+  )
+
   if (!media.loaded) return <ModelGridSkeleton />
 
   // ── Installed ─────────────────────────────────────────────────────
@@ -146,6 +203,7 @@ export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
     const shown = installed.filter(matches)
     return (
       <div className="space-y-4" data-testid={`mac-media-${kind}`} data-view="installed">
+        {storageBar}
         {errorLine}
         {installed.length === 0 ? (
           <ModelEmptyState
@@ -191,6 +249,7 @@ export function MacMediaLane({ kind, media, tab, search, onGetNew }: Props) {
 
   return (
     <div className="space-y-4" data-testid={`mac-media-${kind}`} data-view="discover">
+      {storageBar}
       {/* One row for everything that narrows the list: which catalogue, how
           much memory. On the right what the list is measured against, the
           engine that runs it and, where the rail has no room for it, this

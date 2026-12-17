@@ -188,6 +188,9 @@ class SessionConfig(_Strict):
     thinking: ThinkingConfig = Field(default_factory=ThinkingConfig)
     # Hear through this service instead of the built-in Whisper.
     stt: SpeechEndpoint | None = None
+    # Auto detection when omitted. External STT receives a language hint only
+    # when the session explicitly sets a language.
+    stt_language: str | None = Field(default=None, pattern=r"^(auto|[a-z]{2,3})$")
     # Speak through this service instead of the built-in Pocket TTS.
     tts: SpeechEndpoint | None = None
     # Push to talk (W52): the app sends sound only while a key is held, and

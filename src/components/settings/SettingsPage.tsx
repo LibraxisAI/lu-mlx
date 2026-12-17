@@ -63,7 +63,7 @@ import { ChatbotImporter } from '../import/ChatbotImporter'
 import { ProviderSettings } from './ProviderConfig'
 import { BuiltinEngineSettings } from './BuiltinEngineSettings'
 import { IdleUnloadSetting } from './IdleUnloadSetting'
-import { MlxMediaSettings } from './MlxMediaSettings'
+import { MlxMediaSettings, revealStorageSection } from './MlxMediaSettings'
 import { CustomNodesSettings } from './CustomNodesSettings'
 import { useProviderStore } from '../../stores/providerStore'
 import { useComfyInstallStore, comfySectionShouldOpen } from '../../stores/comfyInstallStore'
@@ -93,6 +93,8 @@ import {
 } from '../../lib/model-storage-rows'
 import { CivitaiApiKeySetting } from './CivitaiApiKeySetting'
 import { HfTokenSetting } from './HfTokenSetting'
+import { ModelsRootSetting } from './ModelsRootSetting'
+import { defaultComfyPort } from '../../lib/comfy-default-port'
 import { HINWEIS_TEXT, PUNKT_FARBE } from '../../lib/hinweis'
 import { userAgentProblem } from '../../lib/search-user-agent'
 import { SEARCH_PROVIDERS, normalizeSearchProvider } from '../../lib/search-providers'
@@ -692,7 +694,7 @@ export function ImportLocalModels() {
         Ollama keeps its own model store. LU pulls Ollama models with <code className="font-mono">ollama pull</code>; a folder cannot be set here.
       </div>
       <div className="text-[0.6rem] text-gray-500 leading-relaxed">
-        Already have models in Ollama or LM Studio? Link them into LU without downloading or copying anything. The file stays where it is; both apps keep working.
+        Already have models in Ollama, LM Studio, or your Hugging Face cache? Link them into LU without downloading or copying anything. The file stays where it is; every app keeps working.
       </div>
       <button
         onClick={scan}
@@ -709,7 +711,7 @@ export function ImportLocalModels() {
       {scanning && <ImportScanSkeleton />}
       {candidates !== null && !errors.scan && !scanning && (
         candidates.length === 0 ? (
-          <div className="text-[0.6rem] text-gray-500">No importable models found. Looked in the Ollama store and the LM Studio models folder.</div>
+          <div className="text-[0.6rem] text-gray-500">No importable models found. Looked in the Ollama store, the LM Studio models folder, and the Hugging Face cache.</div>
         ) : (
           <div className="space-y-1">
             {candidates.map((c) => (
@@ -844,6 +846,8 @@ function ComfyUpdateConfirmModal({
 }
 
 export function ComfyUISettings() {
+  const canSpawnComfy = !isMacOS()
+  const comfyDefaultPort = defaultComfyPort({ isMac: isMacOS() })
   const [status, setStatus] = useState<ComfyStatusResponse | null>(null)
   // Why the last start attempt did not stick. The button used to swallow this
   // whole (E16): on a box with no ComfyUI python environment, Start answered
@@ -1193,6 +1197,12 @@ export function ComfyUISettings() {
         </p>
       )}
 
+      {isMacOS() && (
+        <p className={`t-micro ${HINWEIS_TEXT.ruhig}`}>
+          Connect to a ComfyUI already running on this Mac (default port {comfyDefaultPort}). LU does not install or start ComfyUI here — local image and video also run on Apple MLX.
+        </p>
+      )}
+
       {/* Host - editable (supports remote ComfyUI: Docker, LAN, homelab) */}
       <div className="space-y-1">
         <span className="text-[0.7rem] text-gray-700 dark:text-gray-400">Host</span>
@@ -1236,8 +1246,9 @@ export function ComfyUISettings() {
         )}
       </div>
 
-      {/* Path - editable (LOCAL ONLY: remote ComfyUI manages its own path) */}
-      {status?.isLocal !== false && (
+      {/* Path - editable (LOCAL ONLY: remote ComfyUI manages its own path).
+          macOS is connect-only — spawn/install stay refused. */}
+      {status?.isLocal !== false && canSpawnComfy && (
       <div className="space-y-1">
         <span className="text-[0.7rem] text-gray-700 dark:text-gray-400">Path</span>
         <div className="flex gap-1.5">
@@ -1275,9 +1286,9 @@ export function ComfyUISettings() {
           <input
                 aria-label="Port"
             type="number"
-            value={customPort || status?.port || 8188}
+            value={customPort || status?.port || comfyDefaultPort}
             onChange={e => { setCustomPort(e.target.value); setPortSuccess(false) }}
-            placeholder="8188"
+            placeholder={String(comfyDefaultPort)}
             className="w-24 px-2 py-1 rounded-lg border text-[0.6rem] font-mono bg-transparent border-white/10 text-gray-300 focus:outline-none focus:border-white/25"
           />
           <button
@@ -1298,7 +1309,7 @@ export function ComfyUISettings() {
                 setPortError(withDetail('The port was not saved. Pick a free port and try again.', e))
               }
             }}
-            disabled={!customPort || parseInt(customPort) === (status?.port || 8188)}
+            disabled={!customPort || parseInt(customPort) === (status?.port || comfyDefaultPort)}
             className="px-2 py-1 rounded text-[0.6rem] bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 transition-colors disabled:opacity-30"
           >
             Set
@@ -1312,37 +1323,36 @@ export function ComfyUISettings() {
         )}
       </div>
 
-      {/* 3.0.9: at launch LU only connects to a ComfyUI that already runs.
-          Box click-through 27.10.2026: it used to start whatever install the
-          disk search found, the user's own included, without asking. */}
-      {status?.isLocal !== false && status?.found && (
-        <label className="flex items-start justify-between gap-3 cursor-pointer">
-          <span>
-            <span className="block t-micro text-gray-300">Start ComfyUI when LU starts</span>
-            <span className={`block t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`}>
-              Off: LU uses a ComfyUI that is already running and starts this one only when you click Start or create something.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            aria-label="Start ComfyUI when LU starts"
-            checked={status?.autostart === true}
-            onChange={async (e) => {
-              const enabled = e.target.checked
-              const { backendCall } = await import('../../api/backend')
-              try {
-                await backendCall('set_comfyui_autostart', { enabled })
-                setStatus(prev => prev ? { ...prev, autostart: enabled } : prev)
-              } catch { /* the next status poll shows what was actually saved */ }
-            }}
-            className="mt-0.5 accent-emerald-500"
-          />
-        </label>
-      )}
-
-      {/* Controls, local host only (can't manage a remote process) */}
-      {status?.isLocal !== false && (
-      <div className="flex items-center gap-1.5">
+      {/* Controls, local host only (can't manage a remote process). Hidden on
+          macOS because LU never spawns/installs ComfyUI there. */}
+      {status?.isLocal !== false && canSpawnComfy && (
+        <>
+          {/* 3.0.9: at launch LU only connects to a ComfyUI that already runs. */}
+          {status?.found && (
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <span>
+                <span className="block t-micro text-gray-300">Start ComfyUI when LU starts</span>
+                <span className={`block t-micro leading-relaxed ${HINWEIS_TEXT.ruhig}`}>
+                  Off: LU uses a ComfyUI that is already running and starts this one only when you click Start or create something.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                aria-label="Start ComfyUI when LU starts"
+                checked={status?.autostart === true}
+                onChange={async (e) => {
+                  const enabled = e.target.checked
+                  const { backendCall } = await import('../../api/backend')
+                  try {
+                    await backendCall('set_comfyui_autostart', { enabled })
+                    setStatus(prev => prev ? { ...prev, autostart: enabled } : prev)
+                  } catch { /* the next status poll shows what was actually saved */ }
+                }}
+                className="mt-0.5 accent-emerald-500"
+              />
+            </label>
+          )}
+          <div className="flex items-center gap-1.5">
         {status?.found && !status.running && (
           <button onClick={handleStart} className="px-2 py-1 rounded text-[0.6rem] bg-green-500/10 text-green-400 hover:bg-green-500/20 transition-colors">
             Start
@@ -1497,10 +1507,11 @@ export function ComfyUISettings() {
           </div>
         )}
       </div>
+        </>
       )}
       {/* C80 (GitHub #230): a second, separate install next to the found one.
           Its own row: the button row above does not wrap. */}
-      {status?.isLocal !== false && status?.found && status?.complete !== false && installIdle && (
+      {status?.isLocal !== false && canSpawnComfy && status?.found && status?.complete !== false && installIdle && (
         <SeparateComfyInstall
           currentPath={status?.path}
           onInstall={(target) => {
@@ -1801,12 +1812,14 @@ export function SettingsPage() {
   // initial value, so a focus that vanished from the store on the next render
   // would fold the section straight back up (Nebenbefund 3, R8 re-measure).
   const [entryFocus] = useState(() => useUIStore.getState().settingsFocus)
+  const storageFocus = useUIStore((s) => s.settingsFocus?.section === 'storage' ? s.settingsFocus : null)
   // C22: a button that sends the user to a section opens it, whatever the
   // memory of this session says about it. Once, before the sections mount.
   useState(() => {
-    const titles: Record<string, string> = { comfyui: 'ComfyUI (Image & Video)', 'comfyui-nodes': 'ComfyUI node packs' }
+    const titles: Record<string, string> = { comfyui: 'ComfyUI (Image & Video)', 'comfyui-nodes': 'ComfyUI node packs', storage: 'Storage' }
     const title = entryFocus?.section ? titles[entryFocus.section] : undefined
-    if (title) usePageMemoryStore.getState().forgetSettingsSection(title)
+    if (title === 'Storage') usePageMemoryStore.getState().setSettingsSection(title, true)
+    else if (title) usePageMemoryStore.getState().forgetSettingsSection(title)
     return null
   })
   // C22: where the page was scrolled to, put back on the next visit of the
@@ -1825,14 +1838,19 @@ export function SettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => { useUIStore.getState().clearSettingsFocus() }, [])
-  // The node pack section sits below the long ComfyUI section, so a button
-  // that sends the user there (the workflow import) also scrolls to it.
+  // The node pack and storage sections sit below long sections, so a button
+  // that sends the user there also scrolls to it (and reveals Storage if already mounted).
   useEffect(() => {
-    if (entryFocus?.section !== 'comfyui-nodes') return
-    const t = setTimeout(() => {
-      document.getElementById(sectionAnchorId('ComfyUI node packs'))?.scrollIntoView({ block: 'start' })
-    }, 60)
-    return () => clearTimeout(t)
+    if (entryFocus?.section === 'comfyui-nodes') {
+      const t = setTimeout(() => {
+        document.getElementById(sectionAnchorId('ComfyUI node packs'))?.scrollIntoView({ block: 'start' })
+      }, 60)
+      return () => clearTimeout(t)
+    }
+    if (entryFocus?.section === 'storage') {
+      const t = setTimeout(() => { revealStorageSection() }, 60)
+      return () => clearTimeout(t)
+    }
   }, [entryFocus])
   const [tab, setTab] = useState<SettingsTab>(() => {
     if (entryFocus) return entryFocus.tab
@@ -1842,6 +1860,18 @@ export function SettingsPage() {
       ? stored
       : 'general'
   })
+  useEffect(() => {
+    if (!storageFocus || storageFocus === entryFocus) return
+    if (tab !== storageFocus.tab) {
+      setTab(storageFocus.tab)
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      revealStorageSection()
+      useUIStore.getState().clearSettingsFocus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [storageFocus, entryFocus, tab])
   useEffect(() => {
     if (typeof window !== 'undefined') {
       // Level (a): silent on purpose. This only remembers which tab was open
@@ -1859,7 +1889,8 @@ export function SettingsPage() {
   const sectionFlags: SettingsSectionFlags = {
     gpuPicker: !isMlxImageHost(),
     builtinExpert: builtinManaged,
-    comfyui: !isMlxImageHost(),
+    comfyui: true,
+    mlxMedia: isMlxImageHost(),
     agentMode: FEATURE_FLAGS.AGENT_MODE,
     agentWorkflows: FEATURE_FLAGS.AGENT_WORKFLOWS,
     // C71: the Mac's image engine goes by the Image timeout too.
@@ -2251,8 +2282,8 @@ export function SettingsPage() {
           )}
 
           {/* Cloud renders use server-side limits. On a Mac the image limit is
-              also the one the MLX image engine goes by (C71); video there has
-              its own, so its row stays ComfyUI-only. */}
+              also the one the MLX image engine goes by (C71); video there also
+              applies when a user connects ComfyUI. */}
           {settings.appMode !== 'cloud' && (
           <Section title="Image / Video Generation Timeouts">
             <div className="text-[0.6rem] text-gray-500 dark:text-gray-500 leading-relaxed pb-1.5">
@@ -2322,7 +2353,7 @@ export function SettingsPage() {
                   <Shield size={12} className="mt-0.5 shrink-0 text-emerald-500" />
                   <div>
                     <p className="text-gray-700 dark:text-gray-300 font-medium mb-0.5">Local mode runs on your machine.</p>
-                    <p>In local mode chat, agent runs, and image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports. In both modes it checks GitHub Releases for updates and counts each press of the Cloud switch. Your local data lives in <DataFolderWhere />.</p>
+                    <p>In local mode chat, agent runs, and image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports. In both modes it {!isMacOS() && 'checks GitHub Releases for updates and '}counts each press of the Cloud switch. Your local data lives in <DataFolderWhere />.</p>
                   </div>
                 </div>
               </div>
@@ -2333,7 +2364,7 @@ export function SettingsPage() {
                   <div>
                     <p className="text-gray-700 dark:text-gray-300 font-medium mb-0.5">Local by default.</p>
                     <p>Chat, agent runs, image &amp; video generation all execute on your machine. LU has no analytics kit and sends no crash reports.</p>
-                    <p className="mt-1">On its own LU uses the network for two things. It asks GitHub Releases for a new version a few seconds after start and at most every six hours after that; a new version is downloaded in the background unless you switch that off under Updates, and installing always needs your click. And it counts each press of the Cloud switch with LU Labs: which way it was pressed, platform and app version, no identifier. A click on a way into LU Cloud counts the same way (a model, a plan, a pack, the sign in, or hiding the Cloud features), never which model.</p>
+                    <p className="mt-1">{isMacOS() ? 'Oh My LU does not check for updates automatically. It' : 'On its own LU uses the network for two things. It asks GitHub Releases for a new version a few seconds after start and at most every six hours after that; a new version is downloaded in the background unless you switch that off under Updates, and installing always needs your click. And it'} counts each press of the Cloud switch with LU Labs: which way it was pressed, platform and app version, no identifier. A click on a way into LU Cloud counts the same way (a model, a plan, a pack, the sign in, or hiding the Cloud features), never which model.</p>
                     <p className="mt-1">While you are signed in to LU Cloud, the app also checks your account at lu-labs.ai every five minutes, and a press of the Cloud switch is counted for your account as well.</p>
                     <p className="mt-1">Everything else that goes online you start yourself: model and engine downloads, cloud providers you set up with your own API keys, web search in agent runs, and Remote Access.</p>
                   </div>
@@ -2408,6 +2439,7 @@ export function SettingsPage() {
                 rows below place each part on its own. Desktop only. */}
             {isTauri() && <StorageFolderSetting />}
             {isTauri() && <p className="t-micro font-semibold text-gray-500 pt-2 border-t border-white/5 mt-2">Each part on its own</p>}
+            <ModelsRootSetting />
             <HfDownloadPathSetting />
             <DownloadLimitSetting />
             <LmStudioFolderSetting />
@@ -2440,37 +2472,22 @@ export function SettingsPage() {
             </Section>
           )}
 
-          {/* ComfyUI never runs on the Mac (MLX-only local media), hide the whole
-              panel there so it isn't a dead Install/Start surface. The Mac gets
-              the MLX installer in its place; without it a fresh Mac has no way
-              to set up local image/video at all (MAC-3). */}
-          {!isMlxImageHost() ? (
-            // Arriving from the Models page's "Start ComfyUI to see your image
-            // models" hint: the Start button it names lives in here, so the
-            // section arrives open instead of costing one more click the hint
-            // never mentioned.
-            // A15: and open as well while an install, an update or a repair is
-            // in flight, or while a failure is still on screen. Read without
-            // subscribing, because the value is only ever wanted at the moment
-            // this Section mounts, which is the moment a section switch brings
-            // it back.
-            <>
-            <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
-              {settings.appMode === 'cloud' && (
-                <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
-                  Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
-                </p>
-              )}
-              <ComfyUISettings />
-              <GalleryRestoreSkipSetting />
-            </Section>
-            {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. Same gate
-                as the section above, the Mac has no ComfyUI. */}
-            <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
-              <CustomNodesSettings />
-            </Section>
-            </>
-          ) : (
+          {/* ComfyUI connect panel is always shown. Spawn/install stay refused
+              on macOS (`comfy_supported_here`); Mac also keeps the MLX installer. */}
+          <Section title="ComfyUI (Image & Video)" defaultOpen={entryFocus?.section === 'comfyui' || comfySectionShouldOpen(useComfyInstallStore.getState())}>
+            {settings.appMode === 'cloud' && (
+              <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
+                Local mode only. Cloud renders run on lu-labs.ai and never use ComfyUI.
+              </p>
+            )}
+            <ComfyUISettings />
+            <GalleryRestoreSkipSetting />
+          </Section>
+          {/* GitHub wish #14: the packs in ComfyUI/custom_nodes. */}
+          <Section title="ComfyUI node packs" defaultOpen={entryFocus?.section === 'comfyui-nodes'}>
+            <CustomNodesSettings />
+          </Section>
+          {isMlxImageHost() && (
             <Section title="Local Media (Apple MLX)">
               {settings.appMode === 'cloud' && (
                 <p className="text-[0.55rem] text-gray-500 leading-snug pb-1">
@@ -2779,15 +2796,8 @@ export function lastCheckedText(ts: number, now: number = Date.now()): string {
 }
 
 export function UpdateSection() {
-  const { currentVersion, latestVersion, updateAvailable, releaseNotes, dismissed, isChecking, lastChecked, lastCheckFailed, noBuildForPlatform, autoDownload, downloadStatus, downloadProgress, downloadedBytes, totalBytes, errorMessage, progressNote, checkForUpdate, downloadUpdate, installAndRestart, clearDismiss, setAutoDownload, openReleasePage } = useUpdateStore()
-  // Defensive: only treat the persisted `latestVersion` as actually newer if a
-  // semver compare confirms it. Otherwise the binary was updated out-of-band
-  // and the persisted value is stale (e.g. localStorage still says 2.3.8 while
-  // the binary is now 2.4.1). In that case both `updateAvailable` and the
-  // "Latest Version" row should hide so we don't display a confusing inversion.
-  const latestIsActuallyNewer = !!(latestVersion && isNewerVersion(latestVersion, currentVersion))
-  const displayLatestVersion = latestIsActuallyNewer ? latestVersion : null
-  const showUpdate = updateAvailable && latestIsActuallyNewer
+  const currentVersion = useUpdateStore((s) => s.currentVersion)
+  const openReleasePage = useUpdateStore((s) => s.openReleasePage)
   const reopenReleaseNotes = useReleaseNotesStore((s) => s.reopen)
 
   return (
@@ -2807,174 +2817,197 @@ export function UpdateSection() {
           </span>
         </div>
 
-        {/* Latest version, only show if it's actually newer than current */}
-        {displayLatestVersion && (
-          <div className="flex items-center justify-between">
-            <span className="text-[0.65rem] text-gray-500">Latest Version</span>
-            <span className={`text-[0.65rem] font-mono ${showUpdate ? 'text-emerald-400' : 'text-gray-300'}`}>
-              v{displayLatestVersion}
-            </span>
-          </div>
-        )}
-
-        {/* Status. Same pipeline as the header badge: in-app download, then a
-            click to restart. openReleasePage survives only as the dev-mode
-            fallback, there is no updater outside Tauri. */}
-        {showUpdate ? (
-          <div className="rounded-lg bg-emerald-500/[0.08] border border-emerald-500/20 p-3">
-            <div className="flex items-center gap-2 mb-2">
-              <ArrowUpCircle size={14} className="text-emerald-600 dark:text-emerald-400" />
-              <span className="text-[0.65rem] font-medium text-emerald-400">Update available!</span>
-            </div>
-            {releaseNotes && downloadStatus !== 'downloading' && downloadStatus !== 'downloaded' && (
-              <p className="text-[0.55rem] text-gray-500 leading-relaxed mb-2.5 line-clamp-4 whitespace-pre-line">{releaseNotes}</p>
-            )}
-
-            {(downloadStatus === 'downloading' || downloadStatus === 'downloaded') && (
-              <div className="mb-2.5">
-                <div className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${downloadStatus === 'downloaded' ? 'bg-emerald-500' : 'bg-blue-500'}`}
-                    style={{ width: `${downloadProgress}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between mt-1">
-                  <span className="text-[0.55rem] text-gray-500">
-                    {/* On the lane where LU installs itself the short steps
-                        after the download report a word instead of a
-                        percentage they do not have. */}
-                    {progressNote ?? (downloadStatus === 'downloaded' ? 'Download complete' : `${downloadProgress}%`)}
-                  </span>
-                  {totalBytes > 0 && (
-                    <span className="text-[0.55rem] text-gray-600">
-                      {formatBytes(downloadedBytes)} / {formatBytes(totalBytes)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {downloadStatus === 'error' && errorMessage && (
-              <p className="text-[0.6rem] text-red-400/80 leading-relaxed mb-2.5">{errorMessage}</p>
-            )}
-
-
-            <div className="flex gap-2">
-              {!isTauri() ? (
-                <button
-                  onClick={openReleasePage}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <Download size={11} /> View Release
-                </button>
-              ) : downloadStatus === 'idle' ? (
-                <button
-                  onClick={() => { void downloadUpdate() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <Download size={11} /> Download Update
-                </button>
-              ) : downloadStatus === 'downloading' ? (
-                <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-blue-400/80">
-                  <Loader2 size={11} className="animate-spin" /> Downloading...
-                </span>
-              ) : downloadStatus === 'downloaded' ? (
-                <button
-                  onClick={() => { void installAndRestart() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
-                >
-                  <RefreshCw size={11} /> Restart Now
-                </button>
-              ) : downloadStatus === 'installing' ? (
-                <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-emerald-400/80">
-                  <Loader2 size={11} className="animate-spin" /> Installing...
-                </span>
-              ) : (
-                <button
-                  onClick={() => { void downloadUpdate() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-red-500/15 text-red-400 hover:bg-red-500/25 transition-colors"
-                >
-                  <RotateCcw size={11} /> Retry
-                </button>
-              )}
-              {dismissed === displayLatestVersion && (
-                <button
-                  onClick={clearDismiss}
-                  className="px-3 py-1.5 rounded-md text-[0.6rem] text-gray-500 hover:text-gray-300 hover:bg-white/[0.04] transition-colors"
-                >
-                  Show Badge Again
-                </button>
-              )}
-            </div>
-          </div>
-        ) : noBuildForPlatform ? (
-          /* The server answered and the release has no Mac build in it (yet).
-             That is neither a failed check nor "you are on the latest
-             version", so it gets its own quiet line and no tick. */
-          <div className="flex items-center gap-2 t-micro text-gray-600" data-testid="update-no-build">
-            No update for this Mac yet.
-          </div>
-        ) : lastCheckFailed ? (
-          /* R2-12: hier stand der gruene Haken auch dann, wenn die Pruefung gar
-             nicht durchgekommen war. Eine ruhige Zeile sagt, was wirklich
-             passiert ist, ohne aus einem Netzfehler einen Alarm zu machen. */
-          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-check-failed">
-            Could not check for updates. Check your connection and try again.
-          </div>
-        ) : lastChecked ? (
-          <div className="space-y-0.5" data-testid="update-latest">
-            <div className="flex items-center gap-2 text-[0.6rem] text-gray-600">
-              <Check size={12} className="text-emerald-500" />
-              You are on the latest version.
-            </div>
-            <div className="pl-5 text-[0.55rem] text-gray-600" data-testid="update-last-checked">
-              {lastCheckedText(lastChecked)}
-            </div>
+        {isMacOS() ? (
+          <div className="space-y-2 t-micro text-gray-500">
+            <p>
+              Oh My LU does not check for automatic updates from Locally Uncensored.
+              To update, download and install a signed macOS DMG from Oh My LU releases.
+            </p>
+            <button onClick={openReleasePage} className="text-lu-accent hover:text-lu-accent-hover transition-colors">
+              View Oh My LU releases
+            </button>
           </div>
         ) : (
-          /* Noch keine Pruefung ist durchgekommen. R2-12 hat den Haken vom
-             FEHLGESCHLAGENEN Versuch getrennt; hier fehlt der Versuch ganz.
-             Der Haken stand trotzdem da: beim Anlauf, bis die erste Pruefung
-             fuenf Sekunden spaeter zurueck ist, und nach jedem Neustart, weil
-             `onRehydrateStorage` den Zeitpunkt der letzten Pruefung wegwirft,
-             sobald die gespeicherte Version nicht neuer ist als die laufende.
-             T13 hat am 12.09.2026 auf der Box gemessen, was daran teuer ist:
-             der Satz stand vor UND nach dem Druck auf Check for updates
-             zeichengleich da, also sagt er dem Nutzer nichts darueber, ob
-             ueberhaupt jemand nachgesehen hat. Eine Zusage ohne Messung ist
-             hier dasselbe wie eine falsche. */
-          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-not-checked">
-            Not checked yet.
-          </div>
+          <AutomaticUpdates />
         )}
-
-        {/* Auto-download. Downloads only, installing always stays a click, so
-            the app never restarts under the user's hands. */}
-        <label className="flex items-start justify-between gap-3 cursor-pointer">
-          <span>
-            <span className="block text-[0.65rem] text-gray-300">Download updates automatically</span>
-            <span className="block text-[0.55rem] text-gray-600 leading-relaxed">
-              Fetches the update in the background so installing is one click. Never restarts on its own.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={autoDownload}
-            onChange={(e) => setAutoDownload(e.target.checked)}
-            className="mt-0.5 accent-emerald-500"
-          />
-        </label>
-
-        {/* Manual check */}
-        <button
-          onClick={() => { void checkForUpdate(true) }}
-          disabled={isChecking}
-          className="text-[0.6rem] text-gray-500 hover:text-gray-300 transition-colors disabled:opacity-40"
-        >
-          {isChecking ? 'Checking...' : 'Check for updates'}
-        </button>
       </div>
     </Section>
+  )
+}
+
+function AutomaticUpdates() {
+  const { currentVersion, latestVersion, updateAvailable, releaseNotes, dismissed, isChecking, lastChecked, lastCheckFailed, autoDownload, downloadStatus, downloadProgress, downloadedBytes, totalBytes, errorMessage, progressNote, checkForUpdate, downloadUpdate, installAndRestart, clearDismiss, setAutoDownload, openReleasePage } = useUpdateStore()
+  // Defensive: only treat the persisted `latestVersion` as actually newer if a
+  // semver compare confirms it. Otherwise the binary was updated out-of-band
+  // and the persisted value is stale (e.g. localStorage still says 2.3.8 while
+  // the binary is now 2.4.1). In that case both `updateAvailable` and the
+  // "Latest Version" row should hide so we don't display a confusing inversion.
+  const latestIsActuallyNewer = !!(latestVersion && isNewerVersion(latestVersion, currentVersion))
+  const displayLatestVersion = latestIsActuallyNewer ? latestVersion : null
+  const showUpdate = updateAvailable && latestIsActuallyNewer
+
+  return (
+    <>
+      {/* Latest version, only show if it's actually newer than current */}
+      {displayLatestVersion && (
+        <div className="flex items-center justify-between">
+          <span className="text-[0.65rem] text-gray-500">Latest Version</span>
+          <span className={`text-[0.65rem] font-mono ${showUpdate ? 'text-emerald-400' : 'text-gray-300'}`}>
+            v{displayLatestVersion}
+          </span>
+        </div>
+      )}
+
+      {/* Status. Same pipeline as the header badge: in-app download, then a
+          click to restart. openReleasePage survives only as the dev-mode
+          fallback, there is no updater outside Tauri. */}
+      {showUpdate ? (
+        <div className="rounded-lg bg-emerald-500/[0.08] border border-emerald-500/20 p-3">
+          <div className="flex items-center gap-2 mb-2">
+            <ArrowUpCircle size={14} className="text-emerald-600 dark:text-emerald-400" />
+            <span className="text-[0.65rem] font-medium text-emerald-400">Update available!</span>
+          </div>
+          {releaseNotes && downloadStatus !== 'downloading' && downloadStatus !== 'downloaded' && (
+            <p className="text-[0.55rem] text-gray-500 leading-relaxed mb-2.5 line-clamp-4 whitespace-pre-line">{releaseNotes}</p>
+          )}
+
+          {(downloadStatus === 'downloading' || downloadStatus === 'downloaded') && (
+            <div className="mb-2.5">
+              <div className="w-full h-1 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${downloadStatus === 'downloaded' ? 'bg-emerald-500' : 'bg-blue-500'}`}
+                  style={{ width: `${downloadProgress}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between mt-1">
+                <span className="text-[0.55rem] text-gray-500">
+                  {/* On the lane where LU installs itself the short steps
+                      after the download report a word instead of a
+                      percentage they do not have. */}
+                  {progressNote ?? (downloadStatus === 'downloaded' ? 'Download complete' : `${downloadProgress}%`)}
+                </span>
+                {totalBytes > 0 && (
+                  <span className="text-[0.55rem] text-gray-600">
+                    {formatBytes(downloadedBytes)} / {formatBytes(totalBytes)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {downloadStatus === 'error' && errorMessage && (
+            <p className="text-[0.6rem] text-red-400/80 leading-relaxed mb-2.5">{errorMessage}</p>
+          )}
+
+
+          <div className="flex gap-2">
+            {!isTauri() ? (
+              <button
+                onClick={openReleasePage}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <Download size={11} /> View Release
+              </button>
+            ) : downloadStatus === 'idle' ? (
+              <button
+                onClick={() => { void downloadUpdate() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <Download size={11} /> Download Update
+              </button>
+            ) : downloadStatus === 'downloading' ? (
+              <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-blue-400/80">
+                <Loader2 size={11} className="animate-spin" /> Downloading...
+              </span>
+            ) : downloadStatus === 'downloaded' ? (
+              <button
+                onClick={() => { void installAndRestart() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 transition-colors"
+              >
+                <RefreshCw size={11} /> Restart Now
+              </button>
+            ) : downloadStatus === 'installing' ? (
+              <span className="flex items-center gap-1.5 px-3 py-1.5 text-[0.6rem] text-emerald-400/80">
+                <Loader2 size={11} className="animate-spin" /> Installing...
+              </span>
+            ) : (
+              <button
+                onClick={() => { void downloadUpdate() }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[0.6rem] font-medium bg-red-500/15 text-red-400 hover:bg-red-500/25 transition-colors"
+              >
+                <RotateCcw size={11} /> Retry
+              </button>
+            )}
+            {dismissed === displayLatestVersion && (
+              <button
+                onClick={clearDismiss}
+                className="px-3 py-1.5 rounded-md text-[0.6rem] text-gray-500 hover:text-gray-300 hover:bg-white/[0.04] transition-colors"
+              >
+                Show Badge Again
+              </button>
+            )}
+          </div>
+        </div>
+      ) : lastCheckFailed ? (
+        /* R2-12: hier stand der gruene Haken auch dann, wenn die Pruefung gar
+           nicht durchgekommen war. Eine ruhige Zeile sagt, was wirklich
+           passiert ist, ohne aus einem Netzfehler einen Alarm zu machen. */
+        <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-check-failed">
+          Could not check for updates. Check your connection and try again.
+        </div>
+      ) : lastChecked ? (
+        <div className="space-y-0.5" data-testid="update-latest">
+          <div className="flex items-center gap-2 text-[0.6rem] text-gray-600">
+            <Check size={12} className="text-emerald-500" />
+            You are on the latest version.
+          </div>
+          <div className="pl-5 text-[0.55rem] text-gray-600" data-testid="update-last-checked">
+            {lastCheckedText(lastChecked)}
+          </div>
+        </div>
+      ) : (
+        /* Noch keine Pruefung ist durchgekommen. R2-12 hat den Haken vom
+           FEHLGESCHLAGENEN Versuch getrennt; hier fehlt der Versuch ganz.
+           Der Haken stand trotzdem da: beim Anlauf, bis die erste Pruefung
+           fuenf Sekunden spaeter zurueck ist, und nach jedem Neustart, weil
+           `onRehydrateStorage` den Zeitpunkt der letzten Pruefung wegwirft,
+           sobald die gespeicherte Version nicht neuer ist als die laufende.
+           T13 hat am 12.09.2026 auf der Box gemessen, was daran teuer ist:
+           der Satz stand vor UND nach dem Druck auf Check for updates
+           zeichengleich da, also sagt er dem Nutzer nichts darueber, ob
+           ueberhaupt jemand nachgesehen hat. Eine Zusage ohne Messung ist
+           hier dasselbe wie eine falsche. */
+        <div className="flex items-center gap-2 text-[0.6rem] text-gray-600" data-testid="update-not-checked">
+          Not checked yet.
+        </div>
+      )}
+
+      {/* Auto-download. Downloads only, installing always stays a click, so
+          the app never restarts under the user's hands. */}
+      <label className="flex items-start justify-between gap-3 cursor-pointer">
+        <span>
+          <span className="block text-[0.65rem] text-gray-300">Download updates automatically</span>
+          <span className="block text-[0.55rem] text-gray-600 leading-relaxed">
+            Fetches the update in the background so installing is one click. Never restarts on its own.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={autoDownload}
+          onChange={(e) => setAutoDownload(e.target.checked)}
+          className="mt-0.5 accent-emerald-500"
+        />
+      </label>
+
+      {/* Manual check */}
+      <button
+        onClick={() => { void checkForUpdate(true) }}
+        disabled={isChecking}
+        className="text-[0.6rem] text-gray-500 hover:text-gray-300 transition-colors disabled:opacity-40"
+      >
+        {isChecking ? 'Checking...' : 'Check for updates'}
+      </button>
+    </>
   )
 }
 

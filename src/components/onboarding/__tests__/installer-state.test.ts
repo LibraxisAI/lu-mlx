@@ -74,6 +74,12 @@ const ASSISTENT = [
   'wait-for-download.ts',
   'installer-state.ts',
   'wizard-steps.ts',
+  // Was der Assistent erklaert und abfragt (Intro, Praeferenzen, Quick Start).
+  // Kein eigener Zustand, und genau deshalb zaehlen sie mit.
+  'onboarding-guide.ts',
+  'OnboardingIntro.tsx',
+  'OnboardingPreferences.tsx',
+  'OnboardingQuickStart.tsx',
 ]
 
 /** Liegt im selben Ordner, ist aber kein Schritt des Assistenten. */

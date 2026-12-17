@@ -434,7 +434,7 @@ export function Lightbox({ item, onClose, onSaveCharacter, onNavigate, onEdit, p
               onClick={(e) => e.stopPropagation()}
               className="w-[480px] max-w-[90vw] flex flex-col items-center gap-4 p-8 rounded-lg bg-white/[0.04] border border-white/[0.08]"
             >
-              <audio src={mediaUrl} controls autoPlay onError={onMediaError} className="w-full" />
+              {mediaUrl ? <audio src={mediaUrl} controls autoPlay onError={onMediaError} className="w-full" /> : null}
             </motion.div>
           ) : (
             // The media takes the room the prompt leaves: the box below never

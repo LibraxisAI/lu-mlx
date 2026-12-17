@@ -6,7 +6,9 @@
 //!   venv/             — dedicated Python venv we own
 //!   server.py         — FastAPI sidecar (embedded via include_str!)
 //!   requirements.txt  — pip dependencies (embedded via include_str!)
-//!   cache/            — HF_HOME for model weights
+//!   cache/            — HF_HOME for model weights (default; moves to
+//!                       <models_root>/hf-home when config.json sets
+//!                       `models_root` or LU_MODELS_ROOT is exported)
 //!
 //! Install flow (`install_mlx_diffusion`):
 //!   1. Locate Python ≥ 3.11. Fail with a brew hint if missing.
@@ -37,6 +39,9 @@ pub const MLX_PORT: u16 = 47712;
 #[path = "image_mflux.rs"]
 mod mflux;
 
+#[path = "mlx_queue.rs"]
+pub(crate) mod queue;
+
 /// The Qwen-Image 2.1 prompt enhancer, which runs in the place of an image.
 #[path = "mlx_enhancer.rs"]
 mod enhancer;
@@ -53,6 +58,30 @@ fn venv_python() -> PathBuf {
     mlx_root().join("venv/bin/python")
 }
 
+/// HF_HOME for the MLX sidecar and every model download: under the
+/// configured models root (`models_root` in config.json / `LU_MODELS_ROOT`)
+/// when set — that is how the ~100 GB of weights lives on an external
+/// volume — otherwise the app-local `mlx/cache` as before. The venv stays
+/// put either way: its pip scripts carry absolute shebangs, so it must
+/// never move with the weights.
+fn hf_home_for(models_root: Option<PathBuf>) -> PathBuf {
+    models_root
+        .map(|r| r.join("hf-home"))
+        .unwrap_or_else(|| mlx_root().join("cache"))
+}
+
+/// [`hf_home_for`] under the rule of every store below the models root:
+/// `<models>/hf-home` once it holds the hub cache or `mlx/cache` holds none,
+/// `mlx/cache` while the models are still there and were not moved
+/// (`media_store::pick_root`). Whole: a sidecar handed half a cache downloads
+/// the other half again.
+fn hf_home() -> PathBuf {
+    crate::media_store::pick_root(
+        crate::os_paths::configured_models_root().as_deref(),
+        crate::media_store::MlxStore::HfHome.id(),
+        &hf_home_for(None),
+    )
+}
 /// The HuggingFace token the user stored in Settings, held in memory for the
 /// lifetime of the process. `None` until the frontend pushes one.
 static HF_TOKEN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
@@ -367,11 +396,14 @@ async fn probe_health() -> (bool, Value, Value) {
     }
 }
 
-/// Free the resident image model but keep the sidecar running (fast reload on
-/// the next generate). The web calls this to reclaim unified memory on demand;
-/// the sidecar also auto-unloads after an idle timeout on its own.
+/// Free the resident image model and stop our owned idle sidecar so macOS
+/// immediately reclaims PyTorch MPS IOAccelerator graphics memory (which
+/// `torch.mps.empty_cache()` alone leaves mapped). The next generate restarts
+/// the sidecar on demand via `ensure_diffusers_sidecar`.
 pub async fn mlx_unload(_state: &AppState, _args: &Value) -> CmdResult {
     if !sidecar_running() {
+        // Reap any already-exited child handle so no zombie lingers.
+        let _ = sidecar().is_alive();
         return Ok(json!({ "ok": true, "was_loaded": false, "running": false }));
     }
     let client = reqwest::Client::builder()
@@ -381,10 +413,16 @@ pub async fn mlx_unload(_state: &AppState, _args: &Value) -> CmdResult {
     match client.post(format!("http://127.0.0.1:{MLX_PORT}/unload")).send().await {
         Ok(resp) => {
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({ "ok": true }));
+            let was_loaded = v.get("was_loaded").and_then(|b| b.as_bool()).unwrap_or(false);
+            let mut running = true;
+            if !sidecar_at_an_image() && sidecar().is_alive() {
+                let _ = tokio::task::spawn_blocking(stop_sidecar).await;
+                running = false;
+            }
             Ok(json!({
                 "ok": true,
-                "was_loaded": v.get("was_loaded").and_then(|b| b.as_bool()).unwrap_or(false),
-                "running": true,
+                "was_loaded": was_loaded,
+                "running": running,
             }))
         }
         Err(e) => Err(crate::commands::internal(format!("mlx unload: {e}"))),
@@ -484,8 +522,8 @@ fn pip_install_requirements(
     venv_python: &Path,
     requirements: &Path,
 ) -> Result<(), String> {
-    let mut pip = crate::python::python_command(venv_python);
-    pip.args(["-m", "pip", "install", "--upgrade", "-r"]).arg(requirements);
+    let mut pip = crate::python::isolated_pip_install_command(venv_python);
+    pip.arg("-r").arg(requirements);
     crate::commands::video::run_streamed(slot, &mut pip)
 }
 
@@ -544,21 +582,74 @@ fn install_mlx_steps(slot: &crate::install_state::InstallSlot, root: &Path) -> R
         r = starter.repo,
         p = patterns,
     );
+    let hub_home = hf_home();
     let mut prefetch_cmd = crate::python::python_command(&venv_py);
     prefetch_cmd
         .args(["-c", prefetch.as_str()])
-        .env("HF_HOME", root.join("cache"))
-        .env("HF_XET_CACHE", root.join("cache").join("xet"));
+        .env("HF_HOME", &hub_home)
+        .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut prefetch_cmd);
     let starter_patterns: Vec<String> = starter.allow.iter().map(|p| p.to_string()).collect();
-    let starter_storage = root.join("cache").join("hub").join(format!("models--{}", starter.repo.replace('/', "--")));
-    crate::commands::hub_prefetch::prefetch_patterns(slot, starter.repo, None, Some(&starter_patterns), crate::commands::hub_prefetch::Place::Cache(&starter_storage), crate::commands::hub_prefetch::Meter::Own)
-        .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
-    run_hub_step(slot, &mut prefetch_cmd, &[&root.join("cache")])
+    let starter_storage = image_model_cache_dir(starter.repo);
+    crate::commands::hub_prefetch::prefetch_patterns(
+        slot,
+        starter.repo,
+        None,
+        Some(&starter_patterns),
+        crate::commands::hub_prefetch::Place::Cache(&starter_storage),
+        crate::commands::hub_prefetch::Meter::Own,
+    )
+    .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
+    run_hub_step(slot, &mut prefetch_cmd, &[&hub_home])
         .map_err(|e| format!("The engine is set up, but the starter model did not download. {e}"))?;
     slot.log("model pre-pull complete");
 
     Ok(())
+}
+
+/// The line of the requirements that pins `name`, e.g. `huggingface_hub==1.21.0`.
+fn pinned_spec(name: &str) -> &'static str {
+    let wanted = crate::commands::venv_strays::normalize(name);
+    REQUIREMENTS_TXT
+        .lines()
+        .map(str::trim)
+        .find(|l| l.split("==").next().map(crate::commands::venv_strays::normalize).as_deref() == Some(wanted.as_str()))
+        .and_then(|l| l.split_whitespace().next())
+        .expect("the requirements pin every package this engine installs by name")
+}
+
+/// The projects this engine's requirements name, normalized (PEP 503).
+fn requirement_names(requirements: &str) -> std::collections::HashSet<String> {
+    requirements
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('-'))
+        .filter_map(|l| l.split(['=', '[', '<', '>', '!', '~', ';', ' ']).next())
+        .filter(|n| !n.is_empty())
+        .map(crate::commands::venv_strays::normalize)
+        .collect()
+}
+
+/// Find package folders in the engine's venv that hold files no installed
+/// version claims, and remove those this engine installs (F44). True when
+/// something was removed: the packages have to be installed again.
+fn repair_stray_packages(slot: &crate::install_state::InstallSlot, venv: &Path) -> bool {
+    use crate::commands::venv_strays as strays;
+    let ours = requirement_names(REQUIREMENTS_TXT);
+    let mut removed_any = false;
+    for site in strays::site_packages(venv) {
+        let found = strays::find_strays(&site);
+        if found.is_empty() {
+            continue;
+        }
+        let removed = strays::remove_strays(&site, &found, &ours);
+        for stray in &found {
+            let what = if removed.contains(&stray.top) { "removed, it is installed again" } else { "left as it is, another engine installed it" };
+            slot.log(format!("{} holds files no installed version claims ({}): {what}", stray.top, stray.unclaimed.join(", ")));
+        }
+        removed_any |= !removed.is_empty();
+    }
+    removed_any
 }
 
 /// Whether the packages in the venv were installed from the requirements this
@@ -581,6 +672,13 @@ fn bring_engine_up_to_date(slot: &crate::install_state::InstallSlot) -> Result<(
     static ONE_UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
     let root = mlx_root();
+    // F44: a record that is current does not mean the packages are whole. A
+    // folder with files of another version (filelock 3.29.4 recorded, 4.3's
+    // subpackages left in it) stops every import, and pip calls it satisfied.
+    // Such a folder goes with its record, and the install below brings it back.
+    if repair_stray_packages(slot, &root.join("venv")) {
+        mark_engine_broken(&root);
+    }
     let on_disk = std::fs::read_to_string(root.join("requirements.txt")).ok();
     if engine_requirements_current(on_disk.as_deref()) {
         return Ok(());
@@ -899,8 +997,11 @@ fn run_hub_step_watched(
 // ungated, and loadable via `AutoPipelineForText2Image.from_pretrained`
 // (fp16-variant repos additionally verified to carry per-subfolder fp16
 // weights — a root-level `*_fp16.safetensors` alone does NOT load). The
-// sidecar downloads into `HF_HOME = <mlx_root>/cache`, so install and
-// runtime share one cache and "installed" == snapshot dir present.
+// sidecar downloads into `HF_HOME` from [`hf_home`] (`<models_root>/hf-home`
+// or `mlx/cache`), so install and runtime share one cache. "Installed"
+// means a snapshot that carries `model_index.json` and the weights, and
+// generate loads that snapshot directory — not the hub id — because a
+// SHA-pinned download does not write `refs/main`.
 
 #[derive(serde::Serialize, Clone)]
 pub struct ImageCatalogEntry {
@@ -939,7 +1040,7 @@ pub struct ImageCatalogEntry {
 }
 
 macro_rules! allow {
-    ($($p:expr),*) => { &["*.json", "*.txt", $($p),*] };
+    ($($p:expr),*) => { &["model_index.json", "*.json", "*.txt", $($p),*] };
 }
 
 pub const IMAGE_CATALOG: &[ImageCatalogEntry] = &[
@@ -1572,15 +1673,14 @@ fn image_catalog_lookup(id: &str) -> Option<&'static ImageCatalogEntry> {
 }
 
 /// HF hub cache dir for a repo inside our HF_HOME
-/// (`cache/hub/models--org--name`).
+/// (`<hf_home>/hub/models--org--name`).
 fn image_model_cache_dir(repo: &str) -> PathBuf {
-    mlx_root()
-        .join("cache")
+    hf_home()
         .join("hub")
         .join(format!("models--{}", repo.replace('/', "--")))
 }
 
-/// The Xet chunk cache inside our HF_HOME (`cache/xet`).
+/// The Xet chunk cache inside our HF_HOME (`<hf_home>/xet`).
 ///
 /// huggingface_hub 1.x downloads over Xet by default, and Xet does not fill
 /// `<repo>/blobs/<sha>.incomplete` the way the plain HTTP path does: the bytes
@@ -1593,15 +1693,18 @@ fn image_model_cache_dir(repo: &str) -> PathBuf {
 /// Pinned through `HF_XET_CACHE` on every command that downloads, so this path
 /// is what the library really uses and not what it happens to default to.
 fn hf_xet_cache_dir() -> PathBuf {
-    mlx_root().join("cache").join("xet")
+    hf_home().join("xet")
 }
 
 /// The snapshot directories of one repo, the revision `refs/main` points at
 /// first. A cache can hold more than one revision; the one the hub currently
 /// serves is the one an install has just written.
 fn snapshot_dirs(repo: &str) -> Vec<PathBuf> {
-    let root = image_model_cache_dir(repo);
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root.join("snapshots"))
+    snapshot_dirs_in(&image_model_cache_dir(repo))
+}
+
+fn snapshot_dirs_in(repo_cache: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo_cache.join("snapshots"))
         .into_iter()
         .flatten()
         .flatten()
@@ -1609,8 +1712,8 @@ fn snapshot_dirs(repo: &str) -> Vec<PathBuf> {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
-    if let Ok(rev) = std::fs::read_to_string(root.join("refs/main")) {
-        let head = root.join("snapshots").join(rev.trim());
+    if let Ok(rev) = std::fs::read_to_string(repo_cache.join("refs/main")) {
+        let head = repo_cache.join("snapshots").join(rev.trim());
         if let Some(at) = dirs.iter().position(|d| *d == head) {
             dirs.swap(0, at);
         }
@@ -1900,9 +2003,10 @@ fn refetch_file(
     snap: &Path,
     repair: &crate::commands::mlx_snapshot::Repair,
 ) -> Result<(), String> {
-    let cache = mlx_root().join("cache");
+    let cache = hf_home();
+    let repo_cache = image_model_cache_dir(repo);
     if repair.delete_first {
-        crate::commands::mlx_snapshot::drop_broken_file(snap, &cache, &repair.path)?;
+        crate::commands::mlx_snapshot::drop_broken_file(snap, &repo_cache, &repair.path)?;
         slot.log(format!("discarded the broken copy of {}", repair.path));
     }
     if let Some(sha) = &repair.sha256 {
@@ -1950,7 +2054,7 @@ fn refetch_file(
         let actual = crate::commands::mlx_snapshot::sha256_of(&full)
             .map_err(|e| format!("checksumming {}: {e}", repair.path))?;
         if &actual != expected {
-            let _ = crate::commands::mlx_snapshot::drop_broken_file(snap, &cache, &repair.path);
+            let _ = crate::commands::mlx_snapshot::drop_broken_file(snap, &repo_cache, &repair.path);
             return Err(format!(
                 "{} does not match the sha256 the hub lists for it and was discarded",
                 repair.path
@@ -1961,43 +2065,60 @@ fn refetch_file(
     Ok(())
 }
 
+// These pipelines accept one source image. Keep the separate Qwen 2512
+// text pipeline and any future, unverified families out of the Edit picker.
+pub(crate) fn diffusers_editable(id: &str) -> bool {
+    matches!(id,
+        "sd-turbo" | "realistic-vision-v51" | "dreamshaper-xl-turbo" | "juggernaut-xl-v9"
+        | "animagine-xl-4.0" | "realvisxl-v5" | "lustify-v7" | "cyberrealistic-pony-v13"
+        | "noobai-xl-1.1" | "wai-illustrious-v15" | "one-obsession-v17" | "nsfw-gen-v2"
+        | "flux2-klein-4b" | "chroma1-hd" | "z-image" | "z-image-turbo")
+}
+
+pub(crate) fn image_model_row(c: &ImageCatalogEntry, installed: bool) -> Value {
+    let diffusers_edits = usize::from(diffusers_editable(c.id));
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "repo": c.repo,
+        // f32→JSON goes through f64 and turns 2.6 into
+        // 2.5999999046325684, so round to the tenth the catalog means.
+        "sizeGB": (c.size_gb as f64 * 10.0).round() / 10.0,
+        "minRamGB": c.min_ram_gb,
+        "steps": c.steps,
+        "guidance": c.guidance,
+        "defaultSize": c.default_size,
+        "unfiltered": c.unfiltered,
+        "description": c.description,
+        "retired": c.retired,
+        "installed": installed,
+        // Which engine runs it. An "mflux" model brings its engine
+        // along, so the interface does not ask for the sidecar's.
+        "family": if c.mflux.is_some() { "mflux" } else { "diffusers" },
+        // How many images an edit with it takes in all. 0: it makes
+        // images from text alone, and Edit does not offer it.
+        "editImages": c.mflux.map_or(diffusers_edits, |pack| pack.edit_images()),
+        // Whether the steps and the guidance set in Create reach a
+        // run. Said for the packs of the second engine alone.
+        "userSampling": c.mflux.map(|pack| pack.user_sampling()),
+        "loras": c.mflux.map_or(diffusers_edits > 0, |pack| pack.takes_loras()),
+        // Whether it enhances pictures instead of making them. Such a
+        // model is for Enhance Image alone (`mlx_upscale`).
+        "upscaler": c.mflux.is_some_and(|pack| pack.upscales()),
+    })
+}
+
 pub fn mlx_image_models(_state: &AppState, _args: &Value) -> CmdResult {
     let out: Vec<Value> = IMAGE_CATALOG
         .iter()
         .map(|c| (c, image_model_is_installed(c)))
         .filter(|(c, installed)| !c.retired || *installed)
         .map(|(c, installed)| {
-            json!({
-                "id": c.id,
-                "name": c.name,
-                "repo": c.repo,
-                // f32→JSON goes through f64 and turns 2.6 into
-                // 2.5999999046325684, so round to the tenth the catalog means.
-                "sizeGB": (c.size_gb as f64 * 10.0).round() / 10.0,
-                "minRamGB": c.min_ram_gb,
-                "steps": c.steps,
-                "guidance": c.guidance,
-                "defaultSize": c.default_size,
-                "unfiltered": c.unfiltered,
-                "description": c.description,
-                "retired": c.retired,
-                "installed": installed,
-                // Which engine runs it. An "mflux" model brings its engine
-                // along, so the interface does not ask for the sidecar's.
-                "family": if c.mflux.is_some() { "mflux" } else { "diffusers" },
-                // How many images an edit with it takes in all. 0: it makes
-                // images from text alone, and Edit does not offer it.
-                "editImages": c.mflux.map_or(0, |pack| pack.edit_images()),
-                // Whether the steps and the guidance set in Create reach a
-                // run. Said for the packs of the second engine alone.
-                "userSampling": c.mflux.map(|pack| pack.user_sampling()),
-                // Whether a run takes the LoRA stack of Create. The second
-                // engine does, the sidecar does not.
-                "loras": c.mflux.is_some_and(|pack| pack.takes_loras()),
-                // Whether it enhances pictures instead of making them. Such a
-                // model is for Enhance Image alone (`mlx_upscale`).
-                "upscaler": c.mflux.is_some_and(|pack| pack.upscales()),
-            })
+            let mut row = image_model_row(c, installed);
+            if !installed && c.mflux.is_some_and(|pack| mflux::shared_base(c.id, pack)) {
+                row["sharedBase"] = json!(true);
+            }
+            row
         })
         // The prompt enhancers are installed in the same lane and listed in
         // the same list, with a family of their own that keeps them out of
@@ -2066,7 +2187,9 @@ fn install_image_model(
 ) -> Result<String, String> {
     let python = venv_python().to_string_lossy().to_string();
     bring_engine_up_to_date(slot)?;
-    crate::commands::video::ensure_python_module(slot, &python, "huggingface_hub", &["huggingface_hub"])?;
+    // The version the requirements pin, never whatever PyPI has today: an
+    // unpinned `--upgrade huggingface_hub` moves its dependencies too (F44).
+    crate::commands::video::ensure_python_module(slot, &python, "huggingface_hub", &[pinned_spec("huggingface_hub")])?;
     // Ask the repo what it has before pulling anything. The hand-written
     // allow patterns stay as the offline fallback and nothing more: a
     // pattern that matches no file in this particular repo is how a
@@ -2141,9 +2264,10 @@ fn install_image_model(
         r = entry.repo,
         p = patterns.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(","),
     );
+    let hub_home = hf_home();
     let mut cmd = crate::python::python_command(&python);
     cmd.args(["-c", &script])
-        .env("HF_HOME", mlx_root().join("cache"))
+        .env("HF_HOME", &hub_home)
         .env("HF_XET_CACHE", hf_xet_cache_dir());
     apply_hf_token(&mut cmd);
     crate::commands::hub_prefetch::prefetch_patterns(
@@ -2154,7 +2278,7 @@ fn install_image_model(
         crate::commands::hub_prefetch::Place::Cache(&image_model_cache_dir(entry.repo)),
         crate::commands::hub_prefetch::Meter::Watched,
     )?;
-    run_hub_step(slot, &mut cmd, &[&mlx_root().join("cache")])?;
+    run_hub_step(slot, &mut cmd, &[&hub_home])?;
     finish_image_install(slot, &python, entry, revision.as_deref(), listing.as_deref())
 }
 
@@ -2309,6 +2433,9 @@ struct GenerateArgs {
     height: Option<u32>,
     #[serde(default)]
     negative_prompt: Option<String>,
+    /// Source still for img2img / expand (diffusers fallback). Absent means text-to-image.
+    #[serde(default)]
+    image_base64: Option<String>,
     #[serde(default)]
     guidance: Option<f32>,
     /// The images of an edit as paths, the one that is edited first.
@@ -2588,14 +2715,103 @@ fn keep_sidecar_image(cancelled: bool, mut payload: Value, guidance: f32, dir: &
             Some(Err(e)) => println!("[MLX] could not persist the render ({e}), the gallery entry stays session-only"),
             None => {}
         }
-        // What the run took, for the entry in the gallery: the sidecar runs
-        // at the catalogue's guidance whatever Create's slider says.
+        // Keep the guidance actually sent to the sidecar in the gallery.
         obj.insert("guidance".into(), json!(guidance));
     }
     Ok(payload)
 }
 
-pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
+pub(crate) async fn ensure_diffusers_sidecar(
+    app: &tauri::AppHandle,
+    args: &Value,
+) -> Result<(), String> {
+    let entry = args
+        .get("model")
+        .and_then(Value::as_str)
+        .and_then(image_catalog_lookup)
+        .unwrap_or(&IMAGE_CATALOG[0]);
+    if entry.mflux.is_some() || sidecar_running() {
+        return Ok(());
+    }
+    let app_start = app.clone();
+    tokio::task::spawn_blocking(move || {
+        use tauri::Manager;
+        let st = app_start.state::<crate::state::AppState>();
+        mlx_start(st.inner(), &Value::Null)
+    })
+    .await
+    .map_err(|e| crate::commands::internal(format!("Diffusers sidecar start task failed: {e}")))??;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !sidecar_running() {
+        if let Some(why) = sidecar_failure() {
+            return Err(crate::commands::internal(why));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(crate::commands::internal(
+                "The MLX Diffusers sidecar did not become ready within 60 seconds.",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Ok(())
+}
+
+/// Called after verifying the installed snapshot. Create supplies a staged
+/// path, while the Local API already has the original base64 bytes.
+fn diffusers_body(req: &GenerateArgs, entry: &ImageCatalogEntry, staged: &std::path::Path, root: &std::path::Path) -> CmdResult {
+    use base64::Engine as _;
+    use super::mlx_loras;
+    let mut body = json!({
+        "prompt": req.prompt,
+        "negative_prompt": req.negative_prompt,
+        "steps": req.steps.unwrap_or(entry.steps),
+        "seed": req.seed,
+        "width": req.width.unwrap_or(entry.default_size),
+        "height": req.height.unwrap_or(entry.default_size),
+        "model_repo": entry.repo,
+        "dtype": entry.dtype,
+        "variant": load_variant(entry),
+        "guidance": req.guidance.unwrap_or(entry.guidance),
+        "cfg_param": entry.cfg_param,
+        "disable_safety_checker": entry.disable_safety_checker,
+        // We already own every file of this model — say so, and the load stops
+        // going to the hub. That is what makes an offline render possible.
+        "local_files_only": true,
+    });
+    let source = match &req.image_base64 {
+        Some(image) if image.trim().is_empty() => return Err("The source image is empty.".into()),
+        Some(image) => Some(image.clone()),
+        None if !req.images.is_empty() => {
+            let paths = mflux::staged_files(&req.images, staged)?;
+            let bytes = std::fs::read(&paths[0]).map_err(|e| os_error::english(&e).to_string())?;
+            if bytes.is_empty() { return Err("The source image is empty.".into()); }
+            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
+        None => None,
+    };
+    if let Some(image) = source {
+        body["image_base64"] = json!(image);
+        body["strength"] = json!(req.strength.unwrap_or(0.7));
+        if !matches!(req.width.zip(req.height), Some((w, h)) if w > 0 && h > 0) {
+            let fields = body.as_object_mut().unwrap();
+            fields.remove("width");
+            fields.remove("height");
+        }
+    }
+    if !req.loras.is_empty() {
+        if !diffusers_editable(entry.id) { return Err(format!("{} takes no LoRA.", entry.name)); }
+        let mut stack = Vec::new();
+        for lora in &req.loras {
+            mlx_loras::resolve(root, &lora.name)?;
+            stack.push(json!({"name": lora.name, "strength": mlx_loras::strength(lora.strength)}));
+        }
+        body["loras"] = Value::Array(stack);
+    }
+    Ok(body)
+}
+
+pub async fn mlx_generate(_state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
     let req: GenerateArgs = serde_json::from_value(args.clone())
         .map_err(|e| crate::commands::bad_request(e.to_string()))?;
 
@@ -2661,8 +2877,9 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         // the unload below can take seconds, and in them a Remove of the
         // pack or an image in the sidecar would have read "nothing runs".
         let _claim = mflux::claim_run(req.run.clone()).ok_or_else(|| {
-            crate::commands::bad_request("An image is already being generated on this Mac. Wait for it to finish.")
+            crate::commands::bad_request("The image worker did not release its previous process. Please retry.")
         })?;
+        ticket.check()?;
         // Both engines load into the one memory the Mac has. What the
         // sidecar holds goes first, and a sidecar that does not answer is
         // not a reason to refuse the image.
@@ -2685,12 +2902,12 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         };
         return mflux::generate(entry, pack, request).await;
     }
-    if !req.images.is_empty() {
-        // The sidecar makes images from text. Run without the image, the
-        // prompt alone made an unrelated picture and passed it off as the edit.
+    let has_source_image = !req.images.is_empty() || req.image_base64.is_some();
+    if has_source_image
+        && (!diffusers_editable(entry.id) || req.images.len() > 1 || req.mask.is_some())
+    {
         return Err(crate::commands::bad_request(format!(
-            "{} cannot edit an image. Pick Qwen-Image 2.1 for Edit.",
-            entry.name
+            "{} needs one unmasked source image for img2img. For masks or multiple images pick Qwen-Image 2.1.", entry.name
         )));
     }
     if !req.cast.is_empty() {
@@ -2701,17 +2918,9 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
             entry.name
         )));
     }
-    if !req.loras.is_empty() {
-        // The sidecar has no place for a LoRA. Run without it, the image
-        // would pass for one made with the style that was picked.
-        return Err(crate::commands::bad_request(format!(
-            "{} takes no LoRA. Turn the LoRA stack off, or pick one of the quantized MLX models.",
-            entry.name
-        )));
-    }
     if mflux::busy() {
         return Err(crate::commands::bad_request(
-            "An image is already being generated on this Mac. Wait for it to finish.",
+            "The image worker did not release its previous process. Please retry.",
         ));
     }
     // A model that was removed while its tile was still picked. Sent on, the
@@ -2732,7 +2941,10 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
     }
 
     name_installed_snapshot(entry);
+    let body = diffusers_body(&req, entry, &mflux::staged_images_dir(), &super::mlx_loras::loras_root())
+        .map_err(crate::commands::bad_request)?;
     let at_image = SidecarImage::begin(req.run.clone());
+    ticket.check()?;
     let client = reqwest::Client::builder()
         // No limit on the whole request: a big pipeline (Chroma1-HD, Qwen-Image)
         // takes minutes to page in and many more to run. The watch below ends
@@ -2741,23 +2953,6 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         .build()
         .map_err(|e| crate::commands::internal(e.to_string()))?;
 
-    let body = json!({
-        "prompt": req.prompt,
-        "negative_prompt": req.negative_prompt,
-        "steps": req.steps.unwrap_or(entry.steps),
-        "seed": req.seed,
-        "width": req.width.unwrap_or(entry.default_size),
-        "height": req.height.unwrap_or(entry.default_size),
-        "model_repo": entry.repo,
-        "dtype": entry.dtype,
-        "variant": load_variant(entry),
-        "guidance": entry.guidance,
-        "cfg_param": entry.cfg_param,
-        "disable_safety_checker": entry.disable_safety_checker,
-        // We already own every file of this model — say so, and the load stops
-        // going to the hub. That is what makes an offline render possible.
-        "local_files_only": image_model_is_installed(entry),
-    });
     let limit = sidecar_stall_limit(req.stall_timeout_secs);
     let started = std::time::Instant::now();
     let model = entry.name;
@@ -2816,21 +3011,23 @@ pub async fn mlx_generate(_state: &AppState, args: &Value) -> CmdResult {
         .json()
         .await
         .map_err(|e| crate::commands::internal(e.to_string()))?;
-    keep_sidecar_image(at_image.cancelled(), payload, entry.guidance, &images_root())
+    keep_sidecar_image(at_image.cancelled(), payload, req.guidance.unwrap_or(entry.guidance), &images_root())
 }
 
 /// "Improve my prompt" with Qwen-Image 2.1 on a Mac: rewrite a prompt with an
 /// installed prompt enhancer (`enhancer::enhance`). It takes the place of an
 /// image, so Cancel in Create ends it through `mlx_generate_cancel` by the
 /// name of its run, and the quit path ends it with an image's.
-pub async fn mlx_enhance_prompt(state: &AppState, args: &Value) -> CmdResult {
-    enhancer::enhance(state, args).await
+pub async fn mlx_enhance_prompt(state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
+    enhancer::enhance(state, args, ticket).await
 }
 
 /// Where generated stills live. Sibling of the video lane's outputs root and
-/// covered by the same read_media_file allow-list.
+/// covered by the same read_media_file allow-list. On a Mac with a storage
+/// folder, `<folder>/Gallery/images` once the stills are there or the old
+/// folder is empty (`storage::gallery_dir`).
 pub(crate) fn images_root() -> PathBuf {
-    crate::os_paths::config_root().join("images")
+    crate::commands::storage::gallery_dir("images", crate::os_paths::config_root().join("images"))
 }
 
 fn write_generated_png(dir: &Path, b64: &str) -> Result<PathBuf, String> {
@@ -2888,15 +3085,21 @@ impl SidecarSlot {
     /// Look after the child. One that has ended is reaped here, its reason is
     /// read from the log, and an engine that proved to miss a package loses
     /// its record so the setup button comes back.
+    /// A clean exit (code 0, e.g. idle exit reclaiming MPS memory) is reaped
+    /// without recording an error — the next generate starts the worker again.
     fn failure(&mut self) -> Option<String> {
         if let Some(side) = self.live.as_mut() {
             if let Ok(Some(status)) = side.child.try_wait() {
-                let said = read_log_from(&side.log, side.log_from);
-                let verdict = sidecar_failure_reason(&said, status.code());
-                if verdict.engine_damaged {
-                    mark_engine_broken(&side.engine_root);
+                if status.success() {
+                    self.failure = None;
+                } else {
+                    let said = read_log_from(&side.log, side.log_from);
+                    let verdict = sidecar_failure_reason(&said, status.code());
+                    if verdict.engine_damaged {
+                        mark_engine_broken(&side.engine_root);
+                    }
+                    self.failure = Some(verdict.message);
                 }
-                self.failure = Some(verdict.message);
                 self.live = None;
             }
         }
@@ -2909,8 +3112,23 @@ impl SidecarSlot {
     }
 
     /// End the server we started and forget how the last one ended.
+    /// Prefers a graceful interrupt so uvicorn exits cleanly without a crash
+    /// report, falling back to kill + wait so no zombie can survive.
     fn stop(&mut self) {
         if let Some(mut side) = self.live.take() {
+            if crate::process_util::interrupt(&side.child) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    if let Ok(Some(_)) = side.child.try_wait() {
+                        self.failure = None;
+                        return;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
             let _ = side.child.kill();
             let _ = side.child.wait();
         }
@@ -2919,6 +3137,33 @@ impl SidecarSlot {
 }
 
 static SIDECAR: std::sync::Mutex<SidecarSlot> = std::sync::Mutex::new(SidecarSlot::new());
+static SIDECAR_REAPER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ensure_sidecar_reaper() {
+    use std::sync::atomic::Ordering;
+    if SIDECAR_REAPER_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("lu-mlx-sidecar-reaper".into())
+        .spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if !sidecar().is_alive() {
+                SIDECAR_REAPER_ACTIVE.store(false, Ordering::Release);
+                if sidecar().is_alive()
+                    && SIDECAR_REAPER_ACTIVE
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+}
 
 fn sidecar() -> std::sync::MutexGuard<'static, SidecarSlot> {
     SIDECAR.lock().unwrap_or_else(|e| e.into_inner())
@@ -2933,6 +3178,14 @@ fn sidecar_failure() -> Option<String> {
 /// sweeps the port, so the child is waited on and not left to init.
 pub(crate) fn stop_sidecar() {
     sidecar().stop();
+}
+
+/// For Settings → Storage: whether the sidecar this process started is up.
+/// It holds `HF_HOME` from its start, so a move of the hub cache, or a
+/// models root that changes where the cache is, needs it stopped first; the
+/// next image starts it again.
+pub(crate) fn sidecar_alive() -> bool {
+    sidecar().is_alive()
 }
 
 /// End the image sidecar of THIS app that no handle reaches any more: one an
@@ -3009,7 +3262,14 @@ pub(crate) fn real_run_install_mflux_engine(state: &AppState) -> bool {
 /// How far the image is that the second engine is making: `running`, `step`
 /// and `steps`. An image of the sidecar reports its steps where its pipeline
 /// counts them (`GET /progress`); one that does not leaves `running` false.
-pub fn mlx_generate_progress(_state: &AppState, _args: &Value) -> CmdResult {
+pub fn mlx_generate_progress(_state: &AppState, args: &Value) -> CmdResult {
+    if let Some(run) = args.get("run").and_then(Value::as_str) {
+        match queue::IMAGES.position(run) {
+            Some(1) => {}
+            Some(position) => return Ok(json!({"running":false, "phase":"queued", "position":position, "step":0, "steps":0})),
+            None => return Ok(json!({"running":false, "step":0, "steps":0})),
+        }
+    }
     let engine = mflux::progress();
     if engine.get("running").and_then(Value::as_bool) == Some(true) || !sidecar_at_an_image() {
         return Ok(engine);
@@ -3033,12 +3293,20 @@ pub fn mlx_generate_progress(_state: &AppState, _args: &Value) -> CmdResult {
 /// `stopped` is false when there was no such image.
 pub fn mlx_generate_cancel(_state: &AppState, args: &Value) -> CmdResult {
     let run = args.get("run").and_then(|v| v.as_str());
-    let engine = mflux::stop_run(run);
+    let Some((_ticket, active)) = queue::IMAGES.cancel(run) else {
+        return Ok(json!({ "ok": true, "stopped": false }));
+    };
+    if !active {
+        return Ok(json!({ "ok": true, "stopped": true }));
+    }
+    // The ticket already records cancellation during setup. If a process
+    // exists, interrupt it too. Keep the ticket until /cancel returns.
+    mflux::stop_run(run);
     let sidecar = cancel_sidecar_images(run);
     if sidecar {
         let _ = sidecar_ask(MLX_PORT, "POST", "/cancel");
     }
-    Ok(json!({ "ok": true, "stopped": engine || sidecar }))
+    Ok(json!({ "ok": true, "stopped": true }))
 }
 
 #[derive(serde::Deserialize)]
@@ -3082,7 +3350,7 @@ fn upscaler_for(asked: Option<&str>) -> Result<(&'static ImageCatalogEntry, &'st
 /// larger. Answers like `mlx_generate`: `image_base64`, `width`, `height`,
 /// `steps`, `output`. Progress and Cancel are those of `mlx_generate`
 /// (`mlx_generate_progress`, `mlx_generate_cancel` with the same `run`).
-pub async fn mlx_upscale(_state: &AppState, args: &Value) -> CmdResult {
+pub async fn mlx_upscale(_state: &AppState, args: &Value, ticket: &queue::Ticket) -> CmdResult {
     let req: UpscaleArgs = serde_json::from_value(args.clone()).map_err(|e| crate::commands::bad_request(e.to_string()))?;
     let (entry, pack) = upscaler_for(req.model.as_deref()).map_err(crate::commands::bad_request)?;
     ensure_image_engine_supported()?;
@@ -3124,7 +3392,8 @@ pub async fn mlx_upscale(_state: &AppState, args: &Value) -> CmdResult {
         return Err(crate::commands::bad_request("The previous image is still finishing. Try again in a moment."));
     }
     let _claim = mflux::claim_run(req.run.clone())
-        .ok_or_else(|| crate::commands::bad_request("An image is already being generated on this Mac. Wait for it to finish."))?;
+        .ok_or_else(|| crate::commands::bad_request("The image worker did not release its previous process. Please retry."))?;
+    ticket.check()?;
     let _ = mlx_unload(_state, &Value::Null).await;
     mflux::upscale(entry, pack, input, factor, req.seed).await
 }
@@ -3288,7 +3557,8 @@ pub fn mlx_start(_state: &AppState, _args: &Value) -> CmdResult {
     server_cmd
         .arg(&server)
         .env("LU_MLX_PORT", MLX_PORT.to_string())
-        .env("HF_HOME", root.join("cache"))
+        .env("LU_MLX_LORAS", super::mlx_loras::loras_root())
+        .env("HF_HOME", hf_home())
         .env("HF_XET_CACHE", hf_xet_cache_dir())
         .stdout(stdout)
         .stderr(stderr);
@@ -3297,6 +3567,8 @@ pub fn mlx_start(_state: &AppState, _args: &Value) -> CmdResult {
         .spawn()
         .map_err(|e| crate::commands::internal(format!("spawn mlx server: {}", os_error::english(&e))))?;
     side.hold(child, log_path, log_from, root);
+    drop(side);
+    ensure_sidecar_reaper();
 
     Ok(started)
 }
@@ -3509,7 +3781,7 @@ mod tests {
         let finish = &finish[..finish.find("\npub fn ").unwrap()];
         assert_eq!(finish.matches("name_installed_main(slot, entry, &snap);").count(), 2);
         let named = body.find("    name_installed_snapshot(entry);\n").expect("the render names it");
-        let sent = body.find("\"local_files_only\": image_model_is_installed(entry)").unwrap();
+        let sent = body.find("let body = diffusers_body(&req, entry,").unwrap();
         assert!(named < sent, "the ref is written before the load is sent");
     }
 
@@ -3879,7 +4151,7 @@ mod tests {
         assert!(SERVER_PY.contains("@app.get(\"/progress\")"));
         let generate = &src[src.find("pub async fn mlx_generate(").unwrap()..];
         let generate = &generate[..generate.find("\npub(crate) fn images_root()").unwrap()];
-        assert!(generate.contains("keep_sidecar_image(at_image.cancelled(), payload, entry.guidance, &images_root())"));
+        assert!(generate.contains("keep_sidecar_image(at_image.cancelled(), payload, req.guidance.unwrap_or(entry.guidance), &images_root())"));
     }
 
     /// Fund 6: the second engine's run has its place before the sidecar is
@@ -3949,6 +4221,18 @@ mod tests {
         let p = venv_python();
         let s = p.to_string_lossy();
         assert!(s.ends_with("venv/bin/python"));
+    }
+
+    #[test]
+    fn image_model_cache_dir_uses_hf_hub_layout() {
+        // Root-independent: whether HF_HOME is the default mlx/cache or an
+        // external models_root, the repo dir always follows the hub layout.
+        let p = image_model_cache_dir("stabilityai/sd-turbo");
+        let s = p.to_string_lossy();
+        assert!(
+            s.replace('\\', "/").ends_with("hub/models--stabilityai--sd-turbo"),
+            "unexpected cache dir layout: {s}"
+        );
     }
 
     #[test]
@@ -4283,6 +4567,35 @@ mod tests {
         assert!(!slot.is_alive());
     }
 
+    /// Clean exit code 0 (such as idle MPS memory reclamation) is reaped
+    /// without recording a failure or leaving a zombie process behind.
+    #[cfg(unix)]
+    #[test]
+    fn clean_zero_exit_reaps_without_recording_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        fake_engine(temp.path(), &ENGINE_PACKAGES, true);
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        let mut slot = SidecarSlot::new();
+        slot.hold(child, temp.path().join("server.log"), 0, temp.path().to_path_buf());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slot.is_alive() {
+            assert!(std::time::Instant::now() < deadline, "clean child was never reaped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(slot.failure(), None, "exit 0 must not surface as an error");
+        assert_eq!(engine_state(temp.path()), EngineState::Ready);
+        assert!(!crate::test_support::pid_is_taken(pid), "cleanly exited child remained a zombie");
+    }
+
+    #[test]
+    fn server_py_releases_mps_and_exits_cleanly_when_idle() {
+        assert!(SERVER_PY.contains("torch.mps.synchronize()"));
+        assert!(SERVER_PY.contains("torch.mps.empty_cache()"));
+        assert!(SERVER_PY.contains("LU_MLX_IDLE_EXIT"));
+        assert!(SERVER_PY.contains("_uvicorn_server.should_exit = True"));
+    }
+
     /// Fund 8. Only this run's output counts, and each ending has its sentence.
     #[cfg(unix)]
     #[test]
@@ -4413,7 +4726,11 @@ mod tests {
         let fresh = crate::install_state::InstallSlot::default();
         assert!(fresh.try_start());
         full.args(["-c", "echo 'OSError: No space left on device' >&2; exit 1"]);
-        assert_eq!(run_hub_step(&fresh, &mut full, &[]).unwrap_err(), "The installer stopped with exit code 1.");
+        // Not a refusal: the exit sentence, and since F44 what Python said.
+        assert_eq!(
+            run_hub_step(&fresh, &mut full, &[]).unwrap_err(),
+            "The installer stopped with exit code 1. Python said: OSError: No space left on device"
+        );
     }
 
     /// Real run, 09.10.2026: a download stood at 0.0 MB/s for forty minutes
@@ -4727,14 +5044,47 @@ mod tests {
         // 0.36 floor of the first Mac build did not have. Checked against the
         // 0.38.0 that the owner's Mac runs (08.10.2026).
         assert!(
-            REQUIREMENTS_TXT.lines().any(|l| l.trim() == "diffusers==0.38.0"),
+            REQUIREMENTS_TXT.lines().any(|l| l.split_whitespace().next() == Some("diffusers==0.38.0")),
             "the diffusers pin moved; check the catalogue's pipeline classes against it"
         );
         // Every package is an exact version: an open bound installs whatever
         // was released this morning on a customer's Mac, untested.
-        for line in REQUIREMENTS_TXT.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        // Since F44 each pin carries its hashes on the lines after it.
+        for line in REQUIREMENTS_TXT.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("--hash=")) {
             assert!(line.contains("==") && !line.contains(">="), "{line} is not pinned");
         }
+    }
+
+    #[test]
+    fn diffusers_body_retains_edit_options_and_validates_staged_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let entry = image_catalog_lookup("lustify-v7").unwrap();
+        std::fs::write(dir.join("test.png"), b"abc").unwrap();
+        std::fs::write(dir.join("sky.safetensors"), b"abc").unwrap();
+        let mut req: GenerateArgs = serde_json::from_value(json!({
+            "prompt": "sky", "images": [dir.join("test.png")], "strength": 0.5, "guidance": 3.5,
+            "steps": 16, "negative_prompt": "rain", "loras": [{"name": "sky.safetensors", "strength": 0.25}]
+        })).unwrap();
+        let body = diffusers_body(&req, entry, dir, dir).unwrap();
+        assert_eq!(body["local_files_only"], true);
+        assert_eq!(body["image_base64"], "YWJj");
+        assert_eq!(body["strength"], 0.5);
+        assert_eq!(body["guidance"], 3.5);
+        assert_eq!(body["steps"], 16);
+        assert_eq!(body["negative_prompt"], "rain");
+        assert_eq!(body["loras"][0]["strength"], 0.25);
+        assert!(body.get("width").is_none() && body.get("height").is_none());
+        assert!(diffusers_body(&req, entry, &dir.join("missing"), dir).is_err());
+        req.images.clear();
+        req.image_base64 = Some("YWJj".into());
+        req.width = Some(832);
+        req.height = Some(1248);
+        let body = diffusers_body(&req, entry, dir, dir).unwrap();
+        assert_eq!(body["width"], 832);
+        assert_eq!(body["height"], 1248);
+        req.loras[0].name = "../sky.safetensors".into();
+        assert!(diffusers_body(&req, entry, dir, dir).is_err());
     }
 
     #[test]
@@ -4775,6 +5125,7 @@ mod tests {
         for c in IMAGE_CATALOG {
             assert!(c.repo.contains('/'), "{} repo must be org/name", c.id);
             assert!(!c.allow.is_empty(), "{} needs allow patterns", c.id);
+            assert!(c.allow.contains(&"model_index.json"), "{} must pull model_index.json", c.id);
             assert!(c.allow.contains(&"*.json"), "{} must pull configs", c.id);
             assert!(c.steps > 0 && c.size_gb > 0.0);
             assert!(
@@ -4792,9 +5143,89 @@ mod tests {
     }
 
     #[test]
-    fn image_cache_dir_follows_hub_layout() {
+    fn image_cache_dir_lives_under_hf_home() {
         let d = image_model_cache_dir("stabilityai/sd-turbo");
-        assert!(d.ends_with("cache/hub/models--stabilityai--sd-turbo"));
+        assert_eq!(
+            d,
+            hf_home().join("hub").join("models--stabilityai--sd-turbo")
+        );
+    }
+
+    #[test]
+    fn hf_home_follows_models_root_when_set() {
+        let rooted = hf_home_for(Some(PathBuf::from("/workspace/lu-models")));
+        assert_eq!(rooted, PathBuf::from("/workspace/lu-models/hf-home"));
+        let fallback = hf_home_for(None);
+        assert!(fallback.ends_with("mlx/cache"), "{}", fallback.display());
+    }
+
+    /// Live shape of `UnfilteredAI/NSFW-gen-v2` after a SHA-pinned download
+    /// into `models_root/hf-home`: the snapshot is complete, `model_index.json`
+    /// is there, but huggingface_hub never wrote `refs/main`. Generate used to
+    /// pass the hub id and die; it now loads the snapshot folder and records
+    /// the missing ref.
+    #[test]
+    fn a_pinned_sha_snapshot_without_refs_is_loadable_from_the_snapshot_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = "982782a450570e5f064016b404d4b7a1c19dbad5";
+        let snap = temp.path().join("snapshots").join(commit);
+        write_complete_nsfw_snapshot(&snap);
+        assert!(
+            !temp.path().join("refs/main").exists(),
+            "the pinned download does not write refs/main"
+        );
+
+        assert!(crate::commands::mlx_snapshot::audit_snapshot(&snap, None, Some("fp16")).is_complete());
+        assert!(name_main_revision(temp.path(), &snap).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("refs/main")).unwrap().trim(),
+            commit,
+            "name_main_revision writes refs/main so a hub-id load finds model_index.json"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_missing_model_index_json_is_not_complete_or_loadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let commit = "982782a450570e5f064016b404d4b7a1c19dbad5";
+        let snap = temp.path().join("snapshots").join(commit);
+        write_complete_nsfw_snapshot(&snap);
+        std::fs::remove_file(snap.join("model_index.json")).unwrap();
+        assert!(
+            !crate::commands::mlx_snapshot::audit_snapshot(&snap, None, Some("fp16")).is_complete()
+        );
+        assert!(!temp.path().join("refs/main").exists());
+    }
+
+    fn write_complete_nsfw_snapshot(snap: &Path) {
+        std::fs::create_dir_all(snap).unwrap();
+        std::fs::write(
+            snap.join("model_index.json"),
+            r#"{
+              "_class_name": "StableDiffusionXLPipeline",
+              "scheduler": ["diffusers", "EulerDiscreteScheduler"],
+              "text_encoder": ["transformers", "CLIPTextModel"],
+              "text_encoder_2": ["transformers", "CLIPTextModelWithProjection"],
+              "tokenizer": ["transformers", "CLIPTokenizer"],
+              "tokenizer_2": ["transformers", "CLIPTokenizer"],
+              "unet": ["diffusers", "UNet2DConditionModel"],
+              "vae": ["diffusers", "AutoencoderKL"]
+            }"#,
+        )
+        .unwrap();
+        for file in [
+            "unet/diffusion_pytorch_model.fp16.safetensors",
+            "vae/diffusion_pytorch_model.fp16.safetensors",
+            "text_encoder/model.safetensors",
+            "text_encoder_2/model.safetensors",
+            "tokenizer/vocab.json",
+            "tokenizer_2/vocab.json",
+            "scheduler/scheduler_config.json",
+        ] {
+            let path = snap.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"w").unwrap();
+        }
     }
 
     /// Discord (M1 Max, 3.0.10): Chroma1-HD ships its T5 tokenizer as
@@ -4805,7 +5236,7 @@ mod tests {
     /// as out of date, so the next start pulls it in.
     #[test]
     fn the_engine_pins_protobuf_for_sentencepiece_only_tokenizers() {
-        assert!(REQUIREMENTS_TXT.lines().any(|l| l.trim() == "protobuf==7.35.1"));
+        assert!(REQUIREMENTS_TXT.lines().any(|l| l.split_whitespace().next() == Some("protobuf==7.35.1")));
         let as_of_3_0_10: String = REQUIREMENTS_TXT
             .lines()
             .filter(|l| !l.trim_start().starts_with("protobuf=="))
@@ -4945,4 +5376,107 @@ mod tests {
         let _ = own.wait();
         assert!(!listening(port), "our own sidecar is still listening");
     }
+
+    /// F44: the requirements are a full lock. Every package the venv gets,
+    /// the ones pip pulls in on its own included, at one version and with the
+    /// sha256 of its files. Before, 17 names were pinned and filelock came at
+    /// whatever version PyPI had that morning.
+    #[test]
+    fn the_engine_requirements_are_a_full_lock_with_hashes() {
+        let mut names = Vec::new();
+        let mut current: Option<String> = None;
+        let mut hashes = 0usize;
+        for raw in REQUIREMENTS_TXT.lines() {
+            let line = raw.trim().trim_end_matches('\\').trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(hash) = line.strip_prefix("--hash=sha256:") {
+                assert_eq!(hash.len(), 64, "{raw}");
+                assert!(current.is_some(), "a hash without a package: {raw}");
+                hashes += 1;
+                continue;
+            }
+            if let Some(name) = current.take() {
+                assert!(hashes > 0, "{name} has no hash");
+            }
+            hashes = 0;
+            assert!(line.contains("=="), "not an exact pin: {raw}");
+            assert!(!line.contains(">=") && !line.contains("<") && !line.contains("~="), "a range: {raw}");
+            let name = line.split("==").next().unwrap().split('[').next().unwrap();
+            current = Some(crate::commands::venv_strays::normalize(name));
+            names.push(crate::commands::venv_strays::normalize(name));
+        }
+        if let Some(name) = current {
+            assert!(hashes > 0, "{name} has no hash");
+        }
+        // What huggingface_hub, torch and transformers pull in on their own.
+        for dep in ["filelock", "fsspec", "hf-xet", "tqdm", "packaging", "pyyaml", "typing-extensions", "httpx", "jinja2", "regex"] {
+            assert!(names.iter().any(|n| n == dep), "{dep} is not pinned");
+        }
+        let unique: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "a package is pinned twice");
+    }
+
+    /// The video engine installs into this very venv (`video::shared_venv_dir`).
+    /// Two lists that pin the same package at two versions make every install
+    /// of one undo the other, and an install that is cut off halfway leaves a
+    /// folder of two versions (F44).
+    #[test]
+    fn the_image_and_video_engines_pin_shared_packages_alike() {
+        let image: std::collections::HashMap<String, String> = REQUIREMENTS_TXT
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains("==") && !l.starts_with('#'))
+            .filter_map(|l| {
+                let spec = l.split_whitespace().next()?;
+                let (name, version) = spec.split_once("==")?;
+                Some((crate::commands::venv_strays::normalize(name.split('[').next()?), version.to_string()))
+            })
+            .collect();
+        let mut both = 0;
+        for spec in crate::commands::video::MLX_VIDEO_PINNED {
+            let (name, version) = spec.split_once("==").unwrap();
+            if let Some(ours) = image.get(&crate::commands::venv_strays::normalize(name)) {
+                both += 1;
+                assert_eq!(ours, version, "{name}: image engine {ours}, video engine {version}");
+            }
+        }
+        assert!(both >= 20, "only {both} shared pins compared");
+    }
+
+    /// F44 end to end on files: a venv whose filelock folder holds 4.3's
+    /// subpackages under a 3.29.4 record is repaired before the next install.
+    #[test]
+    fn a_venv_with_a_folder_of_two_versions_is_repaired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let venv = tmp.path().join("venv");
+        let site = venv.join("lib/python3.12/site-packages");
+        std::fs::create_dir_all(site.join("filelock/_soft")).unwrap();
+        std::fs::create_dir_all(site.join("filelock-3.29.4.dist-info")).unwrap();
+        for f in ["__init__.py", "_soft.py", "asyncio.py"] {
+            std::fs::write(site.join("filelock").join(f), "").unwrap();
+        }
+        std::fs::write(site.join("filelock/_soft/__init__.py"), "").unwrap();
+        std::fs::write(
+            site.join("filelock-3.29.4.dist-info/RECORD"),
+            "filelock/__init__.py,,\nfilelock/_soft.py,,\nfilelock/asyncio.py,,\n",
+        )
+        .unwrap();
+        let slot = crate::install_state::InstallSlot::default();
+        assert!(repair_stray_packages(&slot, &venv), "the mixed folder was not repaired");
+        assert!(!site.join("filelock").exists());
+        assert!(!site.join("filelock-3.29.4.dist-info").exists());
+        assert!(slot.snapshot().logs.iter().any(|l| l.contains("filelock/_soft/__init__.py")));
+        // Whole now: nothing to do the second time.
+        assert!(!repair_stray_packages(&slot, &venv));
+    }
+
+    #[test]
+    fn the_hub_client_is_installed_at_its_pinned_version() {
+        assert_eq!(pinned_spec("huggingface_hub"), "huggingface_hub==1.21.0");
+        assert!(requirement_names(REQUIREMENTS_TXT).contains("huggingface-hub"));
+        assert!(requirement_names(REQUIREMENTS_TXT).contains("uvicorn"));
+    }
 }
+

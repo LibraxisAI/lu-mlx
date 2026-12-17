@@ -212,3 +212,99 @@ describe('W69: one folder for several computers', () => {
     await waitFor(() => expect(screen.getByTestId('storage-shared-with').textContent).toBe('Also used by STUDIO (3 days ago).'))
   })
 })
+
+describe('Settings, Storage folder on macOS (mlxHere)', () => {
+  const macSys = { mount: '/', free: 60 * GB, total: 500 * GB, system: true }
+  const macExt = { mount: '/Volumes/External', free: 800 * GB, total: 2000 * GB, system: false }
+
+  it('retires the old separate-folders notice, opens places in Finder, and moves mlxModels without calling set_models_root', async () => {
+    status = {
+      root: '/Volumes/External/LU',
+      comfyHere: false,
+      comfyPath: null,
+      comfyDownloadsInModelFolder: false,
+      mlxHere: true,
+      modelsRoot: '/Volumes/External/LU/Models',
+      moving: false,
+      example: '/Volumes/Data/LU',
+      shared: false,
+      sharedWith: [],
+      places: [
+        { id: 'models', path: '/Volumes/External/LU/Models', drive: macExt },
+        { id: 'mlx:mflux', path: '/Users/tester/Library/Application Support/lu-labs/mlx/mflux', drive: macSys },
+        { id: 'mlx:mlx-video', path: '/Volumes/External/LU/Models/mlx-video', drive: macExt },
+        { id: 'mlx:loras', path: '/Volumes/External/LU/Models/loras', drive: macExt },
+        { id: 'gallery', path: '/Volumes/External/LU/Gallery', drive: macExt },
+        { id: 'runtime', path: '/Volumes/External/LU/Runtime', drive: macExt },
+      ],
+    }
+    plan = {
+      root: '/Volumes/External/LU',
+      modelsDir: '/Volumes/External/LU/Models',
+      galleryDir: '/Volumes/External/LU/Gallery',
+      runtimeDir: '/Volumes/External/LU/Runtime',
+      drive: macExt,
+      enoughSpace: true,
+      blocker: null,
+      shared: false,
+      sharedWith: [],
+      stops: ['the MLX image engine'],
+      crossBytes: 18 * GB,
+      items: [
+        {
+          id: 'mlx:mflux',
+          group: 'mlxModels',
+          from: '/Users/tester/Library/Application Support/lu-labs/mlx/mflux',
+          to: '/Volumes/External/LU/Models/mflux',
+          plan: { files: 6, bytes: 18 * GB, crossBytes: 18 * GB, sameVolume: false, conflicts: 0 },
+        },
+      ],
+    }
+    applied = {
+      root: '/Volumes/External/LU',
+      modelsDir: '/Volumes/External/LU/Models',
+      modelsRoot: '/Volumes/External/LU/Models',
+      galleryDir: '/Volumes/External/LU/Gallery',
+      runtimeDir: '/Volumes/External/LU/Runtime',
+      moved: [
+        {
+          id: 'mlx:mflux',
+          group: 'mlxModels',
+          from: '/Users/tester/Library/Application Support/lu-labs/mlx/mflux',
+          to: '/Volumes/External/LU/Models/mflux',
+          report: { movedFiles: 6, movedBytes: 18 * GB, kept: 0, failed: [], failedCount: 0, cancelled: false },
+        },
+      ],
+      runtime: [],
+      stopped: [],
+      cancelled: false,
+    }
+
+    let storageChangedEvents = 0
+    const onChanged = () => { storageChangedEvents += 1 }
+    window.addEventListener('lu-storage-changed', onChanged)
+
+    render(createElement(StorageFolderSetting))
+    await waitFor(() => expect(screen.getByTestId('storage-places')).toBeTruthy())
+    expect(screen.queryByText(/keep their own folders/)).toBeNull()
+    expect(screen.getByText('Models (LU Engine and Apple MLX)')).toBeTruthy()
+    expect(screen.getByText('Image models (Apple MLX)')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Image models (Apple MLX) in Finder' }))
+    await waitFor(() => expect(calls.find((c) => c.cmd === 'mlx_loras_open_folder')?.args).toEqual({ args: { placeId: 'mlx:mflux' } }))
+
+    fireEvent.click(screen.getByTestId('storage-check'))
+    await waitFor(() => expect(screen.getByTestId('storage-plan')).toBeTruthy())
+    expect(screen.getByLabelText('Apple MLX models and LoRAs')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('storage-move'))
+    expect(screen.getByTestId('storage-confirm').textContent).toContain('Each Apple MLX store')
+    fireEvent.click(screen.getByTestId('storage-move-now'))
+    await waitFor(() => expect(screen.getByTestId('storage-report')).toBeTruthy())
+    expect(screen.getByTestId('storage-report').textContent).toContain('Apple MLX models and LoRAs: 6 files moved (18.0 GB).')
+    expect(cmds()).not.toContain('set_models_root')
+    expect(storageChangedEvents).toBe(1)
+
+    window.removeEventListener('lu-storage-changed', onChanged)
+  })
+})

@@ -151,10 +151,11 @@ describe('the agent is told which device it stands on', () => {
 })
 
 describe('the call sites ask the capability, not the platform', () => {
-  it('useModels gates the ComfyUI probe and its retry on hasComfy', () => {
+  it('useModels skips the desktop ComfyUI probe and retry in mobile builds and on mobile devices', () => {
     const s = src('hooks/useModels.ts')
-    expect(s).toContain('if (!hasComfy()) return')
-    expect(s).toContain('const comfyOk = hasComfy() && (await checkComfyConnection())')
+    expect(s).toContain('if (MOBILE_BUILD || isMobile()) return')
+    expect(s).toContain('const desktop = !MOBILE_BUILD && !isMobile()')
+    expect(s).toContain('const comfyOk = desktop && (await checkComfyConnection())')
     expect(s).not.toMatch(/isMacOS\(\)/)
   })
 

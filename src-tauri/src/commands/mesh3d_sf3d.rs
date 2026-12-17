@@ -167,7 +167,8 @@ pub(crate) const RUNNER: &str = include_str!("../../resources/mesh3d/run_sf3d.py
 // ── Where it lives ────────────────────────────────────────────────────
 
 /// A folder of its own beside TripoSR's, with the same layout inside
-/// (`venv`, `weights`, `work`, `downloads`), so `mesh3d.rs` runs it the same way.
+/// (`venv`, `source`, `work`, `downloads`), so `mesh3d.rs` runs it the same way;
+/// its weights follow the models root (`<models>/mesh3d-sf3d`, `media_store::pick_root`).
 pub(crate) fn root() -> PathBuf {
     crate::os_paths::data_dir().join("mesh3d-sf3d")
 }

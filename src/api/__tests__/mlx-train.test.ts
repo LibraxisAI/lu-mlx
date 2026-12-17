@@ -35,7 +35,7 @@ vi.mock('../backend', async (orig) => ({
 }))
 
 import { stageTrainingImage, clearTrainingSet, startCharacterTraining, characterTrainingStatus, cancelCharacterTraining } from '../trainer'
-import { macTrainNote, macTrainRunStatus, type MacTrainProgress } from '../mlx-train'
+import { macTrainMissing, macTrainNote, macTrainRunStatus, stageMacTrainPhoto, type MacTrainProgress } from '../mlx-train'
 
 const progress = (extra: Partial<MacTrainProgress>): MacTrainProgress => ({
   job: 'j', status: 'running', phase: 'Training', percent: 40, step: 120, steps: 400, trigger: 'luxfox',
@@ -58,10 +58,15 @@ describe('a character run on a Mac', () => {
     expect(io.backend).toHaveLength(0)
     expect(io.media.map((c) => c.cmd)).toEqual(['mlx_train_clear', 'mlx_train_stage', 'mlx_train_start', 'mlx_train_cancel'])
     expect(io.media[0].args).toEqual({ set: 'luxfox' })
-    expect(io.media[1].args).toEqual({ set: 'luxfox', data: btoa('\x89PNG'), caption: 'luxfox, a photo of luxfox' })
+    expect(io.media[1].args).toEqual({ set: 'luxfox', data: btoa('\x89PNG'), caption: 'luxfox, a photo of luxfox', name: 'a.png' })
     expect(io.media[2].args).toMatchObject({ set: 'luxfox', trigger: 'luxfox', steps: 400 })
     // Stop reaches the run that was started, by its name.
     expect(io.media[3].args?.run).toBe(io.media[2].args?.run)
+  })
+
+  it('omits name when stageMacTrainPhoto is called without a filename', async () => {
+    await stageMacTrainPhoto('luxfox', [137, 80, 78, 71], 'luxfox, a photo of luxfox')
+    expect(io.media[0].args).toEqual({ set: 'luxfox', data: btoa('\x89PNG'), caption: 'luxfox, a photo of luxfox' })
   })
 
   it('reads its progress in the shape of the Windows trainer, with the reason of a failure as the phase', async () => {
@@ -80,9 +85,20 @@ describe('a character run on a Mac', () => {
     expect(atob(data).charCodeAt(99_999)).toBe(99_999 % 256)
   })
 
-  it('says the adapter download only while the adapter is missing', () => {
+  it('says the adapter download only while the adapter is missing, and never for Qwen-Image 2.1', () => {
     expect(macTrainNote('Quick, 400 steps', { adapterReady: false, adapterBytes: 340_194_488 })).toContain('downloads a 340 MB training adapter')
     expect(macTrainNote('Quick, 400 steps', { adapterReady: true, adapterBytes: 340_194_488 })).not.toContain('adapter')
+    expect(macTrainNote('Standard, 1200 steps', { adapterReady: false, adapterBytes: 340_194_488 }, 'character', 'qwenimage21')).not.toContain('adapter')
+  })
+
+  it('reports base-specific missing pack sentences for Qwen-Image 2.1 vs Z-Image', () => {
+    expect(macTrainMissing({ engineReady: true, base: 'qwen-image-2.1-8bit' }, 'qwenimage21')).toBeNull()
+    expect(macTrainMissing({ engineReady: true, base: null, baseMissing: 'Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Install it in the Model Manager first.' }, 'qwenimage21'))
+      .toBe('Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Install it in the Model Manager first.')
+    expect(macTrainMissing({ engineReady: true, base: null }, 'qwenimage21'))
+      .toContain('needs Qwen-Image 2.1 (8-bit or 4-bit)')
+    expect(macTrainMissing({ engineReady: true, base: null }, 'zimage'))
+      .toBe('Training on this Mac needs Z-Image Turbo, about 6 GB. The standard setup does not install it.')
   })
 })
 

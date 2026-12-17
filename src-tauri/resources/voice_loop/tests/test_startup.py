@@ -77,7 +77,7 @@ def test_missing_model_is_named(tmp_path):
     assert result.returncode == 3
     fatal = events(result.stdout)[-1]
     assert fatal["code"] == "model_missing"
-    assert fatal["message"].startswith("Voice model file is missing: stt/faster-whisper-base.en/")
+    assert fatal["message"].startswith("Voice model file is missing: stt/faster-whisper-base/")
     assert fatal["message"] in result.stderr
 
 

@@ -59,6 +59,8 @@ export interface StageGateInput {
   modelsLoaded: boolean
   /** Wie viele Modelle diese Spur tatsaechlich anbieten kann. */
   laneModelCount: number
+  /** ComfyUI answered — a Mac with a connected instance is a Comfy host too. */
+  comfyRunning?: boolean
   /** This host answers from MLX: `mlxMissing === null` means "not read yet". */
   mlxHost?: boolean
   /** The model list failed for good: no answer is coming, so nothing waits. */
@@ -87,21 +89,22 @@ export function stageShowsSetupCard(i: StageGateInput): boolean {
  */
 export function stageSetupAnswer(i: StageGateInput): StageAnswer {
   if (i.backend !== 'local' || !i.requiresModels) return 'ready'
-  if (i.mlxHost && i.mlxMissing === null) return 'unknown'
+  if (i.mlxHost && i.mlxMissing === null && !i.comfyRunning) return 'unknown'
+  const mlxOnly = !!i.mlxMissing && !i.comfyRunning
   // Die Videospur zaehlt auch auf dem Mac ueber die Spur und nicht ueber die
   // rohe Liste: ein Mac, dessen einziges Videomodell ein Startbild braucht
   // (Wan 2.2 I2V), hat fuer Text zu Video keines, und die Spur stand sonst
   // leer da, ohne Karte und mit einer Auswahl ohne Eintrag.
   const macMissing =
-    i.backend === 'local' && !!i.mlxMissing &&
-    (i.requiresModels === 'image' ? i.mlxMissing.image
-      : i.requiresModels === 'video' ? i.mlxMissing.video || (i.modelsLoaded && i.laneModelCount === 0)
+    i.backend === 'local' && mlxOnly &&
+    (i.requiresModels === 'image' ? i.mlxMissing!.image
+      : i.requiresModels === 'video' ? i.mlxMissing!.video || (i.modelsLoaded && i.laneModelCount === 0)
         // Motion Control (3.0.8): the tab is there while an LTX-2.3 pack is,
         // and its list stays empty until the LoRA is installed.
         : i.requiresModels === 'motion' ? i.modelsLoaded && i.laneModelCount === 0
           : false)
   if (macMissing) return 'setup'
-  if (i.mlxMissing !== null) {
+  if (i.mlxMissing !== null && !i.comfyRunning) {
     // A Mac with neither image nor video never sets modelsLoaded.
     const listed = i.modelsLoaded || (i.mlxMissing.image && i.mlxMissing.video)
     return !listed && (i.requiresModels === 'video' || i.requiresModels === 'motion') ? 'unknown' : 'ready'

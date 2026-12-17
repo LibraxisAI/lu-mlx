@@ -248,6 +248,22 @@ pub fn webview_dirs(home: &Path, identifier: &str) -> Vec<PathBuf> {
     out
 }
 
+/// The upstream Locally Uncensored profile beside the macOS fork's own:
+/// `(data dir, config dir, display dir)` under Application Support. The fork
+/// renamed its folders (`app_identity`), so `os_paths` no longer names these,
+/// yet an installed upstream app (or an earlier fork build) keeps its store
+/// backup with provider keys and tokens there. A fenced command must not read
+/// or change them any more than the fork's own. On a Mac data_local_dir,
+/// data_dir and config_dir are all Application Support, so the siblings of
+/// `data_dir()` are the upstream folders.
+#[cfg(target_os = "macos")]
+fn upstream_profile_dirs() -> (PathBuf, PathBuf, PathBuf) {
+    use crate::app_identity::{UPSTREAM_APP_CONFIG_DIR, UPSTREAM_APP_DIR, UPSTREAM_APP_DISPLAY_DIR};
+    let data = crate::os_paths::data_dir();
+    let support = data.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    (support.join(UPSTREAM_APP_DIR), support.join(UPSTREAM_APP_CONFIG_DIR), support.join(UPSTREAM_APP_DISPLAY_DIR))
+}
+
 pub(crate) fn lu_secret_dirs() -> Vec<PathBuf> {
     let data = crate::os_paths::data_dir();
     let mut out = vec![
@@ -256,6 +272,13 @@ pub(crate) fn lu_secret_dirs() -> Vec<PathBuf> {
         data.join("secrets.json"),
     ];
     out.extend(APP_DIRS.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned());
+    #[cfg(target_os = "macos")]
+    {
+        let (upstream, _, _) = upstream_profile_dirs();
+        out.push(upstream.join("stores"));
+        out.push(upstream.join("secrets.json"));
+        out.extend(webview_dirs(&crate::os_paths::home(), crate::app_identity::UPSTREAM_BUNDLE_ID));
+    }
     out
 }
 
@@ -265,6 +288,11 @@ pub(crate) fn lu_no_write_dirs() -> Vec<PathBuf> {
         crate::os_paths::config_root(),
         crate::os_paths::app_config_dir(),
     ];
+    #[cfg(target_os = "macos")]
+    {
+        let (data, config, display) = upstream_profile_dirs();
+        out.extend([data, config, display]);
+    }
     // The folder under the app's display name: the built-in engine's models
     // live in it. With `~/.local/share` as the workspace a command could
     // replace a model file (second Linux run, 27.11.2026).
@@ -1120,6 +1148,31 @@ mod tests {
         let ws = a.iter().position(|x| x == "/Users/u/agent-workspace/chat1").unwrap();
         let ssh = a.iter().position(|x| x == "/Users/u/.ssh").unwrap();
         assert!(ws < ssh, "later mounts cover earlier ones");
+    }
+
+    /// macOS product fork: the upstream profile beside ours keeps its store
+    /// backup (provider keys, tokens) and WebKit storage. The fence closes it
+    /// like the fork's own, and nothing in it is writable.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_fence_closes_the_upstream_profile_beside_the_fork() {
+        let data = crate::os_paths::data_dir();
+        let support = data.parent().unwrap();
+        let upstream = support.join(crate::app_identity::UPSTREAM_APP_DIR);
+        assert_ne!(upstream, data, "the fork must not resolve to the upstream folder");
+        let secrets = lu_secret_dirs();
+        assert!(secrets.contains(&upstream.join("stores")), "{secrets:?}");
+        assert!(secrets.contains(&upstream.join("secrets.json")), "{secrets:?}");
+        let webkit = crate::os_paths::home().join("Library/WebKit").join(crate::app_identity::UPSTREAM_BUNDLE_ID);
+        assert!(secrets.contains(&webkit), "{secrets:?}");
+        let no_write = lu_no_write_dirs();
+        for dir in [
+            upstream,
+            support.join(crate::app_identity::UPSTREAM_APP_CONFIG_DIR),
+            support.join(crate::app_identity::UPSTREAM_APP_DISPLAY_DIR),
+        ] {
+            assert!(no_write.contains(&dir), "{} is writable: {no_write:?}", dir.display());
+        }
     }
 
     #[test]

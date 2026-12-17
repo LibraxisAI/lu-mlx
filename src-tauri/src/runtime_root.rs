@@ -49,6 +49,8 @@ const HISTORY_LEN: usize = 8;
 pub enum Kind {
     /// The voice engine: its Python, venv and models (`voice_loop`).
     Voice,
+    /// Parakeet dictation: native NeMo-Speech.cpp runtime and 0.6B v3 GGUF (`commands::parakeet`).
+    Parakeet,
     /// LU's own Python for the engines, ComfyUI and the trainer
     /// (`private_python`).
     Python,
@@ -57,13 +59,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Voice, Kind::Python, Kind::PiperVoices];
+    pub const ALL: [Kind; 4] = [Kind::Voice, Kind::Parakeet, Kind::Python, Kind::PiperVoices];
 
     /// The folder name below a root. The same names the defaults have, so a
     /// move is a copy of one folder each.
     pub fn sub(self) -> &'static str {
         match self {
             Kind::Voice => "voice",
+            Kind::Parakeet => "parakeet",
             Kind::Python => "python",
             Kind::PiperVoices => "piper_voices",
         }
@@ -78,6 +81,11 @@ impl Kind {
                     || dir.join("venv").join("pyvenv.cfg").is_file()
                     || dir.join("python").is_dir()
                     || dir.join("models").is_dir()
+            }
+            Kind::Parakeet => {
+                dir.join("installed.json").is_file()
+                    || dir.join("models").is_dir()
+                    || dir.join("runtime").is_dir()
             }
             Kind::Python => dir.join(crate::private_python::COMPLETE_MARKER).is_file(),
             Kind::PiperVoices => std::fs::read_dir(dir)
@@ -114,7 +122,7 @@ impl Defaults {
 
     fn of(&self, kind: Kind) -> Option<PathBuf> {
         match kind {
-            Kind::Voice | Kind::Python => Some(self.data_dir.join(kind.sub())),
+            Kind::Voice | Kind::Parakeet | Kind::Python => Some(self.data_dir.join(kind.sub())),
             Kind::PiperVoices => self.app_data_dir.as_ref().map(|d| d.join(kind.sub())),
         }
     }
@@ -338,6 +346,7 @@ fn probe_writable(dir: &Path) -> Result<(), String> {
 pub fn describe(kind: Kind) -> &'static str {
     match kind {
         Kind::Voice => "voice engine",
+        Kind::Parakeet => "Parakeet dictation",
         Kind::Python => "own Python",
         Kind::PiperVoices => "read-aloud voices",
     }
@@ -739,9 +748,12 @@ mod tests {
 
         // Nothing installed anywhere: the new folder.
         assert_eq!(current(Kind::Voice, &roots, &d), Some(chosen.join("voice")));
+        assert_eq!(current(Kind::Parakeet, &roots, &d), Some(chosen.join("parakeet")));
         // Installed at the old default: still used from there.
         voice_install(&d.data_dir.join("voice"));
         assert_eq!(current(Kind::Voice, &roots, &d), Some(d.data_dir.join("voice")));
+        write(&d.data_dir.join("parakeet").join("installed.json"), "{}");
+        assert_eq!(current(Kind::Parakeet, &roots, &d), Some(d.data_dir.join("parakeet")));
         write(&d.app_data_dir.as_ref().unwrap().join("piper_voices").join("en_US-lessac-medium.onnx"), "x");
         assert_eq!(current(Kind::PiperVoices, &roots, &d), Some(d.app_data_dir.clone().unwrap().join("piper_voices")));
         // The Python is only an install with its marker.
@@ -786,8 +798,13 @@ mod tests {
         assert!(owned_below(&Roots::default()).is_empty(), "the defaults are closed as the app data folder already");
         let (a, b) = (PathBuf::from("/d/LU Runtime"), PathBuf::from("/e/old"));
         let owned = owned_below(&Roots { chosen: Some(a.clone()), history: vec![b.clone()] });
-        assert_eq!(owned.len(), 6);
-        assert!(owned.contains(&a.join("voice")) && owned.contains(&a.join("python")) && owned.contains(&a.join("piper_voices")));
+        assert_eq!(owned.len(), 8);
+        assert!(
+            owned.contains(&a.join("voice"))
+                && owned.contains(&a.join("parakeet"))
+                && owned.contains(&a.join("python"))
+                && owned.contains(&a.join("piper_voices"))
+        );
         assert!(owned.contains(&b.join("python")));
         assert!(!owned.contains(&a), "the chosen folder itself stays the user's");
     }

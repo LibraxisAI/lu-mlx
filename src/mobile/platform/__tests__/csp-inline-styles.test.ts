@@ -60,7 +60,7 @@ describe('inline styles stay allowed', () => {
   })
 
   it('every policy allows them in so many words, and nothing in the configuration writes a nonce or a hash there', () => {
-    expect(policies.map((p) => p.name).sort()).toEqual(['tauri.conf.json', 'tauri.ios.conf.json'])
+    expect(policies.map((p) => p.name).sort()).toEqual(['tauri.conf.json', 'tauri.ios.conf.json', 'tauri.macos.conf.json'])
     for (const { name, security } of policies) {
       const style = directives(security!.csp!)['style-src']
       expect(style, name).toEqual(["'self'", "'unsafe-inline'"])

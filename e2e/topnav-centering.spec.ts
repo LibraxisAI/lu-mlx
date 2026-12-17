@@ -153,6 +153,24 @@ async function seedStaleAndUpdate(page: Page, model: string, latestVersion: stri
   }, { model, latestVersion })
 }
 
+// b3329156 keeps the upstream updater on Windows (the default mock below)
+// and Linux. A Mac with the same persisted offer must never show the badge.
+test('macOS ignores an upstream update while keeping the stale model chip', async ({ page }) => {
+  await page.addInitScript(tauriMockInit, {
+    assistantReply: DEFAULT_ASSISTANT_REPLY,
+    modelName: DEFAULT_MODEL_NAME,
+    ollamaModels: [DEFAULT_MODEL_NAME],
+    platform: 'mac' as const,
+    invokeOverrides: { probe_first_launch_import: { available: false } },
+  })
+  await seedOnboardingDone(page)
+  await seedStaleAndUpdate(page, DEFAULT_MODEL_NAME, '3.1.8')
+  await page.goto('/')
+  await expect(page.getByText('stale', { exact: true })).toBeVisible()
+  await expect(page.getByTitle(/Update available/i)).toHaveCount(0)
+  await expect(page.getByText('Update to v3.1.8')).toHaveCount(0)
+})
+
 const COLLISION_WIDTHS = [1024, 1100, 1280]
 
 for (const width of COLLISION_WIDTHS) {

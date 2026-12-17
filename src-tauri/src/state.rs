@@ -175,12 +175,20 @@ impl Default for InstallState {
     }
 }
 
+/// Default ComfyUI port: ComfyUI's own 8188 on every OS. On macOS LU only
+/// connects (spawn is refused, `comfy_supported_here`); a ComfyUI on another
+/// port is set in Settings (`set_comfyui_port`), never baked in as a default
+/// for one machine.
+pub(crate) fn default_comfy_port() -> u16 {
+    8188
+}
+
 /// Read persisted ComfyUI port + host from `os_paths::app_config_json()`
 /// (Windows: `%APPDATA%\\<APP_CONFIG_DIR>\\config.json`).
-/// Returns (port, host) with sensible defaults (8188, "localhost") on any error.
+/// Returns (port, host) with sensible defaults (platform port, "localhost") on any error.
 /// Called at startup so user-configured values survive app restarts.
 pub(crate) fn load_comfy_config_values() -> (u16, String) {
-    let mut port = 8188u16;
+    let mut port = default_comfy_port();
     let mut host = "localhost".to_string();
 
     {
@@ -361,6 +369,15 @@ pub struct AppState {
     /// (`save_cloud_file_dialog`), fired by `cancel_cloud_file`. Its own
     /// instance for the same reason as the two above.
     pub cloud_file_tokens: crate::cancel_registry::CancelRegistry,
+    /// One token per running `responses_stream` (the native Responses API
+    /// transport), fired by `responses_cancel`. Its own instance for the same
+    /// reason as the registries above: a stream id of one command can never
+    /// cancel a request of another.
+    pub responses_tokens: crate::cancel_registry::CancelRegistry,
+    /// The cached Responses API WebSockets, one per endpoint, key and chat
+    /// session, with the `previous_response_id` chain that lives on each, and
+    /// the endpoints known to refuse the upgrade (commands/responses.rs).
+    pub responses_sessions: Arc<crate::commands::responses::ResponsesSessionRegistry>,
     pub install_status: Arc<Mutex<InstallState>>,
     /// Cancel flag for the ComfyUI installer (Bug #1 v2.4.3).
     /// `install_comfyui` polls this between steps; setting it from
@@ -505,7 +522,7 @@ impl AppState {
         // 3.1.0: the GPU picks of the last session, so the boot starts of
         // ComfyUI and Ollama apply them (commands/gpu_roles.rs).
         let (initial_gpu_selection, initial_gpu_roles) = crate::commands::gpu_roles::load_persisted_picks();
-        if initial_port != 8188 {
+        if initial_port != default_comfy_port() {
             println!("[ComfyUI] Loaded persisted port: {}", initial_port);
         }
         if initial_host != "localhost" {
@@ -542,6 +559,8 @@ impl AppState {
             stream_tokens: crate::cancel_registry::CancelRegistry::new(),
             call_tokens: crate::cancel_registry::CancelRegistry::new(),
             cloud_file_tokens: crate::cancel_registry::CancelRegistry::new(),
+            responses_tokens: crate::cancel_registry::CancelRegistry::new(),
+            responses_sessions: Arc::new(crate::commands::responses::ResponsesSessionRegistry::new()),
             install_status: Arc::new(Mutex::new(InstallState::default())),
             comfyui_install_cancel: Arc::new(AtomicBool::new(false)),
             ollama_install: Arc::new(Mutex::new(InstallState::default())),
@@ -879,6 +898,11 @@ mod shutdown_tests {
     // Unix behaviour is unchanged; before, both were spelled out here in Unix
     // terms only, which is what switched this test off on Windows.
     use crate::test_support::{is_alive as alive, sleeper as sleeper_cmd};
+
+    #[test]
+    fn default_comfy_port_is_comfyuis_own_8188_everywhere() {
+        assert_eq!(super::default_comfy_port(), 8188);
+    }
 
     /// A live child that outlives the test unless something kills it.
     fn sleeper() -> std::process::Child {

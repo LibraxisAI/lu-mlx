@@ -2795,7 +2795,14 @@ async function evictBody(options: EvictOptions = {}): Promise<RenderEviction> {
   // memory has landed, so ComfyUI does not start loading into a card the
   // chat model is still leaving. Best effort, a failed call never blocks a
   // render.
-  await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
+  const roomReply = await makeRoom({ comfyui: options.comfyui === true, lmstudio: true })
+  // The Rust offloader reads /api/ps immediately before eviction and returns
+  // the exact names it removed. Treat that as the authoritative fallback when
+  // the frontend's earlier /api/ps probe raced or failed — otherwise the model
+  // is gone but the restore haul forgets what to reload.
+  if (!result.ollamaModel && roomReply?.ollamaModels?.length) {
+    result.ollamaModel = roomReply.ollamaModels[0]
+  }
 
   // Merge an inherited haul: it describes models that are STILL evicted from
   // an earlier render whose restore never ran. Fresh captures win on
@@ -2929,7 +2936,9 @@ async function restoreParked(): Promise<void> {
     }
     if (todo.ollamaModel) {
       try {
-        await loadModel(todo.ollamaModel)
+        const numCtx = useSettingsStore.getState().settings.contextWindowOverride
+        if (numCtx > 0) await loadModel(todo.ollamaModel, numCtx)
+        else await loadModel(todo.ollamaModel)
       } catch (e) {
         // No ComfyUI-restart recovery here on purpose: on the Create tab the
         // user's next step is usually another render, so stopping ComfyUI to

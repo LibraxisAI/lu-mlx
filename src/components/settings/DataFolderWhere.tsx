@@ -7,6 +7,11 @@
 // ~/Library/Application Support/lu-labs. So on a Mac the sentence names that
 // folder, and takes the path from the app itself instead of from this file.
 //
+// macOS is the product fork (oh-my-lu): its folders are `oh-my-lu` and
+// `Oh My LU` (`app_identity.rs`, the `target_os = "macos"` constants), so the
+// Mac fallback and the chat models folder carry those names. Linux and
+// Windows keep the upstream names.
+//
 // 3.0.7: the Windows sentence was wrong as well. `os_paths::data_dir()` is
 // `data_local_dir()`, so on Windows the folder is %LOCALAPPDATA%\lu-labs, and
 // on Linux ~/.local/share/lu-labs. What does sit under %APPDATA%\Locally
@@ -18,10 +23,10 @@ import { useEffect, useState } from 'react'
 import { backendCall, isLinux, isMacOS, isTauri } from '../../api/backend'
 
 /** Shown until the app has answered, and where it cannot be asked (browser). */
-export const MAC_DATA_FOLDER_FALLBACK = '~/Library/Application Support/lu-labs'
+export const MAC_DATA_FOLDER_FALLBACK = '~/Library/Application Support/oh-my-lu'
 
 /** The folder of the engine's chat models on a Mac, beside the data folder. */
-export const MAC_CHAT_MODELS_FOLDER = 'Locally Uncensored/models'
+export const MAC_CHAT_MODELS_FOLDER = 'Oh My LU/models'
 
 /** The data folder on Windows: `data_local_dir()` joined with the app dir. */
 export const WINDOWS_DATA_FOLDER = '%LOCALAPPDATA%\\lu-labs'

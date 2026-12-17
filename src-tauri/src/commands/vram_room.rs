@@ -96,6 +96,8 @@ pub(crate) struct NotFreed {
 pub(crate) struct Room {
     pub freed: Vec<Holder>,
     pub not_freed: Vec<NotFreed>,
+    /// Exact Ollama model names unloaded by this call (for frontend restore fallback).
+    pub ollama_models: Vec<String>,
     /// The card before anyone was asked, when it could be measured.
     pub before: Option<VramReading>,
     /// The card once the releases have landed.
@@ -116,6 +118,7 @@ impl Room {
         let mib = |r: &Option<VramReading>| r.as_ref().filter(|r| r.free).map(|r| r.bytes / MIB);
         serde_json::json!({
             "offloaded": self.freed.iter().map(|h| h.key()).collect::<Vec<_>>(),
+            "ollama_models": self.ollama_models,
             "notOurs": self.not_freed.iter().map(|n| serde_json::json!({
                 "backend": n.holder.key(),
                 "target": n.target,
@@ -248,6 +251,10 @@ pub(crate) fn unified_now() -> Option<VramReading> {
 pub(crate) trait Machine {
     /// Ask one holder to let go.
     fn release(&mut self, holder: Holder) -> VramRelease;
+    /// Authoritative Ollama model names unloaded during `release(Holder::Ollama)`.
+    fn take_ollama_models(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     fn read(&mut self) -> Option<VramReading>;
     fn wait(&mut self);
 }
@@ -267,6 +274,7 @@ pub(crate) fn make_room_on(machine: &mut impl Machine, leave: &[Holder]) -> Room
             VramRelease::NotResponsible { target, why } => room.not_freed.push(NotFreed { holder, target, why }),
         }
     }
+    room.ollama_models = machine.take_ollama_models();
     // Nothing was freed: the first reading still stands, and nobody waits.
     room.after = if room.freed.is_empty() {
         before
@@ -281,6 +289,7 @@ pub(crate) fn make_room_on(machine: &mut impl Machine, leave: &[Holder]) -> Room
 
 struct ThisMachine<'a> {
     state: &'a AppState,
+    ollama_models: Vec<String>,
 }
 
 impl Machine for ThisMachine<'_> {
@@ -296,10 +305,18 @@ impl Machine for ThisMachine<'_> {
             },
             Holder::Engine => gone(crate::commands::engine::stop_engine_on_request(self.state)),
             Holder::Embed => gone(crate::commands::engine::stop_embed_locked(self.state)),
-            Holder::Ollama => crate::commands::process::offload_ollama_loaded_models(self.state),
+            Holder::Ollama => {
+                let (rel, names) = crate::commands::process::offload_ollama_loaded_models_named(self.state);
+                self.ollama_models = names;
+                rel
+            }
             Holder::LmStudio => crate::commands::install::lmstudio_release_all(),
             Holder::Comfyui => crate::commands::process::free_comfyui_memory(self.state),
         }
+    }
+
+    fn take_ollama_models(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ollama_models)
     }
 
     fn read(&mut self) -> Option<VramReading> {
@@ -313,7 +330,7 @@ impl Machine for ThisMachine<'_> {
 
 /// `make_room_on` this machine. Blocking: call it from a blocking task.
 pub(crate) fn make_room(state: &AppState, leave: &[Holder]) -> Room {
-    let room = make_room_on(&mut ThisMachine { state }, leave);
+    let room = make_room_on(&mut ThisMachine { state, ollama_models: Vec::new() }, leave);
     tracing::info!(
         target: "engine",
         left = ?leave.iter().map(|h| h.key()).collect::<Vec<_>>(),

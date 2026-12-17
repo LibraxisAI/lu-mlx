@@ -12,6 +12,8 @@ repo — unified memory can't hold two big pipelines at once.
 """
 
 import base64
+from contextlib import contextmanager
+from pathlib import Path
 import gc
 import inspect
 import io
@@ -50,6 +52,8 @@ except ImportError as exc:
 # bridge uses for the "is the MLX server up?" probe in mlx_status.
 _pipe = None
 _pipe_repo = None
+_mps_touched = False
+_uvicorn_server = None
 # One lock guards every pipeline mutation (load / release / generate) so the
 # idle-unload thread can't free the model out from under an in-flight request,
 # and two concurrent requests can't both trigger a load.
@@ -119,7 +123,11 @@ def _takes_step_callback(pipe) -> bool:
 # A resident image pipeline pins multiple GB of unified memory. On a local
 # machine that must not linger forever after the user walks away, so a
 # background thread releases it once idle. 0 disables (set via env for tests).
+# PyTorch MPS also retains tens of GB of IOAccelerator graphics allocations
+# even after `torch.mps.empty_cache()`, so once idle with MPS touched the
+# worker exits cleanly (code 0) and is restarted on demand by `ensure_diffusers_sidecar`.
 IDLE_UNLOAD_SECONDS = int(os.environ.get("LU_MLX_IDLE_UNLOAD_SECONDS", "600"))
+IDLE_EXIT_AFTER_UNLOAD = os.environ.get("LU_MLX_IDLE_EXIT", "1") != "0"
 
 
 def _release_pipe():
@@ -131,20 +139,39 @@ def _release_pipe():
 
         _pipe = None
         _pipe_repo = None
+        if torch.backends.mps.is_available():
+            try:
+                torch.mps.synchronize()
+            except Exception as exc:
+                print(f"[mlx] mps.synchronize failed: {exc}", file=sys.stderr, flush=True)
         gc.collect()
         if torch.backends.mps.is_available():
             torch.mps.empty_cache()
+            gc.collect()
 
 
 def _idle_unload_loop():
     """Free the resident pipeline after IDLE_UNLOAD_SECONDS of no requests.
-    Keeps the server itself up (fast to reload), just drops the weights."""
+    When PyTorch MPS was touched, exit cleanly once idle so macOS reclaims
+    IOAccelerator graphics memory that empty_cache() leaves mapped."""
     while True:
         time.sleep(30)
-        if IDLE_UNLOAD_SECONDS <= 0 or _pipe is None:
+        if IDLE_UNLOAD_SECONDS <= 0:
             continue
-        if time.monotonic() - _last_activity >= IDLE_UNLOAD_SECONDS:
+        with _active_lock:
+            busy = _active > 0
+        if busy or time.monotonic() - _last_activity < IDLE_UNLOAD_SECONDS:
+            continue
+        if _pipe is not None:
             _release_pipe()
+        if IDLE_EXIT_AFTER_UNLOAD and _mps_touched:
+            with _pipe_lock:
+                with _active_lock:
+                    still_idle = _active == 0
+                if still_idle and _pipe is None and time.monotonic() - _last_activity >= IDLE_UNLOAD_SECONDS:
+                    if _uvicorn_server is not None:
+                        _uvicorn_server.should_exit = True
+                    return
 
 
 def _ensure_pipe(
@@ -154,7 +181,7 @@ def _ensure_pipe(
     disable_safety_checker: bool,
     local_files_only: bool = False,
 ):
-    global _pipe, _pipe_repo
+    global _pipe, _pipe_repo, _mps_touched
     # Caller already holds _pipe_lock.
     if _pipe is not None and _pipe_repo == repo:
         return _pipe
@@ -164,6 +191,8 @@ def _ensure_pipe(
     from diffusers import AutoPipelineForText2Image
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
+    if device == "mps":
+        _mps_touched = True
     torch_dtype = torch.float32
     if device == "mps":
         torch_dtype = torch.bfloat16 if dtype == "bfloat16" else torch.float16
@@ -187,6 +216,12 @@ def _ensure_pipe(
     # No attention/VAE slicing here: on torch 2.12 + MPS it corrupts the
     # forward pass into all-NaN latents (verified live — plain runs are
     # clean, sliced runs decode to black frames).
+    #
+    # `repo` is either a hub id or an absolute snapshot directory. The bridge
+    # passes the snapshot path once the install is on disk, because a
+    # SHA-pinned huggingface_hub download does not write refs/main and
+    # from_pretrained("org/name", local_files_only=True) then cannot find
+    # model_index.json even though the snapshot sitting next door has it.
     _pipe = _without_checker(AutoPipelineForText2Image.from_pretrained(repo, **kwargs).to(device))
     _pipe_repo = repo
     return _pipe
@@ -210,12 +245,18 @@ def _without_checker(pipe):
 app = FastAPI(title="LU MLX server")
 
 
+class Adapter(BaseModel):
+    name: str
+    strength: float = 1.0
+
+
 class GenerateRequest(BaseModel):
     prompt: str
     steps: int = 4
     seed: Optional[int] = None
-    width: int = 512
-    height: int = 512
+    width: Optional[int] = None
+    height: Optional[int] = None
+    loras: tuple[Adapter, ...] = ()
     negative_prompt: Optional[str] = None
     # Model config resolved by the bridge catalog. Defaults keep the
     # historical sd-turbo behaviour for old callers.
@@ -227,6 +268,107 @@ class GenerateRequest(BaseModel):
     disable_safety_checker: bool = False
     # Set by the bridge when it has verified the model is fully on disk.
     local_files_only: bool = False
+    # Img2img / expand. Absent means text-to-image. strength is Comfy's denoise:
+    # 0 keeps the source, 1 ignores it.
+    image_base64: Optional[str] = None
+    strength: float = 0.7
+
+
+def _edit_image(req):
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(base64.b64decode(req.image_base64, validate=True))) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+    # Only a complete, positive pair requests a different shape. Bound the
+    # longest edge before rounding, so phone photos do not exhaust the GPU.
+    w, h = image.size
+    if (req.width or 0) > 0 and (req.height or 0) > 0:
+        w, h = req.width, req.height
+    scale = min(1, 2048 / max(w, h))
+    size = tuple(max(16, round(side * scale / 16) * 16) for side in (w, h))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+@contextmanager
+def _adapters(pipe, stack):
+    if not stack:
+        yield
+        return
+    # The HTTP port also accepts direct requests. Never let a request name a
+    # hub repository, pickle, or file outside the root the bridge selected.
+    root = Path(os.environ["LU_MLX_LORAS"]).resolve(strict=True)
+    names, weights = [], []
+    try:
+        for index, adapter in enumerate(stack):
+            path = (root / adapter.name).resolve(strict=True)
+            if not path.is_relative_to(root) or path.suffix.lower() != ".safetensors" or not path.is_file():
+                raise ValueError("Invalid local LoRA")
+            name = f"lu_{index}"
+            from safetensors.torch import load_file
+            pipe.load_lora_weights(load_file(str(path)), adapter_name=name)
+            names.append(name)
+            weights.append(adapter.strength)
+        pipe.set_adapters(names, adapter_weights=weights)
+        yield
+    finally:
+        # A partial load or cancellation must never affect the next request.
+        try:
+            pipe.unload_lora_weights()
+        except Exception:
+            _release_pipe()
+            raise
+
+
+def _klein_denoise(pipe, init, kwargs, strength):
+    # Klein accepts a reference image but has no strength argument. Start
+    # from the source latent at the first *shifted* flow-matching sigma, then
+    # let the pipeline denoise on the same shortened schedule.
+    from diffusers.pipelines.flux2.pipeline_flux2_klein import compute_empirical_mu
+    from diffusers.utils.torch_utils import randn_tensor
+    import torch
+
+    generator = kwargs["generator"]
+    with torch.no_grad():
+        pixels = pipe.image_processor.preprocess(init, height=init.height, width=init.width)
+        latent = pipe._encode_vae_image(pixels.to(pipe._execution_device, pipe.vae.dtype), generator)
+        steps = kwargs["num_inference_steps"]
+        sigmas = [strength * (steps - i) / steps for i in range(steps)]
+        mu = compute_empirical_mu(image_seq_len=latent.shape[-2] * latent.shape[-1], num_steps=steps)
+        pipe.scheduler.set_timesteps(sigmas=sigmas, mu=mu)
+        sigma = float(pipe.scheduler.sigmas[0])
+        noise = randn_tensor(latent.shape, generator=generator, device=latent.device, dtype=latent.dtype)
+        kwargs.update(sigmas=sigmas, latents=(1 - sigma) * latent + sigma * noise)
+
+
+def _run_edit(pipe, req, kwargs):
+    from diffusers import AutoPipelineForImage2Image
+
+    init = _edit_image(req)
+    if not 0 <= req.strength <= 1 or req.steps < 1:
+        raise ValueError("Edits need strength in [0, 1] and at least one step")
+    if req.strength == 0:
+        return init
+    # Chroma has a dedicated img2img pipeline outside the 0.38 auto map.
+    if type(pipe).__name__ == "ChromaPipeline":
+        from diffusers import ChromaImg2ImgPipeline
+        edit = ChromaImg2ImgPipeline.from_pipe(pipe)
+    elif type(pipe).__name__ == "Flux2KleinPipeline":
+        edit = pipe
+        kwargs.pop("negative_prompt", None)  # distilled Klein has no negative text input
+        if req.strength < 1:
+            _klein_denoise(pipe, init, kwargs, req.strength)
+    else:
+        edit = AutoPipelineForImage2Image.from_pipe(pipe)
+    params = inspect.signature(edit.__call__).parameters
+    for side in ("width", "height"):
+        if side in params:
+            kwargs[side] = getattr(init, side)
+        else:
+            kwargs.pop(side, None)
+    if edit is not pipe:
+        # SD truncates steps * strength. Avoid a zero-length schedule.
+        kwargs["strength"] = max(req.strength, 1 / req.steps)
+    return edit(image=init, **kwargs).images[0]
 
 
 @app.get("/health")
@@ -238,6 +380,7 @@ def health():
         "model_repo": _pipe_repo,
         "idle_seconds": idle,
         "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
+        "mps_allocated": _mps_touched,
     }
 
 
@@ -326,8 +469,8 @@ def _generate(req: GenerateRequest):
         gen_kwargs = {
             "prompt": req.prompt,
             "num_inference_steps": req.steps,
-            "width": req.width,
-            "height": req.height,
+            "width": req.width or 512,
+            "height": req.height or 512,
             "generator": generator,
             # Turbo/distilled models want 0.0 here; regular models their CFG.
             # Qwen-Image reads "true_cfg_scale" instead of "guidance_scale".
@@ -344,7 +487,11 @@ def _generate(req: GenerateRequest):
         if _cancel.is_set():
             raise _cancelled_answer()
         try:
-            result = pipe(**gen_kwargs)
+            with _adapters(pipe, req.loras):
+                if req.image_base64 is not None:
+                    img = _run_edit(pipe, req, gen_kwargs)
+                else:
+                    img = pipe(**gen_kwargs).images[0]
         except _Cancelled:
             raise _cancelled_answer() from None
         except Exception as exc:
@@ -355,13 +502,12 @@ def _generate(req: GenerateRequest):
             _last_activity = time.monotonic()
 
     _note_progress(phase="saving")
-    img = result.images[0]
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return {
         "image_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
-        "width": req.width,
-        "height": req.height,
+        "width": img.width,
+        "height": img.height,
         "steps": req.steps,
         "model_repo": req.model_repo,
     }
@@ -380,9 +526,11 @@ if __name__ == "__main__":
         _fatal(f"port {port} is already in use", 3)
     finally:
         probe.close()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    _uvicorn_server = uvicorn.Server(config)
     threading.Thread(target=_idle_unload_loop, daemon=True).start()
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+        _uvicorn_server.run()
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:  # noqa: BLE001 - the last word before the process ends

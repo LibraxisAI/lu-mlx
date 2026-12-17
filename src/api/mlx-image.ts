@@ -11,6 +11,8 @@
  */
 import { hasMlx } from '../lib/capabilities'
 import { invokeMedia } from './mlx-invoke'
+import { blobFromUrl } from '../lib/render/data-url'
+import { MLX_MODEL_PREFIX, isMlxImageModel } from '../lib/mlx-model-name'
 import { siGbToBytes } from '../lib/formatters'
 import type { ClassifiedModel } from './comfyui'
 import { MFLUX_FAMILY, imageModelBringsItsEngine, isMlxEnhancer } from '../lib/image-engines'
@@ -61,6 +63,8 @@ export interface MlxImageModel {
   /** No longer offered. Listed only because it is still installed here. */
   retired?: boolean
   installed: boolean
+  /** Runnable from Turbo’s shared weights, without a separate installation claim. */
+  sharedBase?: boolean
   /** The engine that runs it: 'diffusers' is the sidecar, 'mflux' the second
    *  engine, which such a model brings along (lib/image-engines). */
   family?: string
@@ -70,8 +74,7 @@ export interface MlxImageModel {
    *  the packs of the second engine alone: false means the pack runs at its
    *  own count (a distilled model, or one with a Turbo adapter). */
   userSampling?: boolean | null
-  /** Whether a run takes the LoRA stack of Create. True for the packs of the
-   *  second engine, false for the sidecar's models. */
+  /** Whether a run takes the LoRA stack of Create. */
   loras?: boolean
   /** Set for a Qwen-Image 2.1 prompt enhancer (family 'enhancer'): what it
    *  rewrites. It makes no images and is offered by "Improve my prompt". */
@@ -100,6 +103,8 @@ export interface MlxGenerateArgs {
   width?: number
   height?: number
   negativePrompt?: string
+  /** Source still for img2img / expand. Omit for text-to-image. */
+  imageBase64?: string
   /** Create's CFG scale. Reaches the models that take it (Qwen-Image 2.1). */
   guidance?: number
   /** The images of an edit as staged paths (loadImageRef), the edited one first. */
@@ -109,13 +114,14 @@ export interface MlxGenerateArgs {
   /** An edit's mask as a staged path, painted over the first image: white
    *  is painted from the prompt, black stays. Grey keeps a share of both. */
   mask?: string
-  /** How far an edit starts from noise, in (0, 1]. 1 or absent: from noise. */
+  /** How far an edit starts from noise, in (0, 1]. 1 or absent: from noise.
+   *  For diffusers img2img fallback (`imageBase64`), defaults to 0.7. */
   strength?: number
   /** The name of this run. Cancel carries the same one and ends this run
    *  and no other. `generateMlxImageDataUrl` gives every run its own. */
   run?: string
   /** The LoRA stack: files of the Mac's LoRA folder (api/mlx-loras) by name,
-   *  in the order they were picked. Reaches the second engine alone. */
+   *  in the order they were picked. */
   loras?: { name: string; strength: number }[]
   /** C55: two or three characters in one picture, each with its LoRA, the
    *  prompt of its area and its share of the width (api/character-regions
@@ -160,11 +166,16 @@ export async function mlxGenerate(args: MlxGenerateArgs): Promise<MlxGenerateRes
   if (args.width != null) body.width = args.width
   if (args.height != null) body.height = args.height
   if (args.negativePrompt) body.negative_prompt = args.negativePrompt
+  if (args.imageBase64) {
+    body.image_base64 = args.imageBase64
+    body.strength = args.strength ?? 0.7
+  } else if (args.strength != null && (args.strength < 1 || args.images?.length && !args.resolution)) {
+    body.strength = args.strength
+  }
   if (args.guidance != null) body.guidance = args.guidance
   if (args.images?.length) body.images = args.images
   if (args.resolution != null) body.resolution = args.resolution
   if (args.mask) body.mask = args.mask
-  if (args.strength != null && args.strength < 1) body.strength = args.strength
   if (args.run) body.run = args.run
   if (args.loras?.length) body.loras = args.loras.map((l) => ({ name: l.name, strength: l.strength }))
   if (args.cast?.length) body.cast = args.cast.map((c) => ({ name: c.name, strength: c.strength, prompt: c.prompt, x0: c.x0, x1: c.x1 }))
@@ -176,8 +187,8 @@ export async function mlxGenerate(args: MlxGenerateArgs): Promise<MlxGenerateRes
 
 /** How far the image is that the second engine or the sidecar is making.
  *  `running` is false for a sidecar pipeline that counts no steps. */
-export async function mlxGenerateProgress(): Promise<{ running: boolean; step: number; steps: number }> {
-  return invokeMedia('mlx_generate_progress')
+export async function mlxGenerateProgress(run?: string): Promise<{ running: boolean; step: number; steps: number; phase?: string; position?: number }> {
+  return invokeMedia('mlx_generate_progress', run ? { run } : undefined)
 }
 
 /** End the image that is being made. The second engine's process is ended,
@@ -196,7 +207,7 @@ export async function listMlxImageModels(): Promise<MlxImageModel[]> {
   mfluxPacks = new Map(
     catalog.filter((m) => m.family === MFLUX_FAMILY).map((m) => [m.id, { userSampling: m.userSampling === true }]),
   )
-  catalogueIds = new Set(catalog.map((m) => m.id))
+  catalogue = new Map(catalog.map((m) => [m.id, m]))
   return catalog.map((m) => ({ ...m, sizeBytes: siGbToBytes(m.sizeGB) }))
 }
 
@@ -204,7 +215,7 @@ export async function listMlxImageModels(): Promise<MlxImageModel[]> {
  *  whether Create's steps and guidance reach it. Null until the catalogue was
  *  read once. */
 let mfluxPacks: Map<string, { userSampling: boolean }> | null = null
-let catalogueIds: Set<string> = new Set()
+let catalogue = new Map<string, MlxImageModel>()
 
 /** The pack of the second engine behind this catalogue id, null for a model
  *  of the sidecar. */
@@ -212,7 +223,7 @@ async function mfluxPack(id: string | undefined): Promise<{ userSampling: boolea
   if (!id) return null
   // Read again for an id the last reading did not have: a model installed
   // since then must not pass for one of the sidecar.
-  if (!mfluxPacks || !catalogueIds.has(id)) await listMlxImageModels().catch(() => null)
+  if (!mfluxPacks || !catalogue.has(id)) await listMlxImageModels().catch(() => null)
   return mfluxPacks?.get(id) ?? null
 }
 
@@ -322,6 +333,25 @@ export async function cutOutOnMac(imagePath: string): Promise<MlxImage> {
   }
 }
 
+/** The name the gallery gives the local object-removal tool on a Mac. */
+export const MAC_ERASE_TOOL = 'LaMa'
+
+/** Erase Object on a Mac: LaMa removes the masked area of the staged image
+ *  at `imagePath` using the staged mask at `maskPath` (commands/mlx_erase.rs). */
+export async function eraseOnMac(imagePath: string, maskPath: string, featherPx?: number): Promise<MlxImage> {
+  const made = await invokeMedia<MlxGenerateResult>('mlx_erase', {
+    image: imagePath,
+    mask: maskPath,
+    ...(featherPx != null ? { featherPx } : {}),
+  })
+  return {
+    dataUrl: `data:image/png;base64,${made.image_base64}`,
+    width: made.width,
+    height: made.height,
+    localPath: made.output,
+  }
+}
+
 /** Whether Enhance Image has a local lane on this Mac: an upscaler of the
  *  catalogue is installed (commands/mlx.rs `upscaler`). */
 export function mlxUpscalerInstalled(catalog: readonly Pick<MlxImageModel, 'upscaler' | 'installed'>[]): boolean {
@@ -340,6 +370,8 @@ export const MAC_UPSCALE_TOOL = 'SeedVR2 3B'
 export interface MlxGenerateWatch {
   /** Called about once a second with the step the engine has finished. */
   onStep?: (step: number, steps: number) => void
+  /** Null when the job has reached the front and is loading. */
+  onQueue?: (position: number | null) => void
   /** Aborting it ends the engine's process (Cancel in Create). */
   signal?: AbortSignal
 }
@@ -353,21 +385,48 @@ function nameRun(): string {
 
 /** Run `job` while reporting its steps and listening for Cancel. `run` is
  *  the name the job's request carries. */
-async function watched<T>(run: string, job: () => Promise<T>, { onStep, signal }: MlxGenerateWatch): Promise<T> {
+async function watched<T>(run: string, job: () => Promise<T>, { onStep, onQueue, signal }: MlxGenerateWatch): Promise<T> {
   // The request may not have arrived at the moment Cancel is pressed, so the
   // stop is asked for again until the run has ended. It names its run: by
   // the time a repeated one arrives, the next image may be the one running.
   const stop = () => { void cancelMlxGenerate(run).catch(() => null) }
   if (signal?.aborted) throw new Error('The image was cancelled before it started.')
   signal?.addEventListener('abort', stop)
+  let finished = false
+  let polling = false
+  let queued = false
+  const showQueue = (position: number) => {
+    if (finished || signal?.aborted) return
+    queued = true
+    onQueue?.(position)
+  }
+  // The event gives immediate feedback. Polling by run recovers missed
+  // events and never borrows another client's steps.
+  const listener = onQueue ? import('@tauri-apps/api/event').then(({ listen }) =>
+    listen<{ run: string; phase: string; position: number }>('mlx-image-progress', ({ payload }) => {
+      if (payload.run === run && payload.phase === 'queued') showQueue(payload.position)
+    }),
+  ).catch(() => undefined) : undefined
   const poll = setInterval(() => {
     if (signal?.aborted) { stop(); return }
-    if (!onStep) return
-    void mlxGenerateProgress().then((p) => { if (p.running && p.steps > 0) onStep(p.step, p.steps) }).catch(() => null)
+    if (polling || (!onStep && !onQueue)) return
+    polling = true
+    void mlxGenerateProgress(run).then((p) => {
+      if (finished || signal?.aborted) return
+      if (p.phase === 'queued' && p.position) {
+        showQueue(p.position)
+        return
+      }
+      if (queued) onQueue?.(null)
+      queued = false
+      if (p.running && p.steps > 0) onStep?.(p.step, p.steps)
+    }).catch(() => null).finally(() => { polling = false })
   }, 1000)
   try {
     return await job()
   } finally {
+    finished = true
+    void listener?.then((off) => off?.()).catch(() => null)
     clearInterval(poll)
     signal?.removeEventListener('abort', stop)
   }
@@ -428,13 +487,19 @@ export async function generateMlxImageDataUrl(
       guidance: made.guidance ?? undefined,
     }
   }
-  // The sidecar makes images from text at the catalogue's guidance. An edit
-  // never reaches it: Rust refuses one, and it is not sent a field it drops.
-  // It has no place for a LoRA either, and Create offers it no stack.
+  // Keep the sidecar's text defaults. In Edit the bridge reads the first
+  // staged source and forwards denoise strength, even for a full-strength edit.
+  const editing = !!(args.images?.length || args.imageBase64)
+  const model = catalogue.get(args.model ?? '')
   // C71: Rust ends it only when it stops moving for this long, the same Image
   // timeout ComfyUI renders go by (Settings).
   const stallTimeoutSecs = Math.round(renderStallLimitMs('image', useSettingsStore.getState().settings) / 1000)
-  const plain = { ...args, guidance: undefined, resolution: undefined, mask: undefined, strength: undefined, loras: undefined, run, stallTimeoutSecs }
+  const plain = {
+    ...args, resolution: undefined, run, stallTimeoutSecs,
+    guidance: editing ? args.guidance : undefined,
+    strength: editing ? args.strength : undefined,
+    loras: model?.loras ? args.loras : undefined,
+  }
   if (status.broken) {
     throw new Error('The image engine is incomplete. Set it up again in the Model Manager.')
   }
@@ -443,10 +508,8 @@ export async function generateMlxImageDataUrl(
       'The local image engine is not set up on this Mac yet (a one-time setup of the on-device image models is needed before local generation works).',
     )
   }
-  if (!status.running) {
-    await mlxStart()
-    await waitForMlxRunning()
-  }
+  // The shared Rust worker starts Diffusers after admission. Starting it
+  // here would bypass the queue (and Cancel) during a cold launch.
   // Cancel reaches the sidecar as well: it stops between two steps, and what
   // a request still brings back after that is dropped by Rust.
   const once = () => watched(run, () => mlxGenerate(plain), watch)
@@ -467,7 +530,6 @@ export async function generateMlxImageDataUrl(
     width: result.width,
     height: result.height,
     localPath: result.output,
-    // What the run took: the sidecar runs at the catalogue's guidance.
     steps: result.steps,
     guidance: result.guidance ?? undefined,
   }
@@ -478,7 +540,7 @@ export function isMlxImageHost(): boolean {
   return hasMlx()
 }
 
-export const MLX_MODEL_PREFIX = 'MLX '
+export { MLX_MODEL_PREFIX, isMlxImageModel }
 export const MLX_IMAGE_MODEL_NAME = 'MLX SD-Turbo'
 
 export function mlxDisplayName(m: Pick<MlxImageModel, 'name'>): string {
@@ -529,7 +591,7 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
   return catalog
     // An enhancer and an upscaler make no picture from a prompt: no picker
     // lists them (Enhance Image has its own, mlxUpscalerInstalled).
-    .filter((m) => m.installed && !isMlxEnhancer(m) && m.upscaler !== true)
+    .filter((m) => (m.installed || m.sharedBase) && !isMlxEnhancer(m) && m.upscaler !== true)
     .map((m) => {
       mlxIdByDisplayName.set(mlxDisplayName(m), m.id)
       return {
@@ -543,16 +605,60 @@ export function buildMlxImageModels(catalog: MlxImageModel[]): ClassifiedModel[]
         // Only what the backend says takes a stack gets one in Create.
         ...(m.loras === true ? { mlxLoras: true } : {}),
         // 3.1.4: a FLUX.2 Klein character runs on the Klein pack, a Krea 2
-        // character on the Krea 2 Turbo pack.
+        // character on the Krea 2 Turbo pack, and a Qwen-Image 2.1 character
+        // on the 2.1 packs (never Qwen-Image 2512).
         ...(m.id.startsWith('flux2') ? { loraFamily: 'flux2' as const } : {}),
         ...(m.id.startsWith('krea-2') ? { loraFamily: 'krea2' as const } : {}),
+        ...(m.id.startsWith('qwen-image-2.1') ? { loraFamily: 'qwenimage' as const } : {}),
       } satisfies ClassifiedModel
     })
 }
 
-/** True when the given model name is a synthetic MLX image model. */
-export function isMlxImageModel(name: string | null | undefined): boolean {
-  return !!name && name.startsWith(MLX_MODEL_PREFIX)
+export type LocalImageDispatch =
+  | { lane: 'mlx'; model: string }
+  | { lane: 'comfy'; model: string }
+  | { lane: 'blocked'; reason: string }
+
+/**
+ * Where a local image run goes. The model name that comes back is the name
+ * that went in — an MLX id is never rewritten to a Comfy checkpoint, and a
+ * Comfy checkpoint is never rewritten to an MLX id.
+ *
+ * Text-to-image and img2img/expand (the Edit intent, including a prompt whose
+ * filename prefix is "expand") of an MLX model stay on the MLX lane. Other
+ * Comfy-only intents cannot use that id; that is a refusal, not a silent
+ * substitution of the first real checkpoint.
+ */
+export function routeLocalImageRun(opts: {
+  isMlxHost: boolean
+  intent: string
+  model: string
+}): LocalImageDispatch {
+  if (isMlxImageModel(opts.model)) {
+    if (opts.isMlxHost && (opts.intent === 'image' || opts.intent === 'edit')) {
+      return { lane: 'mlx', model: opts.model }
+    }
+    return {
+      lane: 'blocked',
+      reason: `"${opts.model}" runs on Apple MLX. It is not a ComfyUI checkpoint.`,
+    }
+  }
+  return { lane: 'comfy', model: opts.model }
+}
+
+/** Raw base64 (no data: prefix) of a blob: or data: image the stage is holding. */
+export async function imageUrlToBase64(url: string): Promise<string> {
+  if (url.startsWith('data:')) {
+    const comma = url.indexOf(',')
+    return comma >= 0 ? url.slice(comma + 1) : ''
+  }
+  const bytes = new Uint8Array(await (await blobFromUrl(url)).arrayBuffer())
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
 }
 
 /** Merge synthetic MLX models into ComfyUI image models — MLX first, dedup by name. */

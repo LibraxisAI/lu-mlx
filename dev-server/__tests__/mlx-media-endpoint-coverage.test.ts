@@ -171,9 +171,11 @@ describe('endpointMap covers every backendCall/invokeMedia site the frontend can
     // api/comfyui.ts) sits behind isTauri() and keeps the name-based answer
     // everywhere else, so there is no dev route to add.
     'sniff_model_files',
-    // Gallery delete to the Recycle Bin (lib/gallery-trash.ts), behind
-    // isTauri(): the browser build has no filesystem to clean.
+    // Gallery delete / offline read inside ComfyUI's output folder
+    // (lib/gallery-trash.ts, galleryUrl.ts), behind isTauri(): the browser
+    // build has no filesystem to read or clean.
     'trash_comfy_output',
+    'read_comfy_output',
     // Starts the app again after the updater plugin has installed (GitHub
     // discussion 150, stores/updateStore.ts). Only reachable with an Update
     // handle from the plugin, which the dev server never hands out.

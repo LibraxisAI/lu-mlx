@@ -153,7 +153,9 @@ export function GeneratingView() {
             No preview picture for this run. ComfyUI sends one from its December 2025 versions on, and not for every model. The video shows here when it is done.
           </p>
         )}
-        <p className="t-body text-gray-300 tracking-wide">{progressText || 'Generating…'}</p>
+        <p role="status" className={progressPhase === 'queued'
+          ? 'rounded-full bg-lu-accent/10 px-3 py-1 t-small text-lu-accent'
+          : 't-body text-gray-300 tracking-wide'}>{progressText || 'Generating…'}</p>
         {isLoading && !isMlxImageHost() && <ColdLoadLine />}
         {scenes && <SceneProgress />}
         {progress > 0 && !scenes && (
@@ -239,9 +241,9 @@ export function ResultView({ item, onFullscreen, onShowPrompt, onSendToEditor, o
           <div className="w-[420px] max-w-full flex flex-col items-center gap-3 p-6 rounded-[var(--radius-panel)] border border-white/[0.06] bg-white/[0.02]">
             <AudioLines size={26} className="text-gray-400" strokeWidth={ICON_STROKE_MARK} />
             <p className="t-body text-gray-400 text-center line-clamp-2">{galleryLabel(item)}</p>
-            <audio src={url} controls onError={onError} className="w-full" onLoadedData={() => markGalleryItemAvailable(item)} />
+            {url ? <audio src={url} controls onError={onError} className="w-full" onLoadedData={() => markGalleryItemAvailable(item)} /> : null}
           </div>
-        ) : inPlayer ? (
+        ) : !url ? null : inPlayer ? (
           <video
             src={url}
             controls={playerHasControls(!!item.unavailable)}

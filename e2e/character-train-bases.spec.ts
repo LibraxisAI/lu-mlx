@@ -185,11 +185,14 @@ async function bootMac(page: Page, memoryGb: number) {
       const inner = (args?.args ?? {}) as Record<string, unknown>
       if (command === 'mlx_train_status') {
         const base = String(inner.trainBase ?? 'zimage')
-        const refusal = base === 'qwenimage21'
-          ? "Qwen-Image 2.1 cannot be trained on a Mac: the Mac's image engine (mflux 0.22) has no trainer for it."
+        const refusal = (base === 'qwenimage21' && memoryGb < 48)
+          ? `Qwen-Image 2.1 trains on a Mac with 48 GB of memory or more. This Mac has ${memoryGb} GB.`
+          : (base === 'krea2' && memoryGb < 48)
+          ? `Krea 2 trains on a Mac with 48 GB of memory or more. This Mac has ${memoryGb} GB.`
           : base === 'ideogram4' ? "Ideogram 4 cannot be trained on a Mac: the Mac's image engine has no trainer for it." : null
         return Promise.resolve({
-          engineReady: true, base: 'z-image-turbo-4bit', adapterReady: true, adapterBytes: 340_194_488, minRamGB: 24, memoryRefusal: null, running: false,
+          engineReady: true, base: base === 'qwenimage21' ? 'qwen-image-2.1-8bit' : 'z-image-turbo-4bit',
+          adapterReady: true, adapterBytes: 340_194_488, minRamGB: 24, qwen21MinRamGB: 48, memoryRefusal: null, running: false,
           trainBase: base, trainBaseRefusal: refusal,
           fetchedBase: base === 'flux2klein' ? { label: 'FLUX.2 Klein base 4B', ready: false, bytes: 15_964_212_614 } : null,
         })
@@ -210,7 +213,7 @@ async function bootMac(page: Page, memoryGb: number) {
   await page.getByRole('button', { name: /^Create$/ }).click()
 }
 
-test('a Mac with 32 GB greys Krea 2 and says from how much memory it trains', async ({ page }) => {
+test('a Mac with 32 GB greys Krea 2 and Qwen-Image 2.1 and says from how much memory they train', async ({ page }) => {
   await bootMac(page, 32)
   await openCharacterTraining(page)
   await openTrainMore(page)
@@ -219,9 +222,13 @@ test('a Mac with 32 GB greys Krea 2 and says from how much memory it trains', as
   await expect(krea).toBeDisabled()
   await expect(krea).toContainText('Needs a Mac with 48 GB')
   await expect(krea).toHaveAttribute('title', 'Krea 2 trains on a Mac with 48 GB of memory or more. This Mac has 32 GB.')
+  const qwen = page.getByRole('option', { name: /Qwen-Image 2\.1/ })
+  await expect(qwen).toBeDisabled()
+  await expect(qwen).toContainText('Needs a Mac with 48 GB')
+  await expect(qwen).toHaveAttribute('title', 'Qwen-Image 2.1 trains on a Mac with 48 GB of memory or more. This Mac has 32 GB.')
 })
 
-test('a Mac with 48 GB offers Krea 2 with its license and counts a fetched base in bytes with speed and time left, then the steps', async ({ page }) => {
+test('a Mac with 48 GB offers Krea 2 and Qwen-Image 2.1 with their licenses and counts a fetched base in bytes with speed and time left, then the steps', async ({ page }) => {
   test.setTimeout(90_000)
   await bootMac(page, 48)
   await openCharacterTraining(page)
@@ -232,8 +239,8 @@ test('a Mac with 48 GB offers Krea 2 with its license and counts a fetched base 
   await expect(krea).toBeEnabled()
   await expect(krea).toContainText('Krea 2 Community License')
   await expect(page.getByRole('option', { name: /FLUX\.2 Klein/ })).toBeEnabled()
-  await expect(page.getByRole('option', { name: /Qwen-Image 2\.1/ })).toBeDisabled()
-  await expect(page.getByRole('option', { name: /Qwen-Image 2\.1/ })).toContainText('No Mac trainer')
+  await expect(page.getByRole('option', { name: /Qwen-Image 2\.1/ })).toBeEnabled()
+  await expect(page.getByRole('option', { name: /Qwen-Image 2\.1/ })).toContainText('Qwen Research License')
   await expect(page.getByRole('option', { name: /Ideogram 4/ })).toBeDisabled()
   await shoot(page, 'mac-offen')
   await page.getByRole('option', { name: /FLUX\.2 Klein/ }).click()

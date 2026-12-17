@@ -16,7 +16,7 @@ import { DEFAULT_SETTINGS } from '../../../lib/constants'
 import { sectionsFor, type SettingsSectionFlags } from '../settings-nav'
 
 const flagsOff: SettingsSectionFlags = {
-  gpuPicker: false, builtinExpert: false, comfyui: false, agentMode: false, agentWorkflows: false,
+  gpuPicker: false, builtinExpert: false, comfyui: false, mlxMedia: false, agentMode: false, agentWorkflows: false,
   mediaTimeouts: false, chatTimeout: false, watchers: false,
 }
 

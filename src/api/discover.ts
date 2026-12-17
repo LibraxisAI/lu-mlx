@@ -21,6 +21,7 @@ import { extractGgufQuant, hfUrlToTreePath, parseHfUrl } from '../lib/hf-to-prov
 import { IMAGE_PART } from './image-parts'
 import { kimiK3CatalogEntries } from './kimi-k3-catalog'
 import { INKLING_USAGE_POLICY, inklingCatalogEntries } from './inkling-catalog'
+import { qwen4CatalogEntries, qwen4UncensoredCatalogEntries } from './qwen4-catalog'
 import { imagePartFileName, isUpstreamImagePart, pickUpstreamImagePart } from '../lib/image-part'
 import { shardSetGap, type ShardGap } from '../lib/gguf-shards'
 import {
@@ -644,8 +645,44 @@ export interface CustomNodeInstallOptions {
    * download has no such surface and asks for it here.
    */
   restart?: boolean
+  /**
+   * A deliberate click (Create's install card, a bundle the user started).
+   * Clears the one-failure latch so a ComfyUI that was absent and is now
+   * running can be installed into. Automatic callers leave this false: a
+   * missing ComfyUI stays quiet, and a real failure is logged once.
+   */
+  force?: boolean
   /** Progress text for a caller that has somewhere to put it. */
   onProgress?: (message: string) => void
+}
+
+/**
+ * Whether a custom-node install has a ComfyUI to land in.
+ *
+ * `running` means something is already serving the configured port (on a
+ * Mac: the user's own ComfyUI) even when LU never recorded the install folder. That is not
+ * "absent" — the folder is recovered from the listener. Absent is neither
+ * answering nor found. A status we could not read is `install`: guessing
+ * "missing" is how a live server was skipped.
+ */
+export type ComfyNodeInstallGate = 'install' | 'quiet'
+
+export function comfyNodeInstallGate(
+  status: { running?: boolean; found?: boolean } | null | undefined,
+): ComfyNodeInstallGate {
+  if (!status) return 'install'
+  if (status.running === true || status.found === true) return 'install'
+  if (status.running === false && status.found === false) return 'quiet'
+  return 'install'
+}
+
+/** Name → the error already logged this boot. A second automatic call
+ *  rethrows it without another install and without another console line. */
+const nodeInstallFailure = new Map<string, string>()
+
+/** Test seam. The latch is process-wide on purpose. */
+export function __resetCustomNodeInstallLatchForTests(): void {
+  nodeInstallFailure.clear()
 }
 
 /**
@@ -675,6 +712,30 @@ export interface CustomNodeInstallOptions {
  * answer. The restart is when the truth changes.
  */
 export async function installCustomNodes(nodeKeys: string[], opts: CustomNodeInstallOptions = {}): Promise<void> {
+  const known = nodeKeys.filter((k) => CUSTOM_NODE_REGISTRY[k])
+  if (known.length > 0) {
+    if (opts.force) {
+      for (const k of known) nodeInstallFailure.delete(CUSTOM_NODE_REGISTRY[k]!.name)
+    } else if (known.every((k) => nodeInstallFailure.has(CUSTOM_NODE_REGISTRY[k]!.name))) {
+      const name = CUSTOM_NODE_REGISTRY[known[0]]!.name
+      throw new Error(nodeInstallFailure.get(name)!)
+    }
+    let gate: ComfyNodeInstallGate = 'install'
+    try {
+      const st = await backendCall<{ running?: boolean; found?: boolean }>('comfyui_status')
+      gate = comfyNodeInstallGate(st)
+    } catch {
+      // Could not ask. Do not treat that as "ComfyUI is absent".
+      gate = 'install'
+    }
+    if (gate === 'quiet') {
+      // Nothing is serving and nothing is installed. An automatic caller
+      // (boot, a remount) must not clone a node pack or log an error. A
+      // click still hears why.
+      if (!opts.force) return
+      throw new Error('ComfyUI is not running. Start it and try the install again.')
+    }
+  }
   try {
     for (const key of nodeKeys) {
       const entry = CUSTOM_NODE_REGISTRY[key]
@@ -688,13 +749,19 @@ export async function installCustomNodes(nodeKeys: string[], opts: CustomNodeIns
           repoUrl: entry.repo, nodeName: entry.name, ...(entry.commit ? { commit: entry.commit } : {}),
         })
         assertNodeInstallOk(result, entry.name)
+        nodeInstallFailure.delete(entry.name)
         log.info(`[discover] Installed custom node: ${entry.name}`)
       } catch (err) {
+        const message = `Failed to install ${entry.name}: ${err}`
+        const already = nodeInstallFailure.get(entry.name) === message
+        nodeInstallFailure.set(entry.name, message)
         if (!opts.keepGoing) {
-          log.error(`[discover] Failed to install ${entry.name}`, { err })
-          throw new Error(`Failed to install ${entry.name}: ${err}`)
+          // Once per name per boot. A remount that asks again rethrows above
+          // and does not write another line.
+          if (!already) log.error(`[discover] Failed to install ${entry.name}`, { err })
+          throw new Error(message)
         }
-        log.warn('[discover] Custom node install failed', { err })
+        if (!already) log.warn('[discover] Custom node install failed', { err })
       }
     }
   } finally {
@@ -1048,6 +1115,28 @@ export function imagePartOf(model: Pick<DiscoverModel, 'mmprojUrl' | 'mmprojByte
  * this model need a second file, and what is it called" decision is unit
  * testable without rendering the Models tab.
  */
+/**
+ * The catalog's digest for the file at `url`, or undefined when the catalog
+ * names another file (the HF tree corrected the URL) or lists no digest.
+ */
+export function listedDigestFor(model: DiscoverModel, url: string): string | undefined {
+  return url === model.downloadUrl && model.sha256 ? model.sha256.trim().toLowerCase() : undefined
+}
+
+/**
+ * Why a catalog model must not be downloaded: Hugging Face reports, for the
+ * very file the catalog lists, another digest than the catalog does. The file
+ * on `main` changed since the catalog was written, and LU only downloads what
+ * the catalog vouches for. Null when there is no conflict, including every
+ * entry without a catalog digest.
+ */
+export function catalogDigestConflict(model: DiscoverModel, url: string, reported?: string): string | null {
+  const listed = listedDigestFor(model, url)
+  if (!listed || !reported) return null
+  if (reported.trim().toLowerCase() === listed) return null
+  return `${model.name} was not downloaded: the file on Hugging Face is no longer the one LU's model list was checked against (its checksum changed). Pick another variant, or wait for an LU update that lists the new file.`
+}
+
 export function planModelDownload(
   model: DiscoverModel,
   url: string,
@@ -1056,10 +1145,13 @@ export function planModelDownload(
   sha256?: string,
   opts: { part?: ImagePartSource | null; withImagePart?: boolean } = {},
 ): PlannedDownload[] {
-  // The resolved digest wins over the catalog's: `url` may have been corrected
-  // by the HF tree, and a digest that belongs to a different file is worse than
-  // none at all.
-  const plan: PlannedDownload[] = [{ url, filename, expectedBytes: bytes, sha256: sha256 ?? (url === model.downloadUrl ? model.sha256 : undefined) }]
+  // The catalog's digest wins for the file the catalog lists: Hugging Face
+  // reports the digest of whatever sits on `main` today, and that is exactly
+  // what the catalog digest is there to check. A file that changed since is
+  // refused and discarded by the download. When the HF tree corrected `url`,
+  // the catalog digest belongs to another file and the resolved one is used,
+  // since a digest of a different file is worse than none at all.
+  const plan: PlannedDownload[] = [{ url, filename, expectedBytes: bytes, sha256: listedDigestFor(model, url) ?? sha256 }]
   const part = opts.part === undefined ? imagePartOf(model) : opts.part
   if (part && opts.withImagePart !== false) {
     plan.push({ url: part.url, filename: imagePartFileName(filename), expectedBytes: part.sizeBytes, sha256: part.sha256 })
@@ -1096,6 +1188,8 @@ export function getUncensoredTextModels(): DiscoverModel[] {
     { name: 'Qwen 3.5 9B Abliterated', description: 'Qwen 3.5 abliterated · newest, strongest reasoning + coding.', pulls: '10K+', tags: ['9B', 'Vision', 'Q4_K_M', '6 GB'], updated: 'Hot', agent: true, released: '2026-03', downloadUrl: HF('mradermacher/Qwen3.5-9B-abliterated-GGUF', 'Qwen3.5-9B-abliterated.Q4_K_M.gguf'), filename: 'Qwen3.5-9B-abliterated.Q4_K_M.gguf', sizeGB: 5, ...IMAGE_PART['unsloth/Qwen3.5-9B-GGUF/mmproj-F16.gguf'] },
     // ── HOT: GPT-OSS Abliterated ──
     { name: 'GPT-OSS 20B Abliterated', description: 'OpenAI GPT-OSS · abliterated open-source GPT model.', pulls: '15K+', tags: ['20B', 'Q4_K_M', '13 GB'], updated: 'Hot', agent: true, released: '2026-03', downloadUrl: HF('bartowski/huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-GGUF', 'huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-Q4_K_M.gguf'), filename: 'huihui-ai_Huihui-gpt-oss-20b-BF16-abliterated-Q4_K_M.gguf', sizeGB: 13 },
+    // ── Qwen 4 35B-A3B Uncensored (December 2026), see api/qwen4-catalog.ts ──
+    ...qwen4UncensoredCatalogEntries(),
     // ── Qwen 3.8 27B UNCENSORED (August 2026) ──
     // Two independent uncensors of the same dense 27B base. Both are native
     // vision-language models, so every entry carries the repo's own mmproj and
@@ -1289,6 +1383,8 @@ export function getMainstreamTextModels(): DiscoverModel[] {
     { name: 'Gemma 4 12B (Q8)', group: 'Gemma 4 12B', description: 'Google Gemma 4 12B · Q8_0, near-lossless full quality. Native tools + vision, 128K context, ~13 GB. lmstudio-community build (LM-Studio-curated) with a fixed tool-template, so tool calling works out of the box. Best on LM Studio (Ollama cannot load the gemma4 vision projector yet).', pulls: '100K+', tags: ['12B', 'Vision', 'Q8_0', '13 GB'], updated: 'Hot', agent: true, released: '2026-04', downloadUrl: HF('lmstudio-community/gemma-4-12b-it-GGUF', 'gemma-4-12B-it-Q8_0.gguf'), filename: 'gemma-4-12B-it-Q8_0.gguf', sizeGB: 13, ...IMAGE_PART['lmstudio-community/gemma-4-12b-it-GGUF/mmproj-gemma-4-12B-it-BF16.gguf'] },
     { name: 'Gemma 4 E4B', description: 'Gemma 4 E4B · lightweight 4.5B, great for small GPUs.', pulls: '100K+', tags: ['4.5B', 'Vision', 'Q4_K_M', '5 GB'], updated: 'Hot', released: '2026-04', downloadUrl: HF('unsloth/gemma-4-E4B-it-GGUF', 'gemma-4-E4B-it-Q4_K_M.gguf'), filename: 'gemma-4-E4B-it-Q4_K_M.gguf', sizeGB: 5, ...IMAGE_PART['unsloth/gemma-4-E4B-it-GGUF/mmproj-F16.gguf'] },
     { name: 'Gemma 4 E2B', description: 'Gemma 4 E2B · ultra-light 2.3B, runs on anything.', pulls: '100K+', tags: ['2.3B', 'Vision', 'Q4_K_M', '3 GB'], updated: 'New', released: '2026-04', downloadUrl: HF('unsloth/gemma-4-E2B-it-GGUF', 'gemma-4-E2B-it-Q4_K_M.gguf'), filename: 'gemma-4-E2B-it-Q4_K_M.gguf', sizeGB: 3, ...IMAGE_PART['unsloth/gemma-4-E2B-it-GGUF/mmproj-F16.gguf'] },
+    // ── Qwen 4 35B-A3B (December 2026), see api/qwen4-catalog.ts ──
+    ...qwen4CatalogEntries(),
     // ── Inkling 2 Mini (November 2026) ──
     ...inklingCatalogEntries(),
     // Ollama's only build: latest, 26b-a5b and 26b-a5b-nvfp4 are one manifest of
@@ -1366,7 +1462,8 @@ export function getMainstreamTextModels(): DiscoverModel[] {
     //    repos/filenames/sizes; DL counts from HF at research time).
     //    Negative findings from the same research pass: "Llama 5" and
     //    "Qwen 4" claims circulating in SEO blogs are fabrications (verified
-    //    against the live meta-llama / Qwen HF orgs); Kimi K3 weights land
+    //    against the live meta-llama / Qwen HF orgs; Qwen 4 came out for real
+    //    on 2026-12-03, see api/qwen4-catalog.ts); Kimi K3 weights land
     //    July 27; Qwen 3.7 is API-only · all watchlist, not catalog. ──
     { name: 'Agents A1 35B', description: 'InternScience Agents-A1 · 35B MoE (3B active) built for long-horizon agent work. Apache-2.0.', pulls: '34K+', tags: ['35B MoE', 'Vision', 'Q4_K_M', '20 GB'], updated: 'Hot', agent: true, released: '2026-07', downloadUrl: HF('InternScience/Agents-A1-Q4_K_M-GGUF', 'Agents-A1-Q4_K_M.gguf'), filename: 'Agents-A1-Q4_K_M.gguf', sizeGB: 20, ...IMAGE_PART['InternScience/Agents-A1-Q4_K_M-GGUF/Agents-A1-mmproj.gguf'] },
     { name: 'Agents A1 4B', description: 'Agents-A1 distilled to 4B · small agentic model from the hyped 35B, fits tiny GPUs. Apache-2.0.', pulls: '10K+', tags: ['4B', 'Vision', 'Q4_K_M', '2.5 GB'], updated: 'New', agent: true, released: '2026-07', downloadUrl: HF('InternScience/Agents-A1-4B-Q4_K_M-GGUF', 'Agents-A1-4B-Q4_K_M.gguf'), filename: 'Agents-A1-4B-Q4_K_M.gguf', sizeGB: 2.5, ...IMAGE_PART['InternScience/Agents-A1-4B-Q4_K_M-GGUF/Agents-A1-4B-mmproj.gguf'] },

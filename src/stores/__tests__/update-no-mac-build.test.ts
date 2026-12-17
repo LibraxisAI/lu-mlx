@@ -1,129 +1,122 @@
 /**
- * A release without a Mac build is not a broken connection.
- *
- * Fehlerkontrolle Mac 2, Fund 6: when `latest.json` has no `darwin-aarch64`
- * entry, the updater plugin refuses with `Error::TargetNotFound`, whose text
- * is "the platform `darwin-aarch64` was not found in the response `platforms`
- * object". The store filed every error from `check()` as a failed check, and
- * Settings then said "Check your connection and try again." on a Mac whose
- * connection was fine. That is the state of every Mac install until the first
- * Mac release is out, and of any later release whose Mac job was skipped.
- *
- * On a Mac the case now lands in a state of its own: no failed check, no
- * update on offer, no handle left behind. Windows and Linux keep the old
- * answer, and a real network error is a failed check on every platform.
- *
- * Negative control: with the `catch` as it was (`set({ isChecking: false,
- * lastCheckFailed: true })`) the three Mac cases are red.
- *
- * Run: npx vitest run src/stores/__tests__/update-no-mac-build.test.ts
+ * b3329156 removed the upstream updater on macOS. Waiting for the plugin to
+ * report a missing Darwin target is already too late, even in browser dev.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const platform = vi.hoisted(() => ({ mac: true }))
+const platform = vi.hoisted(() => ({ mac: true, tauri: true, linux: false }))
 const check = vi.hoisted(() => vi.fn())
-
 vi.mock('../../api/backend', () => ({
-  isTauri: () => true,
+  isTauri: () => platform.tauri,
   isMacOS: () => platform.mac,
-  isLinux: () => false,
+  isLinux: () => platform.linux,
   backendCall: vi.fn(async () => null),
   openExternal: vi.fn(),
 }))
-vi.mock('@tauri-apps/plugin-updater', () => ({ check: () => check() }))
-vi.mock('../../../package.json', () => ({ version: '3.0.5' }))
+vi.mock('@tauri-apps/plugin-updater', () => ({ check }))
+vi.mock('../../../package.json', () => ({ version: '3.1.6' }))
 
-import { useUpdateStore, releaseHasNoBuildForThisPlatform } from '../updateStore'
+import { backendCall, openExternal } from '../../api/backend'
+import { initUpdateChecker, useUpdateStore } from '../updateStore'
 
-/** What the plugin sends for a release that lacks this platform. */
-const TARGET_NOT_FOUND = 'the platform `darwin-aarch64` was not found in the response `platforms` object'
+const key = 'lu-update-checker-v2'
+const offer = {
+  latestVersion: '3.1.8', updateAvailable: true, releaseNotes: 'Upstream notes',
+  lastChecked: 123, autoDownload: true,
+}
+const disabled = {
+  latestVersion: null, updateAvailable: false, releaseNotes: null,
+  lastCheckFailed: false, isChecking: false, noBuildForPlatform: true,
+  downloadStatus: 'idle', errorMessage: null, autoDownload: false,
+  downloadProgress: 0, downloadedBytes: 0, totalBytes: 0, progressNote: null,
+}
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('fetch', vi.fn())
   platform.mac = true
-  check.mockReset()
+  platform.tauri = true
+  platform.linux = false
   useUpdateStore.setState({
-    latestVersion: null,
-    updateAvailable: false,
-    releaseNotes: null,
-    isChecking: false,
-    lastChecked: null,
-    lastCheckFailed: false,
-    noBuildForPlatform: false,
-    downloadStatus: 'idle',
-    errorMessage: null,
+    ...offer, lastCheckFailed: true, noBuildForPlatform: false,
+    downloadStatus: 'error', errorMessage: 'Check your connection',
+    downloadProgress: 50, downloadedBytes: 50, totalBytes: 100, progressNote: 'Installing',
   })
 })
 
-describe('recognising the case', () => {
-  it('knows the plugin text, as a string and as an Error, and the variant name', () => {
-    expect(releaseHasNoBuildForThisPlatform(TARGET_NOT_FOUND)).toBe(true)
-    expect(releaseHasNoBuildForThisPlatform(new Error(TARGET_NOT_FOUND))).toBe(true)
-    expect(releaseHasNoBuildForThisPlatform('TargetNotFound("darwin-aarch64")')).toBe(true)
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  localStorage.removeItem(key)
+})
+
+describe('Oh My LU on macOS', () => {
+  it('discards a persisted 3.1.8 offer before notifying subscribers', async () => {
+    useUpdateStore.setState({ updateAvailable: false, latestVersion: null })
+    localStorage.setItem(key, JSON.stringify({ state: offer, version: 0 }))
+    const observed: boolean[] = []
+    const unsubscribe = useUpdateStore.subscribe((s) => observed.push(s.updateAvailable))
+    await useUpdateStore.persist.rehydrate()
+    unsubscribe()
+    expect(observed).toEqual([false])
+    expect(useUpdateStore.getState()).toMatchObject({ ...disabled, lastChecked: null })
   })
 
-  it('NEGATIVE CONTROL: a network error, a bad signature and nothing at all are not that case', () => {
-    expect(releaseHasNoBuildForThisPlatform('error sending request for url (https://github.com/...)')).toBe(false)
-    expect(releaseHasNoBuildForThisPlatform(new Error('Failed to fetch'))).toBe(false)
-    expect(releaseHasNoBuildForThisPlatform('the signature was not found in the release')).toBe(false)
-    expect(releaseHasNoBuildForThisPlatform(undefined)).toBe(false)
+  it('cleans stored offers at startup without scheduling either check', () => {
+    vi.useFakeTimers()
+    initUpdateChecker()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(JSON.parse(localStorage.getItem(key)!).state).toMatchObject({
+      latestVersion: null, updateAvailable: false, releaseNotes: null,
+    })
+    expect(check).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('checks locally even when forced (Tauri %s)', async (tauri) => {
+    platform.tauri = tauri
+    vi.useFakeTimers()
+    await useUpdateStore.getState().checkForUpdate(true)
+    expect(useUpdateStore.getState()).toMatchObject({ ...disabled, lastChecked: Date.now() })
+    expect(check).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['checkForUpdate', 'downloadUpdate', 'installAndRestart'] as const)(
+    '%s clears stale state before probing or starting work', async (action) => {
+      useUpdateStore.setState({ isChecking: true, downloadStatus: 'downloaded' })
+      await useUpdateStore.getState()[action]()
+      expect(useUpdateStore.getState()).toMatchObject(disabled)
+      expect(backendCall).not.toHaveBeenCalled()
+      expect(check).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it('opens only the fork releases', () => {
+    useUpdateStore.getState().openReleasePage()
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/LibraxisAI/lu-mlx/releases')
   })
 })
 
-describe('a Mac checking a release that has no Mac build', () => {
-  it('the manual check ends calm: not failed, nothing on offer, and it says so', async () => {
-    check.mockRejectedValue(TARGET_NOT_FOUND)
-    await useUpdateStore.getState().checkForUpdate(true)
-    const s = useUpdateStore.getState()
-    expect(s.noBuildForPlatform).toBe(true)
-    expect(s.lastCheckFailed).toBe(false)
-    expect(s.updateAvailable).toBe(false)
-    expect(s.latestVersion).toBeNull()
-    expect(s.isChecking).toBe(false)
-    expect(s.downloadStatus).toBe('idle')
-    expect(s.errorMessage).toBeNull()
-  })
-
-  it('the silent background check raises nothing either: no failure, no badge, no error text', async () => {
-    check.mockRejectedValue(new Error(TARGET_NOT_FOUND))
-    await useUpdateStore.getState().checkForUpdate()
-    const s = useUpdateStore.getState()
-    expect(s.lastCheckFailed).toBe(false)
-    expect(s.updateAvailable).toBe(false)
-    expect(s.errorMessage).toBeNull()
-    // The check did reach the server, so it counts as a check: the six hour
-    // pause applies and the app does not ask again on every tick.
-    expect(typeof s.lastChecked).toBe('number')
-  })
-
-  it('a later release that does carry a Mac build clears the state', async () => {
-    check.mockRejectedValueOnce(TARGET_NOT_FOUND)
-    await useUpdateStore.getState().checkForUpdate(true)
-    expect(useUpdateStore.getState().noBuildForPlatform).toBe(true)
-
-    check.mockResolvedValueOnce(null)
-    await useUpdateStore.getState().checkForUpdate(true)
-    expect(useUpdateStore.getState().noBuildForPlatform).toBe(false)
-    expect(useUpdateStore.getState().lastCheckFailed).toBe(false)
-  })
-
-  it('NEGATIVE CONTROL: a real network error on a Mac is still a failed check', async () => {
-    check.mockRejectedValue('error sending request for url (https://github.com/x/latest.json)')
-    await useUpdateStore.getState().checkForUpdate(true)
-    const s = useUpdateStore.getState()
-    expect(s.lastCheckFailed).toBe(true)
-    expect(s.noBuildForPlatform).toBe(false)
-    expect(s.lastChecked).toBeNull()
-  })
-})
-
-describe('WINDOWS CONTROL', () => {
-  it('the same plugin error is a failed check there, exactly as before', async () => {
+describe.each(['windows', 'linux'])('%s upstream control', (os) => {
+  beforeEach(() => {
     platform.mac = false
-    check.mockRejectedValue('the platform `windows-x86_64` was not found in the response `platforms` object')
+    platform.linux = os === 'linux'
+    useUpdateStore.setState({ lastChecked: null })
+  })
+
+  it('keeps the upstream releases URL', () => {
+    useUpdateStore.getState().openReleasePage()
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/purpledoubled/locally-uncensored/releases/latest')
+  })
+
+  it('still treats a missing plugin target as a failed check', async () => {
+    check.mockRejectedValueOnce(`the platform \`${os}-x86_64\` was not found in the response \`platforms\` object`)
     await useUpdateStore.getState().checkForUpdate(true)
-    const s = useUpdateStore.getState()
-    expect(s.lastCheckFailed).toBe(true)
-    expect(s.noBuildForPlatform).toBe(false)
-    expect(s.lastChecked).toBeNull()
+    expect(check).toHaveBeenCalledOnce()
+    expect(useUpdateStore.getState()).toMatchObject({
+      lastCheckFailed: true, noBuildForPlatform: false, lastChecked: null,
+    })
   })
 })

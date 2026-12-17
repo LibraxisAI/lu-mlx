@@ -18,7 +18,7 @@ from .errors import EXIT_MODEL_MISSING, EXIT_USAGE, FatalStartupError
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "models.json"
 
-STT_ID = "stt-faster-whisper-base-en"
+STT_ID = "stt-faster-whisper-base"
 TTS_ID = "tts-pocket-tts-english"
 VOICE_PREFIX = "tts-voice-"
 VOICE_ROLE = "tts-voice"

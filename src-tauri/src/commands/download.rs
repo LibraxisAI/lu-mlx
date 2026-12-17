@@ -2057,9 +2057,14 @@ impl RidingKey {
 /// come from public catalogs, and a crafted catalog or model URL must not be
 /// able to reach an internal service or 169.254.169.254 — on the first hop or
 /// on any redirect.
+/// `no_gzip`: a resumed download asks for `Range: bytes=<offset>-` and appends
+/// what comes back to the `.part` file, and the size probe trusts
+/// Content-Length. Both are byte counts of the file as stored, which an
+/// on-the-fly decoded body no longer is, so this client never asks for one.
 pub(crate) fn download_client(connect_secs: u64, read_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(crate::app_identity::outgoing_agent!("1.5"))
+        .no_gzip()
         .redirect(crate::commands::proxy::ssrf_safe_redirect_policy(10))
         .connect_timeout(std::time::Duration::from_secs(connect_secs))
         .read_timeout(std::time::Duration::from_secs(read_secs))
@@ -4936,6 +4941,26 @@ mod retry_tests {
         assert!(!dest.with_extension("download").exists());
     }
 
+    /// 3.1.6: a catalog file that changed on Hugging Face since the catalog was
+    /// written is refused. Nothing of it stays on disk, neither the model nor
+    /// the part, and the error says why.
+    #[tokio::test]
+    async fn a_file_that_is_not_the_one_the_catalog_lists_is_refused_and_removed() {
+        let listed = body(50_000);
+        let mut changed = listed.clone();
+        changed[100] ^= 0xff;
+        let server = served(changed).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("model.gguf");
+        let rows = row("model.gguf", &dest, 0);
+        let err = do_download(&server.url, &dest, &rows, "model.gguf", CancellationToken::new(), 0, claims(&listed))
+            .await
+            .unwrap_err();
+        assert!(err.contains("does not match the checksum the catalog lists"), "{err}");
+        assert!(!dest.exists(), "the changed file must not be installed");
+        assert!(!dest.with_extension("download").exists(), "and its part is gone too");
+    }
+
     /// 3.1.4, report 314 6e: LU was ended hard in the middle of a download.
     /// Its lock stayed beside the part, naming this computer and the dead
     /// process. The next start continues the part at once: no two minutes of
@@ -5028,8 +5053,13 @@ mod retry_tests {
         let rows = row("model.gguf", &dest, 50_000);
         let token = CancellationToken::new();
         let (pauser, pause_rows) = (token.clone(), rows.clone());
+        // Pause once it really waits to try again, not after a fixed time:
+        // on a slow runner 60 ms could land in the first try.
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !pause_rows.lock().unwrap()["model.gguf"].reconnecting && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             pause_rows.lock().unwrap().get_mut("model.gguf").unwrap().status = "pausing".to_string();
             pauser.cancel();
         });

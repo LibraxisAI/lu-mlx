@@ -57,6 +57,8 @@ const ALL = [
   'EmbeddingsStep.tsx', 'onboarding-skin.ts', 'use-backend-scan.ts',
   'use-installer-fleet.ts', 'onboarding-host.ts', 'wait-for-download.ts',
   'wizard-steps.ts', 'installer-state.ts',
+  'onboarding-guide.ts', 'OnboardingIntro.tsx', 'OnboardingPreferences.tsx',
+  'OnboardingQuickStart.tsx',
 ].map((n) => codeOnly(readFileSync(resolve(DIR, n), 'utf8'))).join('\n')
 const CSS = readFileSync(resolve(__dirname, '..', '..', '..', 'index.css'), 'utf8')
 

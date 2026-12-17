@@ -169,13 +169,13 @@ class SharedWhisperSTTService(SegmentedSTTService):
     Settings = STTSettings
     _settings: Settings
 
-    def __init__(self, *, whisper_model: Any, **kwargs):
+    def __init__(self, *, whisper_model: Any, language: str | None = None, **kwargs):
         super().__init__(
             sample_rate=WHISPER_SAMPLE_RATE,
             # Upper bound the turn logic waits for a transcript after speech
             # ends. Generous for slow CPUs; a faster transcript ends the wait.
             ttfs_p99_latency=1.5,
-            settings=self.Settings(model="base.en", language=Language.EN),
+            settings=self.Settings(model="base", language=language),
             **kwargs,
         )
         self._shared_model = whisper_model
@@ -206,24 +206,25 @@ class SharedWhisperSTTService(SegmentedSTTService):
     def can_generate_metrics(self) -> bool:
         return True
 
-    def language_to_service_language(self, language: Language) -> str | None:
-        return "en"
+    def language_to_service_language(self, language: Language) -> str:
+        return language.value.split("-", 1)[0]
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
         await self.start_processing_metrics()
         audio_float = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
 
-        def transcribe() -> str:
+        def transcribe() -> tuple[str, str | None]:
             # Greedy decoding without timestamps: one short utterance per call,
             # and the answer should start as early as possible.
-            segments, _ = self._shared_model.transcribe(
-                audio_float, language="en", beam_size=1, without_timestamps=True,
+            segments, info = self._shared_model.transcribe(
+                audio_float, language=self._settings.language, beam_size=1, without_timestamps=True,
                 condition_on_previous_text=False,
             )
-            return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.4).strip()
+            text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.4).strip()
+            return text, getattr(info, "language", None) or self._settings.language
 
         try:
-            text = await asyncio.to_thread(transcribe)
+            text, language = await asyncio.to_thread(transcribe)
         except Exception as e:
             await self.stop_processing_metrics()
             logger.error("Speech recognition failed (%s)." % safe_error_text(e))
@@ -231,7 +232,15 @@ class SharedWhisperSTTService(SegmentedSTTService):
             return
         await self.stop_processing_metrics()
         if text:
-            yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), Language.EN)
+            yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), frame_language(language))
+
+
+def frame_language(code: str | None) -> Language | None:
+    """Keep unknown language codes out of Pipecat's transcription metadata."""
+    try:
+        return Language(code)
+    except ValueError:
+        return None
 
 
 # How long a sentence may bring no sound before Pipecat takes it for finished.
@@ -264,7 +273,7 @@ class SharedPocketTTSService(TTSService):
             push_start_frame=True,
             push_stop_frames=True,
             stop_frame_timeout_s=SOUND_PATIENCE_SECS,
-            settings=self.Settings(model=None, voice=voice, language=Language.EN),
+            settings=self.Settings(model=None, voice=voice, language=None),
             **kwargs,
         )
         self._model = tts_model
@@ -286,9 +295,6 @@ class SharedPocketTTSService(TTSService):
         if not speakable(src_frame.text):
             return
         await super()._push_tts_frames(src_frame, *args, **kwargs)
-
-    def language_to_service_language(self, language: Language) -> str:
-        return "english"
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         import torch
@@ -404,17 +410,24 @@ class HttpSTTService(SharedWhisperSTTService):
         import httpx
 
         await self.start_processing_metrics()
+        data = {"model": self._model_name, "response_format": "json"}
+        if self._settings.language:
+            data["language"] = self._settings.language
         try:
             async with httpx.AsyncClient(timeout=HTTP_SPEECH_TIMEOUT_SECS) as client:
                 answer = await client.post(
                     self._url,
                     headers=_auth(self._api_key),
                     files={"file": ("take.wav", pcm_to_wav(audio, WHISPER_SAMPLE_RATE), "audio/wav")},
-                    data={"model": self._model_name, "response_format": "json"},
+                    data=data,
                 )
             if answer.status_code >= 400:
                 raise RuntimeError("HTTP %d: %s" % (answer.status_code, answer.text[:200]))
-            text = str(answer.json().get("text") or "").strip()
+            result = answer.json()
+            text = str(result.get("text") or "").strip()
+            language = result.get("language")
+            if not isinstance(language, str):
+                language = self._settings.language
         except Exception as e:
             await self.stop_processing_metrics()
             logger.error("Speech recognition failed (%s)." % safe_error_text(e))
@@ -422,7 +435,7 @@ class HttpSTTService(SharedWhisperSTTService):
             return
         await self.stop_processing_metrics()
         if text:
-            yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), Language.EN)
+            yield TranscriptionFrame(text, self._user_id, time_now_iso8601(), frame_language(language))
 
 
 class HttpTTSService(SharedPocketTTSService):

@@ -279,7 +279,9 @@ fn install_steps(slot: &InstallSlot, python: &str, root: &Path, e: &Enhancer) ->
         let record = serde_json::to_string(&manifest).map_err(|err| err.to_string())?;
         std::fs::write(dir.join(mflux::MANIFEST), record).map_err(|err| os_error::english(&err))?;
     }
-    std::fs::write(mflux::claim(&dir, e.id), b"").map_err(|err| os_error::english(&err))
+    std::fs::write(mflux::claim(&dir, e.id), b"").map_err(|err| os_error::english(&err))?;
+    let _ = std::fs::remove_dir_all(mflux::hf_home(root).join("xet"));
+    Ok(())
 }
 
 // ── Remove ────────────────────────────────────────────────────────────
@@ -487,7 +489,7 @@ fn read_answer(out: &Path) -> Option<String> {
 /// `mlx_enhance_prompt`: rewrite a prompt with an installed enhancer. Answers
 /// `{ text }`, the model's whole answer with its reasoning: what becomes a
 /// prompt of it is decided where Windows decides it (`cleanEnhanced`).
-pub(super) async fn enhance(state: &AppState, args: &Value) -> CmdResult {
+pub(super) async fn enhance(state: &AppState, args: &Value, ticket: &super::queue::Ticket) -> CmdResult {
     let req: EnhanceArgs = serde_json::from_value(args.clone()).map_err(|e| crate::commands::bad_request(e.to_string()))?;
     ensure_image_engine_supported()?;
     let e = lookup(&req.model).ok_or_else(|| crate::commands::bad_request(format!("unknown prompt enhancer: {}", req.model)))?;
@@ -516,7 +518,8 @@ pub(super) async fn enhance(state: &AppState, args: &Value) -> CmdResult {
     // The place of the run from here on: no image starts beside it, Remove
     // waits for it, and Cancel in Create ends it by its name.
     let _claim = mflux::claim_run(req.run.clone())
-        .ok_or_else(|| crate::commands::bad_request("An image is already being generated on this Mac. Wait for it to finish."))?;
+        .ok_or_else(|| crate::commands::bad_request("The prompt enhancer could not claim the image worker. Please retry."))?;
+    ticket.check()?;
     // What the sidecar holds goes first, as before an image of the second
     // engine. One that does not answer is no reason to refuse the rewrite.
     let _ = super::mlx_unload(state, &Value::Null).await;

@@ -247,7 +247,7 @@ export async function stageTrainingImage(
   caption: string,
 ): Promise<{ staged: string }> {
   const mac = await onMac()
-  if (mac) return mac.stageMacTrainPhoto(setId, fileBytes, caption)
+  if (mac) return mac.stageMacTrainPhoto(setId, fileBytes, caption, filename)
   return backendCall('stage_training_image', { setId, filename, fileBytes, caption })
 }
 

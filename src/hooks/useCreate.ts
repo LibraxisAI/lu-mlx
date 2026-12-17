@@ -25,6 +25,7 @@ import {
   resolveLocalOpPick,
   sceneLaneModels,
   uploadMediaFile,
+  ensureComfyInputFilename,
   getSamplers,
   getSchedulers,
   detectVideoBackend,
@@ -83,7 +84,7 @@ import { renderFixupDeps } from '../api/render-fixup-deps'
 import { checkPromptSafety, SAFETY_BLOCK_MESSAGE } from '../lib/render/safety'
 import { transparentPrompt, wantsTransparent } from '../lib/transparent-image'
 import { scenePromptFor } from '../lib/ltx-multishot'
-import { intentTakesOptionalPrompt, intentTakesPrompt } from '../components/create/experimental/intents'
+import { intentTakesOptionalPrompt, intentTakesPrompt, mlxOnlyCreateHost } from '../components/create/experimental/intents'
 import { knownMacMemoryGb } from '../lib/mac-memory'
 import { MIN_TRAIN_IMAGES, maxTrainImages, tooFewTrainPhotosLine } from '../lib/train-image-cap'
 import { improveKindForIntent, IMPROVING_PROMPT, type ImproveOutcome } from '../lib/render/improve-prompt'
@@ -130,12 +131,14 @@ import { editHiresBase } from '../lib/edit-hires'
 import { lorasForRun, skippedLorasLine } from '../lib/lora-stack'
 import { macNoLocalLaneLine, macNoModelLine } from '../lib/mac-create-wording'
 import {
-  cutOutOnMac, generateMlxImageDataUrl, isMlxImageHost, isMlxImageModel, MAC_CUTOUT_TOOL,
+  cutOutOnMac, eraseOnMac, generateMlxImageDataUrl, isMlxImageHost, isMlxImageModel,
+  MAC_CUTOUT_TOOL, MAC_ERASE_TOOL,
   mlxStatus, listMlxImageModels, buildMlxImageModels, mergeImageModels, mlxModelIdFor,
   mlxUpscalerInstalled, upscaleOnMac, MAC_UPSCALE_TOOL,
 } from '../api/mlx-image'
 import { anyImageEngineReady, editCanvas, imageLaneModels, installedMlxEnhancers, macEditCanvas, macEditSide, takesMlxLoras } from '../lib/image-engines'
 import { characterBaseModel, characterRunBlock } from '../lib/character-base'
+import { detailOf, reasonOr } from '../lib/error-text'
 import {
   CHAIN_STEP_IMAGE, CHAIN_STEP_VIDEO, CharacterChainCancelled, characterLoraFile, characterStartImage,
   isLocalCharacter, listLocalCharacters, withTriggerWord,
@@ -271,9 +274,9 @@ async function runLocalThreeD(state: CreateState, seed: number, abortRef: { curr
     } else if (name === 'WorkflowUnavailableError') {
       // Checked before the run (a ComfyUI too old for the graph, a missing
       // node): the sentence says what to do, a "failed" in front would not.
-      useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+      useCreateStore.getState().setError(detailOf(e))
     } else {
-      useCreateStore.getState().setError(`3D failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(`3D failed: ${detailOf(e)}`)
     }
   } finally {
     if (abortRef.current === own) abortRef.current = null
@@ -333,8 +336,26 @@ function withRunOverride(live: CreateState, override?: Partial<CreateState>, ste
   }
 }
 
-/** A click on Create after Cancel, while the engine is still at the image. */
-const PREVIOUS_IMAGE_FINISHING = 'The previous image is still finishing. Try again in a moment.'
+/** Only ordinary local MLX image and edit runs can accept follow-ups. */
+function queueableImage(s: CreateState): boolean {
+  const intent = s.intent()
+  if (!isMlxImageHost() || s.backend !== 'local' || (intent !== 'image' && intent !== 'edit')
+    || s.batchRun || s.sceneRun || s.batchSources.length > 1) return false
+  const lane = imageLaneModels(s.imageModelList, intent)
+  const model = lane.find((m) => m.name === s.imageModel) ?? lane[0]
+  return !!model && isMlxImageModel(model.name)
+}
+
+function macQueueProgress(position: number | null) {
+  const s = useCreateStore.getState()
+  s.setProgressPhase(position ? 'queued' : 'sampling')
+  s.setProgress(0, position ? `Queued (#${position}) — waiting for current image to finish` : 'Generating with MLX…')
+}
+
+interface PendingImage {
+  id: string
+  snapshot: CreateState
+}
 
 /**
  * Speak text (W67): the text becomes a voice track in the voice chosen in
@@ -383,7 +404,7 @@ async function speakLocally(text: string, abortRef: { current: AbortController |
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'AbortError')) {
       const miss = (e as { miss?: PocketMiss } | null)?.miss
-      useCreateStore.getState().setError(miss ? speechMissLine(miss) : `Speaking failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(miss ? speechMissLine(miss) : `Speaking failed: ${detailOf(e)}`)
     }
   } finally {
     useCreateStore.getState().setIsGenerating(false)
@@ -433,7 +454,7 @@ async function addSoundLocally(prompt: string, seed: number, abortRef: { current
     })
   } catch (e) {
     if (!(e instanceof AddSoundCancelled)) {
-      useCreateStore.getState().setError(`Add Sound failed: ${e instanceof Error ? e.message : String(e)}`)
+      useCreateStore.getState().setError(`Add Sound failed: ${detailOf(e)}`)
     }
   } finally {
     useCreateStore.getState().setIsGenerating(false)
@@ -479,7 +500,7 @@ export function useCreate() {
 
   const checkConnection = useCallback(async () => {
     const ok = await checkComfyConnection()
-    setConnected(ok)
+    if (ok || !isMlxImageHost()) setConnected(ok)
     // Mirror into createStore so the header-level Lichtschalter in
     // CreateTopControls stays in sync with the deeper useCreate state.
     useCreateStore.getState().setComfyRunning(ok)
@@ -551,22 +572,17 @@ export function useCreate() {
       // else ever flipped `connected` back to true — the Stage then kept showing
       // the Download & install card while the model chip was happily populated
       // (live-caught on the 2.5.8 extend lane E2E).
-      // NOT on Mac: there is no ComfyUI to be connected to, and pinning
-      // `connected` to false is exactly what makes the Stage cover a working
-      // MLX catalog with the ComfyUI "Download & install" card. Left at null
-      // ("not applicable"), which every ComfyUI-gated surface treats as neutral.
-      // On the Mac the answer is decided, not probed. ComfyUI is never started
-      // there and never renders there, so asking port 8188 can only produce a
-      // wrong answer: anything that happens to reply — a manual install, another
-      // app — used to drag the whole tab into the ComfyUI path, where the model
-      // queries then failed and left the store's list EMPTY while the picker
-      // still displayed the MLX catalog. Pressing Create in that state said
-      // "No image model selected. Add checkpoints or FLUX models to ComfyUI."
-      // (caught by the MLX e2e, MAC-5.)
-      const comfyOk = mlxHost ? false : await checkComfyConnection()
-      if (!mlxHost) {
-        setConnected(comfyOk)
-        useCreateStore.getState().setComfyRunning(comfyOk)
+      // NOT pinning `connected` to false on Mac when the probe misses: that
+      // would cover a working MLX catalog with the ComfyUI install card.
+      // Left at null ("not applicable") until ComfyUI actually answers.
+      // Mac is connect-only (spawn refused); a live
+      // instance is a real local backend for edit/upscale/eraser/animate.
+      const comfyOk = await checkComfyConnection()
+      useCreateStore.getState().setComfyRunning(comfyOk)
+      if (comfyOk) {
+        setConnected(true)
+      } else if (!mlxHost) {
+        setConnected(false)
       }
       if (!comfyOk) {
         // On Apple Silicon MLX alone is a valid image/video backend — don't bail.
@@ -639,12 +655,10 @@ export function useCreate() {
       const imgModels = mlxImageModels.length
         ? mergeImageModels(comfyImgModels, mlxImageModels)
         : comfyImgModels
-      // Mac video is MLX-only — never surface ComfyUI video checkpoints there,
-      // even in the rare case ComfyUI happens to be reachable (a manual install
-      // the user started outside LU).
-      // Animate also offers the reference models (D24), and Wan VACE sits on
-      // the Motion lane's list, not on the video list.
-      const vidModels = mlxHost ? mlxVideoModels : withReferenceModels(comfyVidModels, motModels)
+      // On Apple Silicon, offer MLX video models first and append any connected
+      // ComfyUI video models (with reference models) when ComfyUI is reachable.
+      const comfyVid = comfyVidModels.length > 0 ? withReferenceModels(comfyVidModels, motModels) : []
+      const vidModels = mlxVideoModels.length ? [...mlxVideoModels, ...comfyVid] : comfyVid
       setImageModels(imgModels)
       setVideoModelsList(vidModels)
       setSamplerList(samplers)
@@ -733,7 +747,7 @@ export function useCreate() {
       }
     } catch (err) {
       console.error('[useCreate] Failed to fetch models:', err)
-      setModelLoadError(`Failed to load models: ${err instanceof Error ? err.message : 'ComfyUI API error'}`)
+      setModelLoadError(`Failed to load models: ${reasonOr(err, 'ComfyUI API error')}`)
     }
   }, [])
 
@@ -829,7 +843,9 @@ export function useCreate() {
       }
       const missing = st && (st.memoryRefusal ?? macTrainMissing(st, state.trainBase))
       if (missing) {
-        setError(st.memoryRefusal ?? `${missing} Install it in the Model Manager, then start the training again.`)
+        setError(st.memoryRefusal ?? (state.trainBase === 'qwenimage21'
+          ? missing
+          : `${missing} Install it in the Model Manager, then start the training again.`))
         return
       }
     }
@@ -872,7 +888,15 @@ export function useCreate() {
         const caption = kind === 'style'
           ? buildStyleCaption(state.trainStyleTrigger ? trigger : '', state.trainCaptions[img.name])
           : buildTrainCaption(trigger, state.trainCaptions[img.name])
-        await stageTrainingImage(setId, img.name, bytes, caption)
+        // The photo's name is the label the backend puts in a refusal. One
+        // failed photo stops the run: staging the rest would start training
+        // on a short set and report "Add at least 4 photos" instead.
+        try {
+          await stageTrainingImage(setId, img.name, bytes, caption)
+        } catch (photoError) {
+          setError(reasonOr(photoError, 'Training could not start.'))
+          return
+        }
         n += 1
         setProgress(2 + Math.round((n / staged.length) * 5), `Staging photos (${n}/${staged.length})...`)
       }
@@ -949,6 +973,10 @@ export function useCreate() {
             // on there, with its strength slider (P8).
             const file = trainedLoraFile('style', trigger, state.trainBase)
             store.setIntent('image')
+            if (mac && state.trainBase === 'qwenimage21') {
+              const model = characterBaseModel(file, store.imageModelList, store.imageModel)
+              if (model) store.setImageModel(model.name, model.type)
+            }
             if (!useCreateStore.getState().selectedLoras.some((l) => l.name === file)) store.toggleLora(file)
           } else {
             store.setCharacterTab('use')
@@ -970,7 +998,7 @@ export function useCreate() {
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Training could not start.')
+      setError(reasonOr(e, 'Training could not start.'))
     } finally {
       trainingActive.current = false
       useCreateStore.getState().setIsGenerating(false)
@@ -1101,7 +1129,7 @@ export function useCreate() {
         return
       }
     }
-    const maskFilename = stagedMask
+    const stagedMaskFilename = stagedMask
     const isRemoveBg = mode === 'image' && removebg
     // Enhance Image on local ComfyUI (3.0.7): core upscale nodes, its own
     // model from models/upscale_models, no prompt and no picker model. A Mac
@@ -1279,7 +1307,55 @@ export function useCreate() {
         setProgress(100, 'Complete!')
       } catch (e) {
         if (!own.signal.aborted) {
-          useCreateStore.getState().setError(`Remove Background failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Remove Background failed: ${detailOf(e)}`)
+        }
+      } finally {
+        if (abortRef.current === own) {
+          abortRef.current = null
+          useCreateStore.getState().setIsGenerating(false)
+          useCreateStore.getState().setProgress(0)
+        }
+      }
+      return
+    }
+
+    // ── Erase Object on a Mac: fast local LaMa (`commands/mlx_erase.rs`) on
+    // Metal/MPS. Handles both the restored macOS Erase tab and promptless
+    // masked Edit (`removeRun`), staging source + mask on disk when needed. ──
+    if ((intent === 'eraser' || removeRun) && isMlxImageHost()) {
+      setError(null)
+      if (!source) { setError('Please add an image to erase from.'); return }
+      if (!mask) { setError('Paint over the object or area you want to erase.'); return }
+      const own = new AbortController()
+      abortRef.current = own
+      setIsGenerating(true)
+      state.setProgressPhase('sampling')
+      setProgress(30, 'Erasing masked area with LaMa...')
+      try {
+        const startTime = Date.now()
+        const isStagedAbs = (p?: string) => !!p && p.startsWith('/')
+        const stagedImage = isStagedAbs(source.filename)
+          ? source.filename!
+          : await stageStartImage(await blobFromUrl(source.url))
+        const stagedMaskPath = isStagedAbs(mask.filename)
+          ? mask.filename!
+          : await stageStartImage(await blobFromUrl(mask.url))
+        const made = await eraseOnMac(stagedImage, stagedMaskPath, growMaskBy)
+        if (own.signal.aborted) return
+        state.setLastGenTime(`${Math.round((Date.now() - startTime) / 1000)}s`)
+        addToGallery({
+          id: uuid(), type: 'image', filename: `erase-${Date.now()}.png`, subfolder: '',
+          dataUrl: made.dataUrl, localPath: made.localPath, prompt: '', negativePrompt: '',
+          model: MAC_ERASE_TOOL, modelType: 'unknown', toolModel: MAC_ERASE_TOOL,
+          seed: 0, steps: 0, cfgScale: 0, sampler, scheduler,
+          width: made.width, height: made.height, batchSize: 1,
+          createdAt: Date.now(), builderUsed: 'dynamic', intent,
+        })
+        state.setProgressPhase('complete')
+        setProgress(100, 'Complete!')
+      } catch (e) {
+        if (!own.signal.aborted) {
+          useCreateStore.getState().setError(`Erase failed: ${detailOf(e)}`)
         }
       } finally {
         if (abortRef.current === own) {
@@ -1316,6 +1392,7 @@ export function useCreate() {
         setProgress(40, `Enhancing ${scale}x with MLX...`)
         const made = await upscaleOnMac(staged, { scale, seed: runSeed }, {
           signal: own.signal,
+          onQueue: macQueueProgress,
           onStep: (step, of) => setProgress(Math.min(95, 40 + Math.round((step / of) * 55)), `Enhancing ${scale}x, step ${step}/${of}`),
         })
         // Cancel ends the engine's process, and its last word is no result.
@@ -1334,12 +1411,11 @@ export function useCreate() {
         setProgress(100, 'Complete!')
       } catch (e) {
         if (!own.signal.aborted) {
-          useCreateStore.getState().setError(`Enhance failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Enhance failed: ${detailOf(e)}`)
         }
       } finally {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
         imageStillFinishing.current = false
-        if (useCreateStore.getState().error === PREVIOUS_IMAGE_FINISHING) useCreateStore.getState().setError(null)
         if (abortRef.current === own) {
           abortRef.current = null
           useCreateStore.getState().setIsGenerating(false)
@@ -1362,8 +1438,9 @@ export function useCreate() {
     // where a mask was painted only under it. The images are files already:
     // loadImageRef stages them on disk on this host, and their paths go to
     // the engine. The mask is written next to them with its edge softened by
-    // the feather slider. ──
-    const mlxEdit = intent === 'edit' && isMlxImageHost()
+    // the feather slider. When ComfyUI is connected and a ComfyUI checkpoint
+    // is picked, `edit` falls through to the ComfyUI path below. ──
+    const mlxEdit = intent === 'edit' && isMlxImageHost() && (!useCreateStore.getState().comfyRunning || isMlxImageModel(effImageModel))
     if (mlxEdit && !imageLane.some((m) => m.name === effImageModel && (m.editImages ?? 0) > 0)) {
       setError('No local model that edits images is installed. Install Qwen-Image 2.1 in the Model Manager.')
       return
@@ -1379,13 +1456,16 @@ export function useCreate() {
       const listed = state.imageModelList.find((m) => m.name === effImageModel)
       // An edit: the source first, then as many references as the model
       // reads on Windows (lib/edit-references). The canvas set in Create is
-      // the pixel budget every image is scaled to, the number Windows hands
-      // TextEncodeQwenImage21. The result takes the shape of the source: with
-      // one image the engine does that itself, with several it would follow
-      // the last one, so the size is worked out here.
+      // the encoder budget. A single source needs no explicit canvas:
+      // each engine reads the staged image before fitting its own grid.
       // Never 1024 by 1024: the model does not edit on that canvas, the
       // engine would move the run to 1056, and the request names the size
       // that runs (`edit_side` and `canvas` in image_mflux.rs, mirrored).
+      const singleSource = mlxEdit && listed?.editImages === 1
+      if (singleSource && mask?.url) {
+        setError('This model edits the whole image. Clear the mask or pick Qwen-Image 2.1.')
+        return
+      }
       const editBudget = qwenEditResolution(width, height)
       // As many as this Mac's memory takes at that canvas, the number the
       // reference strip offers (lib/mac-edit-memory); the ones past it stay
@@ -1394,7 +1474,7 @@ export function useCreate() {
         ? macEditReferenceRoom(editBudget, listed?.packGb ?? 0, await Promise.resolve().then(() => getSharedMemoryGb()).catch(() => 0))
         : null
       const editRefs = mlxEdit && source
-        ? [source, ...references.slice(0, Math.min(extraReferenceSlots(listed?.type, effImageModel), macRoom ?? Infinity))]
+        ? [source, ...references.slice(0, Math.min(extraReferenceSlots(listed?.type, effImageModel), macRoom ?? Infinity, (listed?.editImages ?? 1) - 1))]
         : []
       // More than four images share a pixel budget (referenceSide in
       // lib/edit-references). Here only the images shrink: the engine takes
@@ -1408,10 +1488,12 @@ export function useCreate() {
       // around it, and the model made up a new face. Only with a mask is the
       // picture (and its mask) still cut to the shape (lib/cover-crop): the
       // painted area has to sit where it sits in the result.
-      const macShape = mlxEdit && !!source && listed?.type === 'qwenimage' && state.qwenEditShape === 'canvas'
+      const macShape = mlxEdit && !!source && (listed?.type === 'qwenimage' || singleSource) && state.qwenEditShape === 'canvas'
       const macShapeCrop = macShape && !!mask?.url
       const shapeOf = macShape ? { width, height } : source
-      const editSize = mlxEdit && source && (editRefs.length > 1 || macShape) ? macEditCanvas(editCanvas(editBudget, shapeOf!)) : null
+      const editSize = mlxEdit && source && (editRefs.length > 1 || macShape)
+        ? singleSource ? { width, height } : macEditCanvas(editCanvas(editBudget, shapeOf!))
+        : null
       // "Transparent background": the same prompt wrapper the Windows graph
       // uses. The model writes the alpha channel and the engine keeps it.
       const transparent = wantsTransparent({
@@ -1424,6 +1506,7 @@ export function useCreate() {
       // be interrupted, and the second engine takes a moment to end.
       own.signal.addEventListener('abort', () => { imageStillFinishing.current = true })
       setIsGenerating(true)
+      useCreateStore.setState({ runIntent: intent })
       state.setProgressPhase('loading-model')
       setProgress(10, 'Starting MLX image generation...')
       addToPromptHistory(typedPrompt)
@@ -1439,7 +1522,7 @@ export function useCreate() {
       let macSkippedNote: string | null = null
       if (selectedLoras.length && takesMlxLoras(state.imageModelList, effImageModel)) {
         const listedLoras = await listMlxLoras().then((l) => l.loras.map((f) => f.name)).catch(() => null)
-        const pick = lorasForRun(selectedLoras, listedLoras, listed?.type ?? 'unknown')
+        const pick = lorasForRun(selectedLoras, listedLoras, listed?.loraFamily ?? listed?.type ?? 'unknown')
         if (listedLoras && pick.missing.length) useCreateStore.getState().keepListedLoras(listedLoras)
         macSkippedNote = skippedLorasLine(pick.missing, pick.otherModel)?.replace('models/loras', 'the LoRA folder') ?? null
         runLoras = pick.use
@@ -1508,6 +1591,7 @@ export function useCreate() {
             ...(cast ? { cast } : {}),
           }, {
             signal: own.signal,
+            onQueue: macQueueProgress,
             onStep: (step, of) => setProgress(Math.min(95, 10 + Math.round((step / of) * 85)), `${nth}Step ${step}/${of}`),
           })
           if (own.signal.aborted) break
@@ -1532,6 +1616,7 @@ export function useCreate() {
               ...(runLoras.length ? { loras: runLoras } : {}),
             }, {
               signal: own.signal,
+              onQueue: macQueueProgress,
               onStep: (step, of) => setProgress(Math.min(95, 60 + Math.round((step / of) * 35)), `${nth}HiRes step ${step}/${of}`),
             })
             if (own.signal.aborted) break
@@ -1560,14 +1645,12 @@ export function useCreate() {
       } catch (e) {
         // Cancel ends the engine's process, and its last word is not an error.
         if (!own.signal.aborted) {
-          const msg = e instanceof Error ? e.message : String(e)
+          const msg = detailOf(e)
           useCreateStore.getState().setError(`Generation failed: ${msg}`)
         }
       } finally {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
         imageStillFinishing.current = false
-        // The line that answered a click in the meantime has done its work.
-        if (useCreateStore.getState().error === PREVIOUS_IMAGE_FINISHING) useCreateStore.getState().setError(null)
         // A run that was cancelled must not clear the state of the next one.
         if (abortRef.current === own) {
           abortRef.current = null
@@ -1581,25 +1664,17 @@ export function useCreate() {
     // ── MLX video pipeline (Apple Silicon) — hard rule: Mac local video is the
     // in-process mlx-video path, never ComfyUI. Unlike the image branch this
     // needs no model-name marker: on Mac the video picker IS the MLX catalog
-    // (fetchModels above), so every local video generation routes here. Two
-    // intents arrive: `video` is text to video, and `animate` hands the engine
-    // the image on the Stage as its first frame. Which models take one is the
-    // catalogue's word (`startImage` on the list entry). Generation is a
-    // subprocess polled via video_progress every 2s (no WebSocket/node graph).
-    // Motion Control runs here too (3.0.8): the character image on the Stage
-    // is the start image, and the motion video goes along, on an LTX-2.3 pack
-    // with its IC-LoRA (commands/video_motion.rs). The prompt is optional,
-    // as on ComfyUI; an empty one becomes MLX_MOTION_PROMPT.
-    // Extend Video runs here too (14.10.2026): as on Windows, the last frame
-    // of the picked clip is on the Stage (LocalExtendControls), and the run
-    // is an image to video run from it on a model that takes a start image. ──
-    // Talking Character runs here too (3.0.8): the portrait on the Stage and
-    // the voice become a clip whose lips follow the speech, on a model whose
-    // entry talks (the engine's a2v, api/mlx-video mlxTalking). The clip is as
-    // long as the voice; Rust reads that length itself.
+    // (fetchModels above), unless a connected ComfyUI checkpoint was picked,
+    // which falls through below. Two intents arrive: `video` is text to video,
+    // and `animate` hands the engine the image on the Stage as its first frame.
+    // Which models take one is the catalogue's word (`startImage` on the list
+    // entry). Generation is a subprocess polled via video_progress every 2s
+    // (no WebSocket/node graph). Motion Control (3.0.8), Extend Video
+    // (14.10.2026) and Talking Character (3.0.8) also run here when an MLX
+    // catalog model serves them. ──
     const talking = intent === 'lipsync'
     if ((intent === 'video' || intent === 'animate' || intent === 'extend' || intent === 'motion' || talking) && isMlxImageHost()) {
-      setError(null)
+      const comfyConnected = useCreateStore.getState().comfyRunning
       const motionRun = intent === 'motion'
       // The model on the chip: the first one this lane can run when the stored
       // pick cannot (see effVideoModel above). Motion Control picks from its
@@ -1608,6 +1683,14 @@ export function useCreate() {
       const talkEntry = talking ? mlxTalkingEntry(state.videoModelList, state.localOpModel) : undefined
       const mlxModel = talking ? (talkEntry?.name ?? '') : motionRun ? localOpModel : effVideoModel
       const mlxEntry = (motionRun ? state.motionModelList : state.videoModelList).find((m) => m.name === mlxModel)
+      const catalogId = mlxModel ? mlxVideoModelIdFor(mlxModel) : null
+      const fallThroughToComfy = comfyConnected && (
+        talking
+          ? (!!localOpModel && !mlxVideoModelIdFor(localOpModel) && talkEntry?.name !== localOpModel)
+          : (!!mlxModel && !catalogId)
+      )
+      if (!fallThroughToComfy) {
+      setError(null)
       if (talking) {
         if (!talkEntry) { setError(MAC_TALKING_NO_MODEL); return }
         if (talkEntry.mlxVideo?.talking !== 'ready') { setError('Get Talking Character first, with the button above the voice.'); return }
@@ -1627,7 +1710,6 @@ export function useCreate() {
           : state.videoModelList.length === 0 ? macNoModelLine('video') : 'No local video model selected. Pick one from the model picker.')
         return
       }
-      const catalogId = mlxVideoModelIdFor(mlxModel)
       if (!catalogId) { setError(`Unknown MLX video model "${mlxModel}". Select it again from the picker.`); return }
       // Before anything loads: a model that animates a start image would
       // spend minutes loading and then fail on a tensor shape.
@@ -1648,7 +1730,7 @@ export function useCreate() {
         try {
           startImage = source.filename || await stageStartImage(await blobFromUrl(source.url))
         } catch (e) {
-          setError(`Could not prepare the start image: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the start image: ${detailOf(e)}`)
           return
         }
       }
@@ -1658,7 +1740,7 @@ export function useCreate() {
         try {
           voice = await stageVoice(state.audioInput.blob)
         } catch (e) {
-          setError(`Could not prepare the voice: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the voice: ${detailOf(e)}`)
           return
         }
       }
@@ -1669,7 +1751,7 @@ export function useCreate() {
         if (!status.installedModels.includes(catalogId)) { setError(`The local video model "${mlxModel}" isn't downloaded yet.`); return }
         if (motionRun && !status.motionInstalled) { setError('Motion Control is not installed yet. Use Download & install above, then Create again.'); return }
       } catch (e) {
-        setError(`Local video status check failed: ${e instanceof Error ? e.message : String(e)}`)
+        setError(`Local video status check failed: ${detailOf(e)}`)
         return
       }
       // The motion video goes to disk the same way as the start image.
@@ -1678,7 +1760,7 @@ export function useCreate() {
         try {
           motionVideo = await stageMotionVideo(state.videoInput.blob)
         } catch (e) {
-          setError(`Could not prepare the motion video: ${e instanceof Error ? e.message : String(e)}`)
+          setError(`Could not prepare the motion video: ${detailOf(e)}`)
           return
         }
       }
@@ -1747,7 +1829,7 @@ export function useCreate() {
           ...(motionVideo ? { motionVideo } : {}),
         })
       } catch (e) {
-        useCreateStore.getState().setError(`Failed to start: ${e instanceof Error ? e.message : String(e)}`)
+        useCreateStore.getState().setError(`Failed to start: ${detailOf(e)}`)
         useCreateStore.getState().setIsGenerating(false)
         abortRef.current = null
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
@@ -1823,13 +1905,13 @@ export function useCreate() {
               }
               setTimeout(tick, 2000)
             } catch (e) {
-              reject(e instanceof Error ? e : new Error(String(e)))
+              reject(e instanceof Error ? e : new Error(detailOf(e) || String(e)))
             }
           }
           tick()
         })
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
+        const msg = detailOf(e)
         if (msg !== 'Cancelled') useCreateStore.getState().setError(`Generation failed: ${msg}`)
       } finally {
         useCreateStore.getState().setIsGenerating(false)
@@ -1838,6 +1920,7 @@ export function useCreate() {
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
       }
       return
+      }
     }
 
     // ── Music on a Mac: ACE-Step 1.5 as a process of its own (commands/
@@ -1845,7 +1928,7 @@ export function useCreate() {
     // lyrics, the length and the seed, and nothing else: the turbo model runs
     // at its own eight steps. Rust frees the image engine before the model
     // loads; the chat model is freed here, as before a picture. ──
-    if (intent === 'music' && isMlxImageHost()) {
+    if (intent === 'music' && isMlxImageHost() && (!useCreateStore.getState().comfyRunning || !localOpModel || localOpModel === MAC_MUSIC_MODEL_NAME)) {
       setError(null)
       if (!prompt.trim()) { setError('Describe the track first. Genre, mood, tempo…'); return }
       if (!localOpModel) {
@@ -1893,7 +1976,7 @@ export function useCreate() {
         })
       } catch (e) {
         if (!(e instanceof MusicRunCancelled)) {
-          useCreateStore.getState().setError(`Generation failed: ${e instanceof Error ? e.message : String(e)}`)
+          useCreateStore.getState().setError(`Generation failed: ${detailOf(e)}`)
         }
       } finally {
         useCreateStore.getState().setIsGenerating(false)
@@ -1904,11 +1987,11 @@ export function useCreate() {
       return
     }
 
-    // Everything below is the ComfyUI path. A Mac has no ComfyUI and never
-    // starts one, so a run that was not taken by one of the two MLX branches
+    // Everything below is the ComfyUI path. A Mac without ComfyUI connected
+    // never starts one, so a run that was not taken by the MLX branches
     // above ends here, in the Mac's words, before a sentence about ComfyUI
     // can be said (persona walk, 09.10.2026, Fund 12).
-    if (isMlxImageHost()) {
+    if (mlxOnlyCreateHost(isMlxImageHost(), useCreateStore.getState().comfyRunning)) {
       const laneList = mode === 'image' ? state.imageModelList : state.videoModelList
       setError(macNoLocalLaneLine(mode, laneList.length > 0))
       return
@@ -1916,6 +1999,13 @@ export function useCreate() {
 
     setError(null)
     let activeModel = localOp ? localOpModel : isUpscale ? (upscaleModel ?? '') : (mode === 'image' ? effImageModel : videoModel)
+    // Edit/expand of an MLX model already returned on the MLX lane. Anything
+    // still here with an MLX id (cutout, upscale, animate, …) must not be
+    // renamed into the first Comfy checkpoint or sent as ckpt_name.
+    if (isMlxImageModel(activeModel)) {
+      setError(`"${activeModel}" runs on Apple MLX. It is not a ComfyUI checkpoint.`)
+      return
+    }
     // Chip↔run agreement (live-caught on the extend E2E): the picker DISPLAYS
     // the first capable model when the stored pick can't run the current
     // intent, but submit read the raw store — the run then used a model the
@@ -1951,19 +2041,8 @@ export function useCreate() {
     const animateSlots = intent === 'animate'
       ? Math.max(localAnimateReferenceSlots(activeModel), ownAnimateWf ? ownWorkflowPictureSlots(ownAnimateWf.workflow, ownAnimateWf.parameterMap?.inputImage?.nodeId) : 0)
       : 0
-    const animateExtras = intent === 'animate'
-      ? {
-        ...(state.endImage?.filename && localEndFrame(activeModel) ? { endImage: state.endImage.filename } : {}),
-        ...(animateSlots > 0 && references.some((r) => r.filename)
-          ? { referenceImages: references.map((r) => r.filename).filter(Boolean).slice(0, animateSlots) }
-          : {}),
-      }
-      : {}
     // B45: reference images for text to image, as many as the model reads.
     const createRefSlots = intent === 'image' && !isI2I ? createReferenceSupport(imageModelType, activeModel).slots : 0
-    const createRefNames = createRefSlots > 0
-      ? state.imageReferences.map((r) => r.filename).filter(Boolean).slice(0, createRefSlots)
-      : []
 
     // Background removal is prompt-free and model-independent (RMBG node);
     // lipsync/motion drive off their media inputs (the builder supplies a
@@ -1985,6 +2064,10 @@ export function useCreate() {
     }
     if (isRemoveBg && !effInputImage) {
       setError('Please add an image to remove its background.')
+      return
+    }
+    if (intent === 'eraser' && !mask && !stagedMaskFilename) {
+      setError('Please paint a mask over what to erase.')
       return
     }
     if (!localOp && isI2I && !isRemoveBg && !effInputImage) {
@@ -2012,7 +2095,7 @@ export function useCreate() {
     // already routes it correctly: no mask means isInpaint is false and the
     // request falls into the LoadImage → VAEEncode → KSampler(denoise) i2i
     // branch, driven by the Edit strength slider.
-    if (!isRemoveBg && !activeModel) {
+    if (!isRemoveBg && intent !== 'upscale' && !activeModel) {
       if (localOp === 'music') {
         setError('No music model installed. Use Download & install above to get ACE Step, then generate.')
       } else if (localOp === 'lipsync') {
@@ -2154,6 +2237,41 @@ export function useCreate() {
     setProgress(0, 'Preparing workflow...')
 
     try {
+      // On macOS with a connected ComfyUI, stageLocally wrote input images to
+      // LU's local disk folder (`.../start-images/...`) for MLX. Ensure every
+      // image reaching ComfyUI LoadImage is uploaded via `/upload/image` and
+      // referenced by its relative ComfyUI input filename.
+      const comfyInputImage = source
+        ? (await ensureComfyInputFilename(source, 'source.png')) ?? effInputImage
+        : effInputImage
+      const comfyI2vImage = source
+        ? (await ensureComfyInputFilename(source, 'source.png')) ?? effI2vImage
+        : effI2vImage
+      const maskFilename = mask && !isRemoveBg
+        ? (await ensureComfyInputFilename(mask, 'mask.png')) ?? stagedMaskFilename
+        : stagedMaskFilename
+      const comfyRefNames = (isI2I && !isRemoveBg && comfyInputImage && references.length > 0)
+        || (qwenEnhancer?.mode === 'i2i' && comfyInputImage && references.length > 0)
+        || (intent === 'animate' && animateSlots > 0 && references.length > 0)
+        ? (await Promise.all(references.map((r, i) => ensureComfyInputFilename(r, `reference-${i + 2}.png`))))
+          .filter((name): name is string => !!name)
+        : []
+      const comfyEndImage = intent === 'animate' && state.endImage && localEndFrame(activeModel)
+        ? await ensureComfyInputFilename(state.endImage, 'end.png')
+        : undefined
+      const animateExtras = intent === 'animate'
+        ? {
+          ...(comfyEndImage ? { endImage: comfyEndImage } : {}),
+          ...(animateSlots > 0 && comfyRefNames.length > 0
+            ? { referenceImages: comfyRefNames.slice(0, animateSlots) }
+            : {}),
+        }
+        : {}
+      const createRefNames = createRefSlots > 0 && state.imageReferences.length > 0
+        ? (await Promise.all(state.imageReferences.slice(0, createRefSlots).map((r, i) => ensureComfyInputFilename(r, `reference-${i + 1}.png`))))
+          .filter((name): name is string => !!name)
+        : []
+
       // The Qwen prompt enhancer writes now: the chat model has left the card,
       // and the enhancer leaves it again before the picture's models load
       // (runQwenEnhancer unloads it). An edit shows it the same pictures, in
@@ -2162,8 +2280,8 @@ export function useCreate() {
       if (qwenEnhancer) {
         setProgress(3, IMPROVING_PROMPT)
         const signal = abortRef.current?.signal
-        const images = qwenEnhancer.mode === 'i2i' && effInputImage
-          ? [effInputImage, ...references.map((r) => r.filename).filter(Boolean).slice(0, extraReferenceSlots(imageModelType, activeModel))]
+        const images = qwenEnhancer.mode === 'i2i' && comfyInputImage
+          ? [comfyInputImage, ...comfyRefNames.slice(0, extraReferenceSlots(imageModelType, activeModel))]
           : []
         const enhancerGraph = await buildWithFixups(
           () => buildQwenEnhancerWorkflow({ file: qwenEnhancer.file, mode: qwenEnhancer.mode, prompt: scenePrompt, images, seed: runSeed }),
@@ -2212,22 +2330,22 @@ export function useCreate() {
       const baseParams = {
         prompt, negativePrompt: removeRun && !negativePrompt.trim() ? REMOVE_NEGATIVE_COMFY : negativePrompt,
         ...(transparentRequested ? { transparent: true } : {}), model: activeModel, sampler, scheduler, steps, cfgScale, width, height, seed: runSeed, batchSize,
-        ...(isRemoveBg && effInputImage ? { removebg: true, inputImage: effInputImage } : {}),
+        ...(isRemoveBg && comfyInputImage ? { removebg: true, inputImage: comfyInputImage } : {}),
         // Discord 2026-09-25 (a user: "a house becomes a tennis court"): at
         // strength 1.00 the builder read denoise >= 1 as "no img2img" and
         // dropped the source without a word. Edit always keeps the source;
         // 0.95 is the most it repaints (the slider tops out there too).
-        ...(isI2I && !isRemoveBg && effInputImage ? { inputImage: effInputImage, denoise: removeRun ? 1 : Math.min(denoise, EDIT_MAX_DENOISE) } : {}),
+        ...(isI2I && !isRemoveBg && comfyInputImage ? { inputImage: comfyInputImage, denoise: removeRun ? 1 : Math.min(denoise, EDIT_MAX_DENOISE) } : {}),
         // B46: a Qwen edit reads its own Edit strength (1 = as before); the
         // builder ignores it on every other family.
-        ...(isI2I && !isRemoveBg && effInputImage && state.editStrength < 1 ? { editStrength: state.editStrength } : {}),
+        ...(isI2I && !isRemoveBg && comfyInputImage && state.editStrength < 1 ? { editStrength: state.editStrength } : {}),
         // C75: a Qwen-Image 2.1 edit in the shape of the size fields. Only
         // the edit graph of that model reads it (dynamic-workflow.ts).
-        ...(isI2I && !isRemoveBg && effInputImage && (imageModelType === 'qwenimage' || imageModelType === 'minimaxh3image') && state.qwenEditShape === 'canvas' ? { editShape: 'canvas' as const } : {}),
+        ...(isI2I && !isRemoveBg && comfyInputImage && (imageModelType === 'qwenimage' || imageModelType === 'minimaxh3image') && state.qwenEditShape === 'canvas' ? { editShape: 'canvas' as const } : {}),
         // GH #144: further references ride along; the builder keeps only as
         // many as the model's family takes (lib/edit-references).
-        ...(isI2I && !isRemoveBg && effInputImage && references.some((r) => r.filename)
-          ? { referenceImages: references.map((r) => r.filename).filter(Boolean) }
+        ...(isI2I && !isRemoveBg && comfyInputImage && comfyRefNames.length > 0
+          ? { referenceImages: comfyRefNames }
           : {}),
         ...(createRefNames.length > 0 ? { referenceImages: createRefNames } : {}),
         ...(!isRemoveBg && maskFilename ? { maskImage: maskFilename, growMaskBy } : {}),
@@ -2259,12 +2377,12 @@ export function useCreate() {
       // legacy fallback here — REJECT-AND-REPORT via WorkflowUnavailableError
       // is the whole point (an "Update ComfyUI" message instead of a broken
       // graph). ──
-      if (isUpscale && upscaleModel && effInputImage) {
+      if (isUpscale && upscaleModel && comfyInputImage) {
         setProgress(5, 'Building workflow...')
         const size = { width: source?.width || width, height: source?.height || height }
         workflow = await buildWithFixups(
           () => buildLocalUpscaleWorkflow({
-            image: effInputImage, model: upscaleModel, factor: upscaleFactor,
+            image: comfyInputImage, model: upscaleModel, factor: upscaleFactor,
             sourceWidth: size.width, sourceHeight: size.height,
           }),
           renderFixupDeps((line) => setProgress(5, line), abortRef.current?.signal),
@@ -2307,7 +2425,7 @@ export function useCreate() {
           setProgress(3, 'Uploading your video...')
           drivingVideo = await uploadMediaFile(state.videoInput.blob, state.videoInput.name)
           const person = state.swapFigures[0]
-          if (person?.image) swapRef = (await ensureLocalFilename(person.image, person.character ?? 'character')).filename
+          if (person?.image) swapRef = await ensureComfyInputFilename(person.image, person.character ?? 'character.png')
           // Portrait video, portrait run: the lane's size turned to the frame.
           swapSize = swapLocalSize(width, height, state.swapFrame)
         }
@@ -2366,7 +2484,7 @@ export function useCreate() {
           seconds: state.musicDuration,
           lyrics: state.musicLyrics,
           audioFile,
-          refImage: localOp === 'swap' ? swapRef : source?.filename || undefined,
+          refImage: localOp === 'swap' ? swapRef : comfyInputImage || undefined,
           drivingVideo,
           firstFrame,
         }
@@ -2381,7 +2499,7 @@ export function useCreate() {
           setProgress(5, `Using workflow: ${laneWf.name}...`)
           workflow = injectLaneParameters(laneWf.workflow, laneWf.parameterMap, {
             model: activeModel, seed: runSeed,
-            refImage: source?.filename || undefined, drivingVideo,
+            refImage: comfyInputImage || undefined, drivingVideo,
           }, useWorkflowStore.getState().paramOverrides[laneWf.id])
           builderUsed = 'custom'
         } else {
@@ -2414,7 +2532,7 @@ export function useCreate() {
       if (customWf) {
         builderUsed = 'custom'
         setProgress(5, `Using workflow: ${customWf.name}...`)
-        const params = mode === 'video' ? { ...baseParams, frames, fps, ...(effI2vImage ? { inputImage: effI2vImage } : {}), ...animateExtras } : baseParams
+        const params = mode === 'video' ? { ...baseParams, frames, fps, ...(comfyI2vImage ? { inputImage: comfyI2vImage } : {}), ...animateExtras } : baseParams
         // The values changed under "Workflow parameters" go in last (GitHub wish #8).
         const overrides = useWorkflowStore.getState().paramOverrides[customWf.id]
         workflow = await injectParameters(customWf.workflow, customWf.parameterMap, params, imageModelType, overrides)
@@ -2422,7 +2540,7 @@ export function useCreate() {
         // Dynamic workflow builder — auto-detects nodes and builds the right pipeline
         setProgress(5, 'Building workflow...')
         try {
-          const genParams = mode === 'video' ? { ...baseParams, frames, fps, ...(effI2vImage ? { inputImage: effI2vImage } : {}), ...animateExtras, ...longVideoParams(opts) } : baseParams
+          const genParams = mode === 'video' ? { ...baseParams, frames, fps, ...(comfyI2vImage ? { inputImage: comfyI2vImage } : {}), ...animateExtras, ...longVideoParams(opts) } : baseParams
           // A missing text encoder / VAE or a too-old ComfyUI is fixed in
           // place after one question, then the build runs again.
           workflow = await buildWithFixups(
@@ -2475,7 +2593,7 @@ export function useCreate() {
               if (choice === 'install') {
                 setProgress(8, 'Installing VHS_VideoCombine (git clone + pip)...')
                 try {
-                  await installCustomNodes(['videohelpersuite'])
+                  await installCustomNodes(['videohelpersuite'], { force: true })
                   setProgress(9, 'Restarting ComfyUI to register the new node...')
                   // Shared with the Create surface on purpose. The version that
                   // used to live here trusted "something answers on the port"
@@ -2513,11 +2631,11 @@ export function useCreate() {
                     return
                   }
                   // Re-build the workflow now that the new node is available
-                  const genParams = { ...baseParams, frames, fps, ...(effI2vImage ? { inputImage: effI2vImage } : {}), ...animateExtras, ...longVideoParams(opts) }
+                  const genParams = { ...baseParams, frames, fps, ...(comfyI2vImage ? { inputImage: comfyI2vImage } : {}), ...animateExtras, ...longVideoParams(opts) }
                   workflow = await buildDynamicWorkflow(genParams, imageModelType)
                   setProgress(10, 'VHS installed, generating MP4...')
                 } catch (instErr) {
-                  setError(`Failed to install VHS_VideoCombine: ${instErr instanceof Error ? instErr.message : String(instErr)}. You can install it manually in ComfyUI Manager.`)
+                  setError(`Failed to install VHS_VideoCombine: ${detailOf(instErr)}. You can install it manually in ComfyUI Manager.`)
                   setIsGenerating(false)
                   return
                 }
@@ -2532,7 +2650,7 @@ export function useCreate() {
 
       // B35: an edit starts from a latent of one; the batch size repeats it,
       // so an edit run makes as many pictures as a Generate run (api/edit-batch).
-      if (intent === 'edit' && isI2I && !isRemoveBg && effInputImage) {
+      if (intent === 'edit' && isI2I && !isRemoveBg && comfyInputImage) {
         workflow = applyEditBatch(workflow, batchSize)
       }
 
@@ -2544,7 +2662,7 @@ export function useCreate() {
       // the EDIT"): the same pass after the edit. Its canvas follows the
       // source (lib/edit-hires), and a masked edit is refused with a line
       // (api/hires-fix).
-      const hiresEdit = intent === 'edit' && isI2I && !isRemoveBg && !!effInputImage
+      const hiresEdit = intent === 'edit' && isI2I && !isRemoveBg && !!comfyInputImage
       // MiniMax H3 Image takes no HiRes pass (its latent has a time axis);
       // Create hides the switch for it, and a switch left on is not applied.
       if (hiresFixEnabled && (intent === 'image' || hiresEdit) && imageModelType !== 'minimaxh3image') {
@@ -2617,7 +2735,7 @@ export function useCreate() {
       try {
         promptId = await submitWorkflow(workflow, CLIENT_ID, livePreview ? { previewMethod: 'auto' } : {})
       } catch (err) {
-        setError(`Failed to submit: ${err instanceof Error ? err.message : String(err)}`)
+        setError(`Failed to submit: ${detailOf(err)}`)
         setIsGenerating(false)
         return
       }
@@ -3074,7 +3192,7 @@ export function useCreate() {
       // A stall verdict is LU giving up, not ComfyUI: what it still delivers
       // goes to the gallery, and the stall line goes away with it.
       if (lateLook && toGallery) {
-        const errorShown = `Generation failed: ${err instanceof Error ? err.message : String(err)}`
+        const errorShown = `Generation failed: ${detailOf(err)}`
         const add = toGallery
         collectLateResult(lateLook, {
           getHistory,
@@ -3090,7 +3208,7 @@ export function useCreate() {
         // never started, and the reason says what it would have needed.
         useCreateStore.getState().setError(`Not started. ${err.message}`)
       } else {
-        const raw = err instanceof Error ? err.message : String(err)
+        const raw = detailOf(err)
         // A85: torch's allocator line never reaches the user. It says the
         // processor ran out of memory, and the plan says by how much.
         const msg = isCpuAllocatorError(raw)
@@ -3132,8 +3250,8 @@ export function useCreate() {
   // path, step 2 runs the video from it. The Mac wires its own engines into
   // the same chain: both steps go through runOnce, whose Mac branches run
   // the image on mflux with the LoRA and the video on MLX from that image.
-  const generateInner = useCallback(async () => {
-    const s = useCreateStore.getState()
+  const generateInner = useCallback(async (snapshot?: CreateState) => {
+    const s = snapshot ? withRunOverride(useCreateStore.getState(), snapshot) : useCreateStore.getState()
     const mac = isMlxImageHost()
     // 3D from text on this machine is two runs (C3D-PLAN 1.2): a picture
     // first, with the image model the user has, then the model from it. The
@@ -3163,7 +3281,7 @@ export function useCreate() {
         after.setThreeDWay('image')
         after.setSource(ref)
       } catch (e) {
-        after.setError(e instanceof Error ? e.message : String(e))
+        after.setError(detailOf(e))
       }
       return
     }
@@ -3217,7 +3335,7 @@ export function useCreate() {
         }, frames)
       } catch (e) {
         if (!(e instanceof MacScenesStopped) || e.message !== 'Stopped.') {
-          useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+          useCreateStore.getState().setError(detailOf(e))
         }
       } finally {
         useCreateStore.getState().setSceneRun(null)
@@ -3283,7 +3401,7 @@ export function useCreate() {
           })
         } catch (e) {
           if (!(e instanceof LongRunStopped) || e.message !== 'Stopped.') {
-            useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+            useCreateStore.getState().setError(detailOf(e))
           }
         } finally {
           if (scenes) useCreateStore.getState().setSceneRun(null)
@@ -3308,7 +3426,7 @@ export function useCreate() {
         intent, imageModelType: s.imageModelList.find((m) => m.name === model)?.type ?? classifyModel(model),
       })
       if (problem) { s.setError(problem); return }
-      await runOnce({ selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { regions })
+      await runOnce({ ...snapshot, selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { regions })
       return
     }
     // W32: Images per run in batches of Batch size, one ComfyUI run after the
@@ -3339,7 +3457,7 @@ export function useCreate() {
       }
     }
     if (s.backend !== 'local' || !isLocalCharacter(s.selectedCharacter)) {
-      await runOnce()
+      await runOnce(snapshot)
       return
     }
     const intent = s.intent()
@@ -3375,13 +3493,13 @@ export function useCreate() {
     }
     if (plan.kind === 'image') {
       await runOnce(
-        { prompt: withTriggerWord(s.prompt, character.triggerWord), selectedLoras: withCharacterLora(s.selectedLoras, file, strength) },
+        { ...snapshot, prompt: withTriggerWord(s.prompt, character.triggerWord), selectedLoras: withCharacterLora(s.selectedLoras, file, strength) },
         { trigger: character.triggerWord },
       )
       return
     }
     if (plan.kind !== 'chain') {
-      await runOnce()
+      await runOnce(snapshot)
       return
     }
     const takesStart = s.videoModelList.find((m) => m.name === effVideo)?.startImage
@@ -3427,7 +3545,7 @@ export function useCreate() {
       if (own.signal.aborted) return
       await runOnce({ source: start, selectedLoras: withoutCharacterLoras(s.selectedLoras) }, { stepLabel: CHAIN_STEP_VIDEO })
     } catch (e) {
-      if (!(e instanceof CharacterChainCancelled)) useCreateStore.getState().setError(e instanceof Error ? e.message : String(e))
+      if (!(e instanceof CharacterChainCancelled)) useCreateStore.getState().setError(detailOf(e))
     } finally {
       if (chainAbort.current === own) chainAbort.current = null
       useCreateStore.getState().setIsGenerating(false)
@@ -3442,23 +3560,53 @@ export function useCreate() {
   const speakText = useCallback((text: string) => speakLocally(text, abortRef), [])
 
 
+  // Keep the entire Create recipe together (prompt rewrite, batch, HiRes
+  // passes and memory handoff). Rust arbitrates each engine call with the API.
+  // An explicit Queue click takes a snapshot. A double click on Create still
+  // starts just one job, and editing the composer never mutates a waiting job.
+  const pending = useRef<PendingImage[]>([])
+  const [queuedImages, setQueuedImages] = useState<{ id: string; prompt: string }[]>([])
+  const [imageActive, setImageActive] = useState(false)
+  const publishQueue = useCallback(() => {
+    setQueuedImages(pending.current.map(({ id, snapshot }) => ({ id, prompt: snapshot.prompt || 'Image edit' })))
+  }, [])
+  const cancelQueuedImage = useCallback((id: string) => {
+    pending.current = pending.current.filter((item) => item.id !== id)
+    publishQueue()
+  }, [publishQueue])
+  const enqueueImage = useCallback(() => {
+    const snapshot = useCreateStore.getState()
+    if (!generateInFlight.current || !imageActive || !queueableImage(snapshot) || pending.current.length >= 7) return
+    // Avoid retaining the whole gallery (including image data URLs) in
+    // every recipe while new results arrive.
+    pending.current.push({ id: uuid(), snapshot: { ...snapshot, gallery: [] } })
+    publishQueue()
+  }, [imageActive, publishQueue])
+
   const generate = useCallback(async () => {
-    // A run of another tab is going (a training, a render): this tab starts
-    // nothing until it is over (foreign-run.ts).
     if (foreignRun(useCreateStore.getState())) return
     if (generateInFlight.current) {
-      // Not a double click: the run was cancelled, the surface is free, and
-      // the engine is still at the image. Said, and not swallowed.
-      if (imageStillFinishing.current) useCreateStore.getState().setError(PREVIOUS_IMAGE_FINISHING)
+      if (imageStillFinishing.current) enqueueImage()
       return
     }
     generateInFlight.current = true
+    setImageActive(queueableImage(useCreateStore.getState()))
     try {
       await generateInner()
+      while (pending.current.length) {
+        const next = pending.current.shift()!
+        publishQueue()
+        await generateInner(next.snapshot)
+      }
     } finally {
       generateInFlight.current = false
+      setImageActive(false)
+      if (pending.current.length) {
+        pending.current = []
+        publishQueue()
+      }
     }
-  }, [generateInner])
+  }, [generateInner, enqueueImage, publishQueue])
 
   const cancel = useCallback(async () => {
     abortRef.current?.abort()
@@ -3508,6 +3656,7 @@ export function useCreate() {
     mlxMissing,
     checkConnection,
     fetchModels,
+    imageActive, queuedImages, enqueueImage, cancelQueuedImage,
     generate,
     cancel,
     speakText,

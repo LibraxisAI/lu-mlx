@@ -127,10 +127,11 @@ export function lorasForRun(
 export function skippedLorasLine(missing: string[], otherModel: string[]): string | null {
   const parts: string[] = []
   if (missing.length) parts.push(`no longer in models/loras: ${missing.map(stemOf).join(', ')}`)
-  const characters = otherModel.filter((n) => !knownLora(n)?.catalogName)
+  const characters = otherModel.filter((n) => parseLocalCharacterLora(n)?.base === 'zimage')
   if (characters.length) parts.push(`Z-Image characters only: ${characters.map(stemOf).join(', ')}`)
   for (const name of otherModel) {
     const known = knownLora(name)
+    if (known && !known.catalogName && !characters.includes(name)) parts.push(`${known.familyLabel} only: ${stemOf(name)}`)
     if (known?.catalogName) parts.push(`${known.familyLabel} only: ${known.catalogName}`)
   }
   return parts.length ? `Skipping LoRA ${parts.join('; ')}` : null

@@ -95,9 +95,7 @@ export function parseInstallMethod(raw: unknown): InstallMethod | null {
 /** Whether the update runs through LU's own install instead of the plugin.
  *
  *  The mirror of self_migrate::migrates_itself, plus the one question the Rust
- *  side leaves to its caller: off Linux there is nothing to migrate to. A
- *  macOS app in /Applications reports 'unknown' as well, and there the plugin
- *  works. */
+ *  side leaves to its caller: off Linux there is nothing to migrate to. */
 export function installsItself(method: InstallMethod | null): boolean {
   if (!method || !isLinux()) return false
   switch (method.kind) {
@@ -142,8 +140,7 @@ interface UpdateState {
    * Feld und laesst `lastChecked` in Ruhe.
    */
   lastCheckFailed: boolean
-  /** The check reached the server, and the release it found carries no build
-   *  for this platform. See `releaseHasNoBuildForThisPlatform`. */
+  /** The macOS fork uses signed DMGs and has no in-app update channel. */
   noBuildForPlatform: boolean
   dismissed: string | null
   /** Fetch the update in the background as soon as it is found, so the badge
@@ -182,6 +179,7 @@ interface UpdateState {
 
 // ── Config ────────────────────────────────────────────────────
 
+const MAC_RELEASES = 'https://github.com/LibraxisAI/lu-mlx/releases'
 const GITHUB_REPO = 'purpledoubled/locally-uncensored'
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000 // 6 hours
 const INITIAL_DELAY = 5_000
@@ -245,19 +243,26 @@ export function isNewerVersion(latest: string, current: string): boolean {
   return lPatch > cPatch
 }
 
-/**
- * True when the updater refused because `latest.json` has no entry for this
- * platform.
- *
- * The plugin's own error for it is `Error::TargetNotFound`, and what reaches
- * the frontend is its text: "the platform `darwin-aarch64` was not found in
- * the response `platforms` object" (tauri-plugin-updater, src/error.rs). The
- * variant name is accepted too, in case a later plugin version sends it.
- */
-export function releaseHasNoBuildForThisPlatform(error: unknown): boolean {
-  const text = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error ?? '')
-  return /TargetNotFound/.test(text) || /platform\b.*\bwas not found in the response/i.test(text)
-}
+const idleUpdate = {
+  latestVersion: null,
+  updateAvailable: false,
+  releaseNotes: null,
+  isChecking: false,
+  lastChecked: null,
+  lastCheckFailed: false,
+  dismissed: null,
+  downloadStatus: 'idle',
+  downloadProgress: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  errorMessage: null,
+  progressNote: null,
+  installMethod: null,
+} as const
+
+// b3329156 removed the native updater from Oh My LU. No upstream offer,
+// download or dismissal is meaningful in this profile, even in browser dev.
+const macUpdateState = { ...idleUpdate, noBuildForPlatform: true, autoDownload: false }
 
 // ── Store ─────────────────────────────────────────────────────
 
@@ -265,23 +270,9 @@ export const useUpdateStore = create<UpdateState>()(
   persist(
     (set, get) => ({
       currentVersion,
-      latestVersion: null,
-      updateAvailable: false,
-      releaseNotes: null,
-      isChecking: false,
-      lastChecked: null,
-      lastCheckFailed: false,
+      ...idleUpdate,
       noBuildForPlatform: false,
-      dismissed: null,
       autoDownload: true,
-
-      downloadStatus: 'idle',
-      downloadProgress: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      errorMessage: null,
-      progressNote: null,
-      installMethod: null,
 
       refreshInstallMethod: async () => {
         const known = get().installMethod
@@ -294,6 +285,10 @@ export const useUpdateStore = create<UpdateState>()(
       },
 
       checkForUpdate: async (force = false) => {
+        if (isMacOS()) {
+          set({ ...macUpdateState, lastChecked: Date.now() })
+          return
+        }
         const state = get()
         if (state.isChecking) return
         if (!force && state.lastChecked && Date.now() - state.lastChecked < CHECK_INTERVAL) return
@@ -385,30 +380,17 @@ export const useUpdateStore = create<UpdateState>()(
               lastCheckFailed: false,
             })
           }
-        } catch (e) {
-          // A release without a Mac build is not a broken connection: the
-          // server answered, it just has nothing for this machine. That is
-          // the state of every Mac install until the first Mac release is
-          // out, and again after any release whose Mac job was skipped.
-          // Windows and Linux keep the old answer word for word.
-          if (releaseHasNoBuildForThisPlatform(e) && isMacOS()) {
-            _pendingUpdate = null
-            set({
-              isChecking: false,
-              lastChecked: Date.now(),
-              lastCheckFailed: false,
-              noBuildForPlatform: true,
-              updateAvailable: false,
-              latestVersion: null,
-              releaseNotes: null,
-            })
-            return
-          }
+        } catch {
           set({ isChecking: false, lastCheckFailed: true, noBuildForPlatform: false })
         }
       },
 
       downloadUpdate: async () => {
+        if (isMacOS()) {
+          set(macUpdateState)
+          return
+        }
+
         // Where the plugin cannot deliver, LU fetches its own AppImage
         // instead. Same button, same progress bar, and nothing on screen says
         // which of the two lanes ran.
@@ -465,6 +447,11 @@ export const useUpdateStore = create<UpdateState>()(
       },
 
       installAndRestart: async () => {
+        if (isMacOS()) {
+          set(macUpdateState)
+          return
+        }
+
         // The install method decides the lane, not whichever handle happens to
         // be lying around. checkForUpdate fills `_pendingUpdate` on every
         // install, this one included, so asking it instead would send an Arch
@@ -554,7 +541,7 @@ export const useUpdateStore = create<UpdateState>()(
           } else if (handle) {
             // On Windows this does not come back: the plugin starts the
             // installer and ends the process, and the installer starts the
-            // new version itself. On macOS and Linux it returns here with the
+            // new version itself. On Linux it returns here with the
             // new files in place, and all that used to follow was a plain
             // exit. The button says "Restart Now", so the app closed and the
             // user was left to find the icon again (GitHub discussion 150).
@@ -588,6 +575,10 @@ export const useUpdateStore = create<UpdateState>()(
       },
 
       setAutoDownload: (on: boolean) => {
+        if (isMacOS()) {
+          set(macUpdateState)
+          return
+        }
         set({ autoDownload: on })
         // Turning it on with an update already waiting should act immediately,
         // not at the next 6h tick.
@@ -597,12 +588,17 @@ export const useUpdateStore = create<UpdateState>()(
       },
 
       openReleasePage: () => {
-        void openExternal(`https://github.com/${GITHUB_REPO}/releases/latest`)
+        void openExternal(isMacOS() ? MAC_RELEASES : `https://github.com/${GITHUB_REPO}/releases/latest`)
       },
     }),
     {
       name: 'lu-update-checker-v2',
       storage: safeJSONStorage(),
+      // Discard the whole upstream snapshot before Zustand publishes it to
+      // subscribers. The post-hydration version comparison alone is too late.
+      merge: (persisted, current) => isMacOS()
+        ? { ...current, ...macUpdateState }
+        : { ...current, ...persisted as Partial<UpdateState> },
       // downloadStatus is deliberately NOT persisted: the Update handle lives
       // in module-level `_pendingUpdate`, which dies with the process — a
       // rehydrated 'downloaded'/'downloading'/'error' state would render badge
@@ -726,6 +722,11 @@ let _initDone = false
 export function initUpdateChecker() {
   if (_initDone) return
   _initDone = true
+  if (isMacOS()) {
+    // Replace any stale localStorage entry without scheduling either timer.
+    useUpdateStore.setState(macUpdateState)
+    return
+  }
 
   setTimeout(() => {
     const { lastChecked, checkForUpdate } = useUpdateStore.getState()

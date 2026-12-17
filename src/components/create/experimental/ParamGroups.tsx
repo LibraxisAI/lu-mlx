@@ -14,7 +14,7 @@ import { MAC_EDIT_DEAD_SIDE, editCanvas, laneImageModel, macEditSide, runsAtOwnS
 import { qwenEditResolution } from '../../../api/dynamic-workflow'
 import { openMlxLoraFolder, mlxLoraAlphaNote, mlxLoraRefusal } from '../../../api/mlx-loras'
 import { MLX_VIDEO_MIN_FRAMES, mlxFramesOnGrid, mlxVideoLaneEntry, mlxVideoMaxFrames, mlxVideoRunSize } from '../../../api/mlx-video'
-import { INTENT_MAP } from './intents'
+import { INTENT_MAP, mlxOnlyCreateHost } from './intents'
 import { SAMPLERS as SAMPLERS_FALLBACK, SCHEDULERS as SCHEDULERS_FALLBACK } from './badges'
 import { samplerOptions, schedulerOptions } from '../../../lib/sampler-names'
 import { Section } from '../ui/Section'
@@ -69,8 +69,8 @@ export function ParamGroups() {
   // Expert knob (sampler, scheduler, VAE, clip-skip; LoRA has no list without
   // ComfyUI, and denoise/mask belong to intents that aren't local there) is
   // silently dropped, so the whole Expert section is dead on the local Mac.
-  // Keep it on Mac-cloud and on the ComfyUI hosts (Windows/Linux).
-  const isMlxLocal = !isCloud && isMlxImageHost()
+  // Keep it on Mac-cloud and on the ComfyUI hosts (Windows/Linux or Mac with ComfyUI connected).
+  const isMlxLocal = !isCloud && mlxOnlyCreateHost(isMlxImageHost(), s.comfyRunning)
   // R2-28, Entscheid vom 12.09.2026: auf der LOKALEN Musikbahn waren fuenf
   // Expert-Regler sichtbar und alle fuenf tot. `dynamic-workflow.ts` nagelt
   // sampler_name, scheduler und denoise fuer Audio fest, `LocalOpParams`
@@ -173,7 +173,7 @@ export function ParamGroups() {
   // never to 1024: the model does not edit there, so the run takes 1056
   // (lib/image-engines). Where the canvas works out to 1024, the settings
   // say which size runs.
-  const macEditRuns = isMlxLocal && meta.id === 'edit' && qwenEditResolution(s.width, s.height) === MAC_EDIT_DEAD_SIDE
+  const macEditRuns = isMlxLocal && laneType === 'qwenimage' && meta.id === 'edit' && qwenEditResolution(s.width, s.height) === MAC_EDIT_DEAD_SIDE
     ? macEditSide(MAC_EDIT_DEAD_SIDE)
     : null
   // The Mac's music engine takes the style, the lyrics, the length and the
@@ -203,10 +203,14 @@ export function ParamGroups() {
   // sliders (lib/edit-hires). Without a source there is nothing to name yet.
   // C75: a Qwen-Image 2.1 edit picks its shape, on ComfyUI and on the Mac.
   // MiniMax H3 Image the same, on ComfyUI (3.1.3).
+  const singleSource = isMlxLocal && s.imageModelList.find((m) => m.name === laneModel)?.editImages === 1
   const qwenEditShapeShown = isEdit && !isCloud && showSize
-    && (laneType === 'qwenimage' || (laneType === 'minimaxh3image' && !isMlxLocal))
+    && (singleSource || laneType === 'qwenimage' || (laneType === 'minimaxh3image' && !isMlxLocal))
   const macShapeChosen = qwenEditShapeShown && isMlxLocal && s.qwenEditShape === 'canvas'
-  const hiresBase = isEdit && !macHires
+  const macSource = isEdit && macHires && s.qwenEditShape === 'source' && (singleSource || s.references.length === 0)
+  const hiresBase = macSource || (isEdit && singleSource)
+    ? macShapeChosen ? { width: s.width, height: s.height } : s.source
+    : isEdit && !macHires
     ? editHiresBase({ source: s.source, width: s.width, height: s.height, modelType: laneType, modelName: laneModel, editShape: s.qwenEditShape })
     : isEdit && macHires
       // The Mac's edit comes back in the shape of the source, on the canvas
@@ -352,7 +356,13 @@ export function ParamGroups() {
               ))}
             </div>
             <p className="t-micro text-gray-500">
-              {s.qwenEditShape === 'canvas'
+              {singleSource
+                ? s.qwenEditShape === 'canvas'
+                  ? 'The source will be resized to the custom shape on a 16 px grid.'
+                  : 'The edit keeps the source shape on a 16 px grid, up to 2048 px per side.'
+                : macSource
+                  ? 'The edit keeps the source shape on a 32 px grid. The size below sets the reference image budget.'
+                  : s.qwenEditShape === 'canvas'
                 ? `The edit comes out ${qwenEditOut?.width ?? s.width}×${qwenEditOut?.height ?? s.height} px. The whole picture is the model's reference, nothing of it is cut off.`
                 : `The edit keeps the shape of the picture${qwenEditOut ? `, at ${qwenEditOut.width}×${qwenEditOut.height} px` : ''}. The size below sets how many pixels.`}
             </p>
@@ -381,7 +391,7 @@ export function ParamGroups() {
         )}
         {macEditRuns && (
           <p className="t-micro text-gray-500" data-testid="mac-edit-runs-at">
-            This edit runs at {macEditRuns} px, not {MAC_EDIT_DEAD_SIDE}: the model does not edit on a {MAC_EDIT_DEAD_SIDE} px canvas.
+            Qwen uses {macEditRuns} px for the reference image budget. Only a square {MAC_EDIT_DEAD_SIDE} px output moves to {macEditRuns} px.
           </p>
         )}
         {/* D#93 (stasicby): Wan's native sizes as one-click chips, an
@@ -415,7 +425,11 @@ export function ParamGroups() {
           {ASPECT_RATIOS.map((r) => (
             <button
               key={r.label}
-              onClick={() => { const d = applyAspect(s.width, s.height, r.w, r.h); s.setSize(d.width, d.height) }}
+              onClick={() => {
+                const d = applyAspect(s.width, s.height, r.w, r.h)
+                s.setSize(d.width, d.height)
+                if (qwenEditShapeShown && isMlxLocal) s.setQwenEditShape('canvas')
+              }}
               className="px-1.5 py-0.5 rounded border border-white/[0.08] t-control text-gray-400 hover:text-gray-200 hover:bg-white/[0.06] transition-colors"
             >{r.label}</button>
           ))}

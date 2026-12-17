@@ -25,9 +25,15 @@ describe('Verzeichnisnamen dieses Builds', () => {
     'utf8',
   )
 
-  /** `pub const NAME: &str = "wert";` auflösen. */
+  /**
+   * `pub const NAME: &str = "wert";` auflösen — die Linux/Windows-Variante.
+   * Die macOS-Produktgabel hat eigene Namen hinter
+   * `#[cfg(target_os = "macos")]`; die TS-Seite bedient nur `npm run dev`
+   * (vite-Middlewares, Dev-Jail) und rechnet mit den Upstream-Namen, die
+   * hinter `#[cfg(not(target_os = "macos"))]` stehen.
+   */
   function rustConst(name: string): string {
-    const m = new RegExp(`pub const ${name}: &str =\\s*"([^"]*)";`).exec(rust)
+    const m = new RegExp(`#\\[cfg\\(not\\(target_os = "macos"\\)\\)\\]\\s*pub const ${name}: &str =\\s*"([^"]*)";`).exec(rust)
     expect(m, `${name} nicht in app_identity.rs gefunden`).not.toBeNull()
     return m![1]
   }

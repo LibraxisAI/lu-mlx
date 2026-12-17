@@ -21,6 +21,7 @@ use base64::Engine;
 use serde_json::Value;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
+use crate::commands::mlx::queue;
 
 /// Run a media command on the blocking pool and not on the main thread.
 ///
@@ -118,23 +119,23 @@ pub async fn mlx_unload(state: State<'_, AppState>, args: Value) -> Result<Value
 }
 
 #[tauri::command]
-pub async fn mlx_generate(state: State<'_, AppState>, args: Value) -> Result<Value, String> {
-    crate::commands::mlx::mlx_generate(state.inner(), &args).await
+pub async fn mlx_generate(app: AppHandle, args: Value) -> Result<Value, String> {
+    queue::submit(app, args, queue::Operation::Generate).await
 }
 
 /// Rewrite a prompt with the Qwen-Image 2.1 prompt enhancer. Long like an
 /// image, and like `mlx_generate` it waits on an async worker.
 #[tauri::command]
-pub async fn mlx_enhance_prompt(state: State<'_, AppState>, args: Value) -> Result<Value, String> {
-    crate::commands::mlx::mlx_enhance_prompt(state.inner(), &args).await
+pub async fn mlx_enhance_prompt(app: AppHandle, args: Value) -> Result<Value, String> {
+    queue::submit(app, args, queue::Operation::Enhance).await
 }
 
 // Enhance Image on a Mac: SeedVR2 on the second engine
 // (`commands::mlx::mlx_upscale`). Async like `mlx_generate`: it waits for
 // the engine's process and never holds the main thread.
 #[tauri::command]
-pub async fn mlx_upscale(state: State<'_, AppState>, args: Value) -> Result<Value, String> {
-    crate::commands::mlx::mlx_upscale(state.inner(), &args).await
+pub async fn mlx_upscale(app: AppHandle, args: Value) -> Result<Value, String> {
+    queue::submit(app, args, queue::Operation::Upscale).await
 }
 
 #[tauri::command]
@@ -185,6 +186,13 @@ pub async fn mlx_output_reveal(app: AppHandle, args: Value) -> Result<Value, Str
 #[tauri::command]
 pub async fn mlx_cutout(app: AppHandle, args: Value) -> Result<Value, String> {
     off_main(app, args, crate::commands::mlx_cutout::mlx_cutout).await
+}
+
+// Fast local Erase on a Mac, through LaMa (`commands::mlx_erase`).
+
+#[tauri::command]
+pub async fn mlx_erase(app: AppHandle, args: Value) -> Result<Value, String> {
+    off_main(app, args, crate::commands::mlx_erase::mlx_erase).await
 }
 
 #[tauri::command]
@@ -827,7 +835,7 @@ mod off_main_tests {
         for polled in ["video_status", "video_list_models", "mlx_image_models", "mlx_image_install_status",
             "install_mlx_diffusion_status", "video_install_mlx_status", "video_install_model_status", "video_progress",
             "mlx_generate_progress", "mlx_image_cancel_install", "video_cancel_model_install",
-            "mlx_loras", "mlx_loras_open_folder", "mlx_lora_delete", "mlx_output_trash", "mlx_cutout"] {
+            "mlx_loras", "mlx_loras_open_folder", "mlx_lora_delete", "mlx_output_trash", "mlx_cutout", "mlx_erase"] {
             assert!(
                 production.contains(&format!("pub async fn {polled}(app: AppHandle, args: Value) -> Result<Value, String> {{\n    off_main(app, args, ")),
                 "{polled} no longer goes through off_main"

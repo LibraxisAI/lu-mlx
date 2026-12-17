@@ -6,7 +6,7 @@ import { useModelStore } from '../../../stores/modelStore'
 import { createRunModel } from '../../../lib/render/create-studio'
 import { musicText } from '../../../lib/render/music-ui'
 import { useCreateExp } from './CreateContext'
-import { INTENT_MAP, intentNeedsSource } from './intents'
+import { INTENT_MAP, intentNeedsComfyGraph, intentNeedsSource } from './intents'
 import { ThreeDSetupCard, ThreeDVideoHint, useThreeDLocal } from './ThreeDStage'
 import { THREE_D_TEXT } from '../../../lib/three/three-d-text'
 import { SwapStage } from './SwapStage'
@@ -32,9 +32,12 @@ import { mediaRefFrom } from './mediaRef'
 import {
   subscribeInstallRuns, getInstallRun, startInstallRun, cancelInstallRun, clearInstallRun,
 } from '../../../lib/model-install-runs'
-import { GALLERY_DRAG_TYPE, galleryItemUrl, fetchGalleryItemBlob, recoverGalleryUrl } from './galleryUrl'
+import { GALLERY_DRAG_TYPE, fetchGalleryItemBlob } from './galleryUrl'
+import { useComfyMedia } from './useComfyMedia'
 import { InstallCancelled } from '../../../lib/bundle-install'
 import { isMlxImageHost } from '../../../api/mlx-image'
+import { detailOf } from '../../../lib/error-text'
+import { isMlxImageModel } from '../../../lib/mlx-model-name'
 import { bundleForVideoIntent } from '../../../api/comfyui'
 import { getVideoBundles, checkBundlesOnDisk } from '../../../api/discover'
 import { starterBundleFor, type StarterKind } from '../../../lib/starter-bundle'
@@ -126,6 +129,14 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
   const motionModelList = useCreateStore((s) => s.motionModelList)
   const upscaleModelList = useCreateStore((s) => s.upscaleModelList)
   const { connected, modelsLoaded, modelLoadError, capsPending, mlxMissing } = useCreateExp()
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
+  const comfyGraphOnly = comfyRunning && intentNeedsComfyGraph(intent)
+  const imageForLane = comfyGraphOnly && intent !== 'edit'
+    ? imageModelList.filter((m) => !isMlxImageModel(m.name))
+    : imageModelList
+  const videoForLane = comfyGraphOnly
+    ? videoModelList.filter((m) => !isMlxImageModel(m.name))
+    : videoModelList
   // On the cloud backend the utility ops (background removal, …) run on
   // the render service's hosted endpoints — there's no local ComfyUI node to install,
   // so the capability is always ready. Only the local backend gates on the
@@ -136,13 +147,13 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
   const capReady = !meta.capability || backend === 'cloud' || !!caps[meta.capability] || isMlxImageHost()
   // Local model files missing for this intent (fresh PC): gate the stage on a
   // one-click starter-bundle card. connected === false also gates — the same
-  // button installs ComfyUI itself first. connected === null (still probing)
-  // gates nothing, so the card never flashes during startup.
+  // button installs ComfyUI itself first (Windows/Linux) or asks the user to
+  // connect the user's instance (Mac, connect-only). connected === null
+  // (still probing) gates nothing, so the card never flashes during startup.
   //
-  // macOS answers this from MLX, not from ComfyUI: `connected` is deliberately
-  // pinned to null there (there is nothing to connect to), so the rule would
-  // never fire and a Mac with no model installed got an empty stage and no way
-  // to fix it — the setup lived in Settings, where nothing pointed.
+  // macOS still answers image/video missing from MLX when ComfyUI is not
+  // connected. Once it answers, this host is a Comfy host too — see stageGate
+  // `comfyRunning`.
   //
   // Die Regel selbst steht in ./stageGate, weil die Kopfzeile in
   // CreateExperimental dieselbe Antwort braucht: sie haelt ihren roten Balken
@@ -156,8 +167,9 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
     connected,
     comfyStarting,
     modelsLoaded,
+    comfyRunning,
     laneModelCount: laneModelCount(intent, meta.requiresModels, {
-      image: imageModelList, video: videoModelList, audio: audioModelList,
+      image: imageForLane, video: videoForLane, audio: audioModelList,
       lipsync: lipsyncModelList, motion: motionModelList, upscale: upscaleModelList,
     }),
   })
@@ -254,7 +266,7 @@ export function Stage({ hub = false, displayed, onOpenMaskEditor, onEditResult, 
         if (pasteInto === 'source') setPastedSource(ref)
         else addPastedReference(ref)
       } catch (err) {
-        setPasteError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+        setPasteError(`Could not load the image: ${detailOf(err)}`)
       }
     })()
   })
@@ -490,7 +502,7 @@ function InputSlot() {
       const file = new File([blob], item.filename || 'source.png', { type: blob.type || 'image/png' })
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load that gallery image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load that gallery image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -510,7 +522,7 @@ function InputSlot() {
     try {
       setSource(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     } finally {
       setLoading(false)
     }
@@ -587,7 +599,7 @@ function InputSlot() {
                 setLoading(true)
                 setError(null)
                 void loadPhotosAsReferences(c.name, c.photos)
-                  .catch((err: unknown) => setError(`Could not load the photos: ${err instanceof Error ? err.message : String(err)}`))
+                  .catch((err: unknown) => setError(`Could not load the photos: ${detailOf(err)}`))
                   .finally(() => setLoading(false))
               }}
             />
@@ -617,7 +629,7 @@ function InputSlot() {
                   title="Use this image as the source"
                   aria-label="Use this gallery image as the source"
                 >
-                  <img src={galleryItemUrl(g)} alt="" className="w-full h-full object-cover" onError={() => recoverGalleryUrl(g)} />
+                  <GalleryPickThumb item={g} />
                 </button>
               ))}
             </div>
@@ -815,7 +827,7 @@ function ChangeImageButton({ onChange }: { onChange: (r: Awaited<ReturnType<type
     try {
       onChange(await loadImageRef(file))
     } catch (err) {
-      setError(`Could not load the image: ${err instanceof Error ? err.message : String(err)}`)
+      setError(`Could not load the image: ${detailOf(err)}`)
     }
   }
   return (
@@ -934,6 +946,14 @@ const MAC_CANCEL_TITLE = {
   video: 'Stops showing progress here. The download itself keeps running. Follow it in Models, under Video.',
   motion: 'Stops showing progress here. The download itself keeps running.',
 } as const
+
+/** Gallery strip thumb. Must not put a cross-origin `/view` on the img —
+ *  ComfyUI 0.19 answers that with 403 and the webview logs it. */
+function GalleryPickThumb({ item }: { item: GalleryItem }) {
+  const { src, onError, onLoad } = useComfyMedia(item)
+  if (!src) return <span className="block w-full h-full bg-white/[0.04]" />
+  return <img src={src} alt="" className="w-full h-full object-cover" onError={onError} onLoad={onLoad} />
+}
 
 function CapabilityCard({ cap }: { cap: CreateCapability }) {
   const { installCapability } = useCreateExp()
@@ -1137,9 +1157,7 @@ function ModelInstallCard({ kind, startOnly }: { kind: 'image' | 'video' | 'audi
   const runState = useSyncExternalStore(subscribeInstallRuns, () => getInstallRun(kind))
   const { status, err, running: installing } = runState
   const mac = isMlxImageHost()
-  // The two lanes a Mac sets up itself. Every other lane is a cloud teaser
-  // there and never renders this card.
-  // Motion Control too (3.0.8): its LoRA, for the LTX-2.3 pack it runs on.
+  // The MLX lanes a Mac sets up itself; connected ComfyUI handles any other lane.
   const macKind = mac && (kind === 'image' || kind === 'video' || kind === 'motion') ? kind : null
   // Scene to Video installs the same VACE bundle as Motion Control, and says
   // what it is for there.
@@ -1153,7 +1171,7 @@ function ModelInstallCard({ kind, startOnly }: { kind: 'image' | 'video' | 'audi
   // the plan of the setup. Null everywhere else.
   const macVideo = macVideoSetupCopy(MAC_BUNDLE_COPY.video, useMacVideoSetupPlan(macKind === 'video', installing))
   const title = macKind === 'video' ? macVideo.title : copy.title
-  const description = (kind === 'video' && !mac)
+  const description = (kind === 'video' && !macKind)
     ? copy.description + videoBundleLine(intent)
     : kind === 'lipsync' ? copy.description + lipsyncFitLine(cardGb)
     : macKind === 'video' ? macVideo.description : copy.description
@@ -1217,6 +1235,7 @@ export function useStageSetupCard(comfyStarting?: boolean | null): boolean {
   const motion = useCreateStore((s) => s.motionModelList)
   const upscale = useCreateStore((s) => s.upscaleModelList)
   const { connected, modelsLoaded, modelLoadError, capsPending, mlxMissing } = useCreateExp()
+  const comfyRunning = useCreateStore((s) => s.comfyRunning)
   const installRun = useSyncExternalStore(subscribeInstallRuns, () => (meta.requiresModels ? getInstallRun(meta.requiresModels).running : false))
   const capReady = !meta.capability || backend === 'cloud' || !!caps[meta.capability] || isMlxImageHost()
   const live = laneFace(stageSetupAnswer({
@@ -1224,7 +1243,7 @@ export function useStageSetupCard(comfyStarting?: boolean | null): boolean {
     mlxHost: isMlxImageHost(),
     modelsFailed: !!modelLoadError?.startsWith('Failed to load models'),
     requiresModels: meta.requiresModels,
-    mlxMissing, connected, comfyStarting, modelsLoaded,
+    mlxMissing, connected, comfyStarting, modelsLoaded, comfyRunning,
     laneModelCount: laneModelCount(intent, meta.requiresModels, { image, video, audio, lipsync, motion, upscale }),
   }), capabilityAnswer({
     needed: !!meta.capability && backend !== 'cloud' && !isMlxImageHost(),
@@ -1288,6 +1307,16 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
     setDescribing(null)
   }
 
+  // What was left out of the last drop or pick, said once under the photos so
+  // a file never disappears without a word.
+  const [skipNote, setSkipNote] = useState<string | null>(null)
+  // On a Mac the photos of Apple Photos arrive with no MIME type at all
+  // (.HEIC, .HEIF) and the backend converts them with sips; Windows and Linux
+  // keep their `image/*` rule and their picker exactly as before. `accept="image/*"`
+  // stays `"image/*"` on macOS too because Finder's public.image UTI filter
+  // already enables HEIC/AVIF/TIFF/BMP while preserving `[accept="image/*"]` selectors.
+  const macHost = isMlxImageHost()
+
   const addFiles = (files: FileList | File[]) => {
     // One mint, one release: `mediaRefFrom` is the only place a staged file
     // gets a blob: URL, and `addTrainImages` gives back every ref it does not
@@ -1295,9 +1324,15 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
     // Two different photos under one name both stay: the store numbers the
     // second one on. This used to be an
     // inline copy of those two lines with nothing on the other end.
-    const imgs = Array.from(files)
-      .filter((f) => f.type.startsWith('image/'))
-      .map(mediaRefFrom)
+    const all = Array.from(files)
+    const kept = all.filter((f) => f.type.startsWith('image/') || (macHost && (!f.type || f.type === 'application/octet-stream') && MAC_PHOTO_NAME.test(f.name)))
+    const skipped = all.length - kept.length
+    if (macHost) {
+      setSkipNote(skipped > 0
+        ? `${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped because ${skipped === 1 ? 'it is' : 'they are'} not ${skipped === 1 ? 'a photo' : 'photos'}.`
+        : null)
+    }
+    const imgs = kept.map(mediaRefFrom)
     if (imgs.length > 0) addTrainImages(imgs)
   }
 
@@ -1326,11 +1361,12 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
             onPick={(c) => sendPhotosToStudio(c.name, c.photos)}
           />
         )}
+        {skipNote && <div role="status" className="hub-muted hub-fs-125 max-w-[460px] text-center" data-testid="train-skip-note">{skipNote}</div>}
         {tour}
         {trainImages.length > 0 && <div className="hub-train-photos">
           {trainImages.map((img) => (
             <div key={img.name} className="hub-train-photo group">
-              <img src={img.url} alt="" />
+              <TrainPhotoPreview url={img.url} name={img.name} note />
               <button
                 onClick={() => removeTrainImage(img.name)}
                 className="lu-on-dark absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100"
@@ -1358,7 +1394,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
             <div className="grid w-full grid-cols-2 gap-x-3 gap-y-1.5">
               {trainImages.map((img) => (
                 <div key={img.name} className="flex items-center gap-2">
-                  <img src={img.url} alt="" className="h-7 w-7 shrink-0 rounded object-cover" />
+                  <TrainPhotoPreview url={img.url} name={img.name} className="h-7 w-7 shrink-0 rounded object-cover" />
                   <input
                     value={trainCaptions[img.name] ?? ''}
                     onChange={(e) => setTrainCaption(img.name, e.target.value)}
@@ -1409,6 +1445,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
         title={(c) => `Add the ${c.photos.length} photos of ${c.name}`}
         onPick={(c) => sendPhotosToStudio(c.name, c.photos)}
       />
+      {skipNote && <div role="status" className="t-label text-gray-500 text-center shrink-0" data-testid="train-skip-note">{skipNote}</div>}
       {tour && <div className="flex justify-center shrink-0">{tour}</div>}
       {trainImages.length === 0 ? null : (
         <>
@@ -1442,7 +1479,7 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
               {trainImages.map((img) => (
                 <div key={img.name} className="flex flex-col gap-1">
                   <div className="relative group aspect-square rounded-lg overflow-hidden bg-white/[0.03] border border-white/[0.06]">
-                    <img src={img.url} alt="" className="w-full h-full object-cover" />
+                    <TrainPhotoPreview url={img.url} name={img.name} note className="w-full h-full object-cover" />
                     <button
                       onClick={() => removeTrainImage(img.name)}
                       className="lu-on-dark absolute top-1 right-1 p-1 rounded-md bg-black/60 text-gray-300 opacity-0 group-hover:opacity-100 hover:text-white transition-opacity"
@@ -1489,4 +1526,30 @@ export function TrainSetBoard({ compact = false }: { compact?: boolean } = {}) {
       )}
     </div>
   )
+}
+
+/** The photo formats of Apple Photos and Preview that arrive with no MIME type
+ *  (the backend turns them into JPG with sips on a Mac). Case does not count. */
+const MAC_PHOTO_NAME = /\.(heic|heif|avif|tiff?|bmp)$/i
+
+/** A training photo's preview. A format the webview cannot draw (some HEIC and
+ *  AVIF files) shows its name instead of a broken image; the photo itself is
+ *  kept and trained on as it is. Name and sentence are plain text. */
+function TrainPhotoPreview({ url, name, className, note }: { url: string; name: string; className?: string; note?: boolean }) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null)
+  const mac = isMlxImageHost()
+  if (mac && brokenUrl === url) {
+    const sentence = 'Preview not available. The photo is used as it is.'
+    return (
+      <div
+        className={`flex flex-col items-center justify-center gap-0.5 overflow-hidden bg-white/[0.03] px-1 text-center ${className ?? 'h-full w-full'}`}
+        title={`${name}\n${sentence}`}
+        data-testid="train-photo-fallback"
+      >
+        <span className="w-full truncate text-[10px] leading-tight text-gray-400">{name}</span>
+        {note && <span className="text-[9px] leading-tight text-gray-500">{sentence}</span>}
+      </div>
+    )
+  }
+  return <img src={url} alt="" className={className} onError={mac ? () => setBrokenUrl(url) : undefined} />
 }

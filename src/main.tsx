@@ -1,6 +1,7 @@
 import './index.css'
 import { StrictMode, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { initializeUiLocale } from './i18n'
 import { LucideProvider } from 'lucide-react'
 import { ICON_STROKE_PX } from './components/ui/icon-size'
 import { mountFatalError } from './lib/fatal-error'
@@ -80,6 +81,15 @@ async function treeForThisWindow(): Promise<ReactNode> {
     return <OnboardingWindow />
   }
 
+  if (hostWindow === 'main') {
+    const { isMacOS } = await import('./lib/device-kind')
+    if (isMacOS()) {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { importFirstLaunchProfile } = await import('./lib/first-launch-import')
+      await importFirstLaunchProfile(invoke).catch((error) => console.warn('[LU] Profile import failed', error))
+    }
+  }
+
   // Das Hauptfenster wartet, solange das Onboarding drüben läuft — und zwar
   // VOR dem ersten Store-Import, damit es nachher frisch aus localStorage
   // liest, was der Assistent geschrieben hat. Ohne Onboarding-Fenster löst
@@ -102,6 +112,10 @@ async function treeForThisWindow(): Promise<ReactNode> {
 }
 
 async function boot() {
+  // Keep the document language aligned with the shared locale contract before
+  // either the desktop or mobile React tree mounts. English remains the only
+  // registered catalog until a complete translated catalog is accepted.
+  initializeUiLocale()
   const [tree, { ErrorBoundary }] = await Promise.all([
     treeForThisWindow(),
     import('./components/ui/ErrorBoundary'),

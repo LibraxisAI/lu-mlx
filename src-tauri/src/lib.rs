@@ -672,7 +672,7 @@ pub fn run() {
     // phone, locallyuncensored://open-model on the desktop (hf_link.rs).
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     // Updates of a phone app come through the store.
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     // Only the stop shortcut of computer use, registered from Rust while a
     // session runs. The interface gets no permission for this plugin. A phone
@@ -755,6 +755,8 @@ pub fn run() {
             commands::process::set_comfyui_host,
             commands::process::set_ollama_host,
             commands::process::get_ollama_host,
+            commands::process::get_models_root,
+            commands::process::set_models_root,
             commands::process::offload_local_models,
             commands::vram_room::vram_reading,
             // ComfyUI progress WebSocket via Rust (0.19+ origin-check bypass)
@@ -999,6 +1001,8 @@ pub fn run() {
             #[cfg(desktop)]
             commands::gallery_files::reveal_comfy_output,
             #[cfg(desktop)]
+            commands::gallery_files::read_comfy_output,
+            #[cfg(desktop)]
             commands::gallery_files::scan_comfy_output,
             commands::system::restore_stores,
             commands::system::chat_backup_conversations,
@@ -1008,6 +1012,14 @@ pub fn run() {
             commands::system::chat_backup_reveal,
             commands::system::backup_rag_chunks,
             commands::system::restore_rag_chunks,
+            // macOS product fork: a one-time copy of the sanitized
+            // upstream store backup + referenced attachments into the fork's
+            // own folders (first_launch_import.rs). Elsewhere both answer
+            // "not available"; the upstream profile is never written.
+            #[cfg(desktop)]
+            commands::first_launch_import::probe_first_launch_import,
+            #[cfg(desktop)]
+            commands::first_launch_import::import_first_launch_profile,
             commands::system::exit_app,
             commands::system::restart_after_update,
             // Who owns this copy of LU (the updater plugin never asks)
@@ -1127,6 +1139,8 @@ pub fn run() {
             commands::media_cmds::mlx_output_reveal,
             #[cfg(desktop)]
             commands::media_cmds::mlx_cutout,
+            #[cfg(desktop)]
+            commands::media_cmds::mlx_erase,
             #[cfg(desktop)]
             commands::media_cmds::mlx_image_models,
             // Not desktop-only like their neighbours: a model download on a
@@ -1410,6 +1424,11 @@ pub fn run() {
             commands::proxy::register_openai_host,
             commands::proxy::pull_model_stream,
             commands::proxy::cancel_model_pull,
+            // Native OpenAI Responses API (/v1/responses): HTTP SSE and the
+            // persistent WebSocket, behind the same allow-list as the proxy.
+            commands::responses::responses_stream,
+            commands::responses::responses_cancel,
+            commands::responses::responses_close_session,
             // The Cloud switch counts its presses anonymously (funnel.rs)
             commands::funnel::funnel_ping,
             // B7 (the web app Phase 4 inspiration) — one-shot diagnostic probe
@@ -2470,6 +2489,17 @@ mod log_file_tests {
             "commands::install_method_cmd::install_method",
             "commands::self_migrate_cmd::self_migrate_stage",
             "commands::self_migrate_cmd::self_migrate_finish",
+        ] {
+            assert!(SRC.contains(cmd), "{cmd} is not in generate_handler!");
+        }
+    }
+
+    #[test]
+    fn the_first_launch_import_is_reachable() {
+        // concat! so that these lines cannot be their own match.
+        for cmd in [
+            concat!("commands::first_launch_import::probe_first_launch_import", ","),
+            concat!("commands::first_launch_import::import_first_launch_profile", ","),
         ] {
             assert!(SRC.contains(cmd), "{cmd} is not in generate_handler!");
         }

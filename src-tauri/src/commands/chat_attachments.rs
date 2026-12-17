@@ -41,6 +41,33 @@ fn is_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Every `lu-attachment:v1:<64-hex>` id in `text`, read with the same scanner
+/// as restore GC. The first-launch importer copies only the files restore
+/// will actually look up.
+pub(crate) fn attachment_ids_in(text: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    collect_ids(text.as_bytes(), &mut ids);
+    ids
+}
+
+/// Add every complete `<PREFIX><64-hex>` id in `bytes` to `ids`. A reference
+/// cut off at the end of `bytes` is skipped; `scan_file` keeps a tail for it.
+fn collect_ids(bytes: &[u8], ids: &mut HashSet<String>) {
+    let mut i = 0;
+    while let Some(pos) = find(&bytes[i..], PREFIX.as_bytes()) {
+        let start = i + pos + PREFIX.len();
+        if start + 64 > bytes.len() {
+            break;
+        }
+        if let Ok(id) = std::str::from_utf8(&bytes[start..start + 64]) {
+            if is_id(id) {
+                ids.insert(id.to_string());
+            }
+        }
+        i = start;
+    }
+}
+
 fn attachment_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     if !is_id(id) {
         return Err("Invalid attachment id".into());
@@ -421,19 +448,7 @@ fn scan_file(path: &Path) -> Result<HashSet<String>, String> {
                 break;
             }
             window.extend_from_slice(&chunk[..n]);
-            let mut i = 0;
-            while let Some(pos) = find(&window[i..], PREFIX.as_bytes()) {
-                let start = i + pos + PREFIX.len();
-                if start + 64 > window.len() {
-                    break;
-                }
-                if let Ok(id) = std::str::from_utf8(&window[start..start + 64]) {
-                    if is_id(id) {
-                        ids.insert(id.to_string());
-                    }
-                }
-                i = start;
-            }
+            collect_ids(&window, &mut ids);
             // Keep a tail long enough to hold a reference cut by the chunk edge.
             let tail = window.len().saturating_sub(keep);
             window.drain(..tail);

@@ -2,7 +2,7 @@ import { Cloud } from 'lucide-react'
 import { useCreateStore } from '../../../stores/createStore'
 import { useUIStore, type CloudTeaserTarget } from '../../../stores/uiStore'
 import { useSettingsStore } from '../../../stores/settingsStore'
-import { isIntentLocked, pillEntries, visibleIntents, type IntentMeta } from './intents'
+import { isIntentLocked, mlxOnlyCreateHost, pillEntries, visibleIntents, type IntentMeta } from './intents'
 import { HUB_INTENTS, isHubIntent } from '../../../lib/create/character-hub'
 import { isMlxImageHost } from '../../../api/mlx-image'
 import { mlxFollowsMotion, mlxTakesStartImage, mlxTalking } from '../../../api/mlx-video'
@@ -169,7 +169,8 @@ export function useIntentLanes(): { intents: IntentMeta[]; lockedOf: (meta: Inte
   // On an MLX Mac (no ComfyUI at all) those lanes have no local implementation
   // either, so they lock there too. Both rules live in intents.ts so they stay
   // pure + unit tested; this component only renders the verdict.
-  const mlxHost = isMlxImageHost()
+  const macHost = isMlxImageHost()
+  const mlxHost = mlxOnlyCreateHost(macHost, useCreateStore((s) => s.comfyRunning))
   const cloudFeatures = useSettingsStore((s) => s.settings.cloudTeasersEnabled)
   // Animate Image is a local tab on the Mac while an installed video model
   // starts from an image (the catalogue's word, carried on the list entry).
@@ -184,7 +185,7 @@ export function useIntentLanes(): { intents: IntentMeta[]; lockedOf: (meta: Inte
   const mlxMotion = useCreateStore((s) => mlxFollowsMotion(s.videoModelList))
   // And Talking Character while a video model that talks is installed.
   const mlxTalk = useCreateStore((s) => mlxTalking(s.videoModelList).tab)
-  const intents = visibleIntents(backend, mlxHost, cloudFeatures, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
-  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
+  const intents = visibleIntents(backend, mlxHost, cloudFeatures, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
+  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
   return { intents, lockedOf }
 }

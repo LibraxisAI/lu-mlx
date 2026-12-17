@@ -127,14 +127,13 @@ describe('one button, one price', () => {
     expect(useCreateStore.getState().cloudOpModel).toBe('scail-2')
     expect(useCreateStore.getState().cloudStudioCredits).toBe(48000)
     fireEvent.click(button)
-    await flush()
+    expect(await screen.findByText(/Your new video · Bean and Photo/)).toBeTruthy()
     expect(built.models).toEqual(['scail-2'])
     expect(cloud.submits.map((s) => [s.model, s.params.swap_step, s.params.swap_consent])).toEqual([
       ['nano-banana-pro-edit', 'frame', true], ['scail-2', 'video', true],
     ])
     expect(cloud.submits[1].params.source_path).toBe('a/x')
     expect(document.querySelector('[data-swap-one-click=done]')).toBeTruthy()
-    expect(screen.getByText(/Your new video · Bean and Photo/)).toBeTruthy()
     // The result is in the gallery under the swap's name.
     expect(useCreateStore.getState().gallery.some((g) => g.label === 'Swap Character')).toBe(true)
   })
@@ -144,9 +143,8 @@ describe('one button, one price', () => {
     render(<Panel />)
     await flush()
     fireEvent.click(createButton())
-    await flush()
+    expect(await screen.findByText(/refused this image\. Nothing was charged, and the video was not started\./)).toBeTruthy()
     expect(cloud.submits.map((s) => s.params.swap_step)).toEqual(['frame'])
-    expect(screen.getByText(/refused this image\. Nothing was charged, and the video was not started\./)).toBeTruthy()
     expect(screen.getByText('Change character')).toBeTruthy()
     cloud.state.refuse = false
     fireEvent.click(screen.getByText('Turn on Uncensored and retry'))

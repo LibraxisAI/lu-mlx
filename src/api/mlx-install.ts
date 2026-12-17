@@ -193,6 +193,25 @@ function abandonRows(run: Run) {
   store.abandon(`${run.lane}-model`, run.id)
 }
 
+function smallest<T extends { sizeBytes: number; installed: boolean }>(models: T[]): T | null {
+  const missing = models.filter((m) => !m.installed)
+  if (missing.length === 0) return null
+  return missing.reduce((a, b) => (b.sizeBytes < a.sizeBytes ? b : a))
+}
+
+/** The image-engine install already pre-pulls the smallest model. If any image
+ * model is now installed, the local lane is usable and setup is finished; do
+ * not interpret the next missing catalog entry as another required download.
+ *
+ * Size is `sizeBytes` (same field `smallest` compares). Catalog `sizeGB` is
+ * converted at `listMlxImageModels` / `listVideoModels`; this helper must not
+ * reintroduce `sizeGB` or `undefined < undefined` keeps the first row. */
+export function starterForEmptyImageLane<T extends { sizeBytes: number; installed: boolean }>(
+  models: T[],
+): T | null {
+  return models.some((m) => m.installed) ? null : smallest(models)
+}
+
 /**
  * Bring local MLX media for `kind` from nothing to usable.
  *

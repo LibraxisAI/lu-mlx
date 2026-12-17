@@ -50,13 +50,16 @@ describe('the base table', () => {
 
   it('refuses on each trainer exactly what the Rust side refuses', () => {
     expect(TRAIN_BASES.filter((b) => b.cudaBlock).map((b) => b.id)).toEqual(['qwenimage21', 'ideogram4'])
-    expect(TRAIN_BASES.filter((b) => b.macBlock).map((b) => b.id)).toEqual(['qwenimage21', 'ideogram4'])
+    expect(TRAIN_BASES.filter((b) => b.macBlock).map((b) => b.id)).toEqual(['ideogram4'])
     expect(rust).toContain('TrainBase::Qwen21 => Some("Qwen-Image 2.1 cannot be trained locally')
     expect(macRust).toContain('TrainBase::ZImage | TrainBase::Flux2Klein => None,')
-    // Krea 2 on a Mac: the same 48 GB floor on both sides (29.11.2026).
+    // Krea 2 and Qwen-Image 2.1 on a Mac: the same 48 GB floor on both sides.
     expect(trainBase('krea2').macMinRamGb).toBe(48)
+    expect(trainBase('qwenimage21').macMinRamGb).toBe(48)
     expect(macRust).toContain('pub(crate) const KREA2_MIN_RAM_GB: u32 = 48;')
+    expect(macRust).toContain('pub(crate) const QWEN21_MIN_RAM_GB: u32 = 48;')
     expect(macRust).toContain('"Krea 2 trains on a Mac with {KREA2_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."')
+    expect(macRust).toContain('"Qwen-Image 2.1 trains on a Mac with {QWEN21_MIN_RAM_GB} GB of memory or more. This Mac has {have} GB."')
   })
 })
 
@@ -80,7 +83,12 @@ describe('greyed with the reason, never dropped', () => {
     expect(trainBaseBlock(trainBase('zimage'), true, null, 16)).toBeNull()
     expect(trainBaseBlock(trainBase('flux2klein'), true, null, 16)).toBeNull()
     expect(trainBaseBlockShort(trainBase('krea2'), false, 16)).toBeNull()
-    expect(trainBaseBlock(trainBase('qwenimage21'), true, null)).toContain('no Qwen-Image 2.1 trainer')
+    expect(trainBaseBlock(trainBase('qwenimage21'), true, null, 48)).toBeNull()
+    expect(trainBaseBlock(trainBase('qwenimage21'), true, null, 64)).toBeNull()
+    expect(trainBaseBlock(trainBase('qwenimage21'), true, null, 32)).toBe('Qwen-Image 2.1 trains on a Mac with 48 GB of memory or more. This Mac has 32 GB.')
+    expect(trainBaseBlockShort(trainBase('qwenimage21'), true, null, 32)).toBe('Needs a Mac with 48 GB')
+    expect(trainBaseBlockShort(trainBase('qwenimage21'), false, 24)).toBe('Not in a trainer release')
+    expect(trainBaseBlock(trainBase('ideogram4'), true, null)).toContain('no Ideogram 4 trainer')
   })
 
   it('names the licenses that limit use', () => {
@@ -141,6 +149,20 @@ describe('the Use shelf picks the model of the base', () => {
     expect(characterBaseModel('char_anna_flux2klein.safetensors', list, 'MLX Z-Image Turbo')?.name).toBe('MLX FLUX.2 klein 4B')
     expect(characterRunBlock('char_anna_flux2klein.safetensors', 'sdxl', true, 'flux2')).toBeNull()
     expect(characterRunBlock('char_anna_flux2klein.safetensors', 'zimage', true)).toBe('This character was trained for FLUX.2 Klein 4B. Pick a FLUX.2 Klein 4B model to use it.')
+  })
+
+  it('Qwen-Image 2.1 characters and styles resolve to MLX Qwen-Image 2.1 packs (8-bit -> Turbo -> 4-bit) and never Qwen-Image 2512', () => {
+    const list = [
+      m('MLX Qwen-Image 2512 (8-bit)', 'sdxl'),
+      m('MLX Qwen-Image 2.1 (4-bit)', 'qwenimage', 'qwenimage'),
+      m('MLX Qwen-Image 2.1 Turbo (8-bit)', 'qwenimage', 'qwenimage'),
+      m('MLX Qwen-Image 2.1 (8-bit)', 'qwenimage', 'qwenimage'),
+    ]
+    expect(characterBaseModel('char_anna_qwenimage21.safetensors', list, 'MLX Qwen-Image 2512 (8-bit)')?.name).toBe('MLX Qwen-Image 2.1 (8-bit)')
+    expect(characterBaseModel('style_ink_qwenimage21.safetensors', list, 'MLX Qwen-Image 2.1 Turbo (8-bit)')?.name).toBe('MLX Qwen-Image 2.1 Turbo (8-bit)')
+    expect(characterBaseModel('char_anna_qwenimage21.safetensors', [m('MLX Qwen-Image 2512 (8-bit)', 'sdxl')], '')).toBeNull()
+    expect(characterRunBlock('char_anna_qwenimage21.safetensors', 'qwenimage', true, 'qwenimage')).toBeNull()
+    expect(characterRunBlock('char_anna_qwenimage21.safetensors', 'sdxl', true)).toBe('This character was trained for Qwen Image 2.1. Pick a Qwen Image 2.1 model to use it.')
   })
 })
 

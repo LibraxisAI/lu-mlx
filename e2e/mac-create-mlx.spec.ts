@@ -92,8 +92,8 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
   for (const label of ['Enhance Image', 'Music', 'Extend Video']) {
     await expect(page.getByRole('radio', { name: `${label}, runs on LU Cloud` })).toBeVisible()
   }
-  // Since 3.1.3 Erase has left local mode: no tab and no locked teaser.
-  await expect(page.getByRole('radio', { name: /^Erase Object/ })).toHaveCount(0)
+  // In the macOS fork (0a37b227), Erase Object runs locally via MLX LaMa.
+  await expect(page.getByRole('radio', { name: 'Erase Object', exact: true })).toBeVisible()
   // The Character area is a local tab: "Use character" (Image) runs the
   // LoRA from the Mac's LoRA folder through MLX. Talk and Motion are its
   // actions and show their cloud lock there.
@@ -781,11 +781,11 @@ test('fresh mac: Local Media sets the engine up, and the model is installed in t
   await page.getByRole('button', { name: /^Settings$/ }).click()
   await page.getByRole('button', { name: /AI Backends/i }).click()
 
-  // The Mac gets the MLX panel where other platforms get the ComfyUI panel.
+  // The Mac gets the MLX installer; ComfyUI install is never offered here.
   const section = page.getByRole('button', { name: /Local Media \(Apple MLX\)/i })
   await expect(section).toBeVisible({ timeout: 15_000 })
   await section.click()
-  await expect(page.getByRole('button', { name: /ComfyUI/i })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Install ComfyUI/i })).toHaveCount(0)
 
   // The engine is a setting: it is set up here.
   const panel = page.getByTestId('mlx-media-settings')

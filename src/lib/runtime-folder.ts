@@ -13,6 +13,7 @@ import { formatBytes } from './formatters'
 
 export const RUNTIME_KIND_LABEL: Record<RuntimeKind, string> = {
   voice: 'Voice engine',
+  parakeet: 'Parakeet dictation',
   python: "LU's own Python",
   piperVoices: 'Read-aloud voices',
 }

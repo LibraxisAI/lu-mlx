@@ -66,7 +66,7 @@ android_vorpruefung() {
   if [ -x "$JAVA_HOME/bin/java" ]; then ok "java (JAVA_HOME)"; else missing "JAVA_HOME has no bin/java (expected OpenJDK 17, BAUEN.md 4.1)"; fi
   if [ -d "$ANDROID_HOME/platform-tools" ]; then ok "Android SDK (ANDROID_HOME)"; else missing "ANDROID_HOME is not an Android SDK"; fi
   if [ -d "$NDK_HOME" ]; then ok "Android NDK (NDK_HOME)"; else missing "NDK_HOME does not exist (expected NDK 27.2.12479018)"; fi
-  bt="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -1)"
+  bt="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -1 || true)"
   if [ -n "$bt" ] && [ -x "$(dirname "$bt")/aapt2" ]; then ok "apksigner and aapt2 (build-tools $(basename "$(dirname "$bt")"))"; else missing "apksigner or aapt2 not found under ANDROID_HOME/build-tools. Without them the finished package cannot be checked."; fi
   if command -v rustup >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -q '^aarch64-linux-android$'; then
     ok "rust target aarch64-linux-android"

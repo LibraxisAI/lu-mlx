@@ -3,38 +3,38 @@
   "note": "Every file is fetched by pinned revision and verified against sha256 after download. Paths are relative to the voice models directory. Of the entries with role tts-voice only the chosen one is installed; the others are fetched when the user picks them. Entries with role tts-language and tts-language-voice are the other languages of read-aloud: none is part of the setup, each is fetched when the user installs that language, with the language file of the chosen voice.",
   "models": [
     {
-      "id": "stt-faster-whisper-base-en",
+      "id": "stt-faster-whisper-base",
       "role": "stt",
-      "name": "Whisper base.en (CTranslate2)",
+      "name": "Whisper base multilingual (CTranslate2)",
       "license": "MIT",
-      "license_url": "https://huggingface.co/Systran/faster-whisper-base.en",
-      "source": "https://huggingface.co/Systran/faster-whisper-base.en",
-      "revision": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
-      "dir": "stt/faster-whisper-base.en",
+      "license_url": "https://huggingface.co/Systran/faster-whisper-base",
+      "source": "https://huggingface.co/Systran/faster-whisper-base",
+      "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+      "dir": "stt/faster-whisper-base",
       "files": [
         {
-          "path": "stt/faster-whisper-base.en/config.json",
-          "url": "https://huggingface.co/Systran/faster-whisper-base.en/resolve/3d3d5dee26484f91867d81cb899cfcf72b96be6c/config.json",
-          "size": 2227,
-          "sha256": "f3bc3821e9fc76a27bae538e11ae5b677dcdd352b4600429ce7951d398569aeb"
+          "path": "stt/faster-whisper-base/config.json",
+          "url": "https://huggingface.co/Systran/faster-whisper-base/resolve/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66/config.json",
+          "size": 2309,
+          "sha256": "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a"
         },
         {
-          "path": "stt/faster-whisper-base.en/model.bin",
-          "url": "https://huggingface.co/Systran/faster-whisper-base.en/resolve/3d3d5dee26484f91867d81cb899cfcf72b96be6c/model.bin",
-          "size": 145216508,
-          "sha256": "2a166925539a16005f14ff328359f9b9adb9dc4fb631bb3b227526862e93e2ef"
+          "path": "stt/faster-whisper-base/model.bin",
+          "url": "https://huggingface.co/Systran/faster-whisper-base/resolve/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66/model.bin",
+          "size": 145217532,
+          "sha256": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"
         },
         {
-          "path": "stt/faster-whisper-base.en/tokenizer.json",
-          "url": "https://huggingface.co/Systran/faster-whisper-base.en/resolve/3d3d5dee26484f91867d81cb899cfcf72b96be6c/tokenizer.json",
-          "size": 2128466,
-          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+          "path": "stt/faster-whisper-base/tokenizer.json",
+          "url": "https://huggingface.co/Systran/faster-whisper-base/resolve/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66/tokenizer.json",
+          "size": 2203239,
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"
         },
         {
-          "path": "stt/faster-whisper-base.en/vocabulary.txt",
-          "url": "https://huggingface.co/Systran/faster-whisper-base.en/resolve/3d3d5dee26484f91867d81cb899cfcf72b96be6c/vocabulary.txt",
-          "size": 422309,
-          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+          "path": "stt/faster-whisper-base/vocabulary.txt",
+          "url": "https://huggingface.co/Systran/faster-whisper-base/resolve/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66/vocabulary.txt",
+          "size": 459861,
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"
         }
       ]
     },

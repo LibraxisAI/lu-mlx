@@ -41,6 +41,10 @@ pub mod engine_sanity;
 // where that engine runs.
 pub mod engine_token;
 pub mod filesystem;
+// The macOS product fork's first-launch import of the upstream profile. Desktop
+// only: a phone has no upstream profile beside it.
+#[cfg(desktop)]
+pub mod first_launch_import;
 pub mod gguf;
 pub mod gpu;
 pub mod gpu_roles;
@@ -65,6 +69,9 @@ pub mod self_migrate;
 pub mod self_migrate_cmd;
 pub mod local_api;
 pub mod local_api_engine;
+pub mod local_api_mlx;
+// POST/GET /v1/responses of the local API server, see local_api_responses.rs.
+pub mod local_api_responses;
 pub mod logging;
 pub mod media_cmds;
 // Create, 3D: open a model in Blender or have Blender make a .blend or FBX.
@@ -77,6 +84,7 @@ pub mod mesh3d_sf3d;
 pub mod hub_prefetch;
 pub mod mlx;
 pub mod mlx_cutout;
+pub mod mlx_erase;
 pub mod mlx_loras;
 // Moves a render of the Mac engines to the system Trash. No such engine on a
 // phone, and the `trash` crate does not compile there.
@@ -84,6 +92,8 @@ pub mod mlx_loras;
 pub mod mlx_outputs;
 pub mod os_trash;
 pub mod mlx_snapshot;
+// F44: package folders in a venv that hold files no installed version claims.
+pub mod venv_strays;
 pub mod music;
 pub mod plugin_rea;
 // External MCP servers started in the agent sandbox (314). Desktop only:
@@ -102,6 +112,8 @@ pub mod neuron;
 pub mod oauth;
 pub mod process;
 pub mod proxy;
+// The native Responses API transport (HTTP SSE + WebSocket), see responses.rs.
+pub mod responses;
 pub mod workflow_fetch;
 pub mod lan_address;
 pub mod remote;

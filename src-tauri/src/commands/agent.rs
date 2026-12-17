@@ -195,8 +195,9 @@ mod path_tests {
         let path = agent_workspace(Some("__remote__"), Some(&state));
         let s = path.to_string_lossy().to_string();
         // No override present → magic key is sanitised as the folder
-        // name and joined under ~/agent-workspace/.
-        assert!(s.contains("agent-workspace"), "got: {}", s);
+        // name and joined under ~/<AGENT_WORKSPACE_DIR>/ (`agent-workspace`,
+        // `oh-my-lu-workspace` in the macOS product fork).
+        assert!(s.contains(crate::app_identity::AGENT_WORKSPACE_DIR), "got: {}", s);
         assert!(s.ends_with("__remote__"), "got: {}", s);
     }
 
@@ -236,7 +237,7 @@ mod path_tests {
 
         let resolved = agent_workspace(Some("__remote__"), Some(&state));
         let s = resolved.to_string_lossy().to_string();
-        assert!(s.contains("agent-workspace") && s.ends_with("__remote__"), "got: {}", s);
+        assert!(s.contains(crate::app_identity::AGENT_WORKSPACE_DIR) && s.ends_with("__remote__"), "got: {}", s);
         assert_ne!(resolved, target);
     }
 

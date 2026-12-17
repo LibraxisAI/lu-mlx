@@ -106,6 +106,9 @@ pub(crate) fn busy_reason(state: &AppState) -> Option<&'static str> {
     if state.voice_loop.job.is_running() {
         return Some("The voice setup is running. Let it finish or cancel it, then move.");
     }
+    if crate::commands::parakeet::is_installing() {
+        return Some("Parakeet dictation is being installed. Wait until it is done, then move.");
+    }
     let running = |s: &std::sync::Arc<std::sync::Mutex<crate::state::InstallState>>| {
         s.lock().map(|s| matches!(s.status.as_str(), "installing" | "downloading" | "running" | "cancelling")).unwrap_or(false)
     };
@@ -188,6 +191,18 @@ fn prove(plan: &EntryMove) -> bool {
             // A setup that stopped before its venv has nothing to start yet.
             !dirs.venv().exists() || crate::commands::voice_loop::install::venv_works(&dirs)
         }
+        Kind::Parakeet => {
+            let dirs = crate::commands::parakeet::Dirs { root: plan.to.clone() };
+            if !dirs.marker().exists() {
+                true
+            } else {
+                let m = crate::commands::parakeet::manifest();
+                match crate::commands::parakeet::this_target().ok().and_then(|t| m.build_for(t)) {
+                    Some(build) => crate::commands::parakeet::is_installed(&dirs, m, build, cfg!(windows)),
+                    None => dirs.marker().is_file(),
+                }
+            }
+        }
         Kind::PiperVoices => true,
     }
 }
@@ -215,6 +230,7 @@ pub(crate) async fn run_runtime_move(app: &AppHandle, state: &AppState) -> Resul
             whisper.stop();
         }
     }
+    crate::commands::parakeet::stop();
     let voice = state.voice_loop.clone();
     let defaults = defaults(app);
     let venvs = engine_venvs(app, state);

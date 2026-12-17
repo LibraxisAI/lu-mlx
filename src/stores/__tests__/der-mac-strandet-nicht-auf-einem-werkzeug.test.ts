@@ -39,15 +39,16 @@ describe('der Mac strandet nicht auf einem Werkzeug, das er lokal nicht hat', ()
   beforeEach(() => {
     useCreateStore.setState({ backend: 'cloud' })
     useCreateStore.getState().setIntent('image')
+    useCreateStore.setState({ comfyRunning: false })
   })
 
-  it('drei Werkzeuge sind lokal auf dem Mac wirklich versteckt', () => {
+  it('zwei Werkzeuge sind lokal auf dem Mac wirklich versteckt', () => {
     // Ohne diesen Fall koennte der Rest gruen sein, weil gar nichts versteckt
     // ist. Genau das waere die stille Fassung des Fehlers. Remove Background
-    // is no longer one of them: the Mac cuts out through Vision.
+    // (Vision) und Erase (LaMa) laufen lokal auf dem Mac.
     const alle = new Set(visibleIntents('cloud', true, true).map((m) => m.id))
     const fehlend = [...alle].filter((id) => !sichtbar().has(id))
-    expect(fehlend.sort()).toEqual(['animate', 'edit', 'eraser'])
+    expect(fehlend.sort()).toEqual(['animate', 'edit'])
   })
 
   it('keins davon ueberlebt den Wechsel auf lokal', () => {
@@ -112,14 +113,19 @@ describe('der Mac strandet nicht auf einem Werkzeug, das er lokal nicht hat', ()
     expect(jetzt()).toBe('video')
   })
 
-  it('ein hosted-only Werkzeug faellt weiter weg, wie bisher', () => {
-    // Negativkontrolle gegen einen zu breiten Griff: Upscale und Eraser haben
-    // keine lokale Bahn und mussten schon vorher weichen.
-    useCreateStore.setState({ backend: 'cloud' })
+  it('ein Comfy-Werkzeug faellt auf MLX-only weg, bleibt aber bei verbundenem ComfyUI', () => {
+    // Upscale/Eraser haben eine lokale ComfyUI-Bahn, aber ohne Instanz auf
+    // :8080 ist das ein totes Graph-Werkzeug. mlxOnly raeumt sie.
+    useCreateStore.setState({ backend: 'cloud', comfyRunning: false })
     useCreateStore.getState().setIntent('upscale')
     useCreateStore.getState().setBackend('local')
     expect(jetzt()).not.toBe('upscale')
     expect(sichtbar().has(jetzt())).toBe(true)
+
+    useCreateStore.setState({ backend: 'cloud', comfyRunning: true })
+    useCreateStore.getState().setIntent('upscale')
+    useCreateStore.getState().setBackend('local')
+    expect(jetzt()).toBe('upscale')
   })
 })
 

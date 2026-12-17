@@ -19,7 +19,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const calls: string[] = []
-const platform = { linux: false }
+// Since b3329156 Linux is the platform where the plugin returns after install.
 const backend = {
   /** Commands that reject, as an older or broken backend would. */
   rejects: new Set<string>(),
@@ -28,8 +28,8 @@ const backend = {
 
 vi.mock('../../api/backend', () => ({
   isTauri: () => true,
-  isLinux: () => platform.linux,
-  isMacOS: () => !platform.linux,
+  isLinux: () => true,
+  isMacOS: () => false,
   openExternal: vi.fn(),
   backendCall: vi.fn(async (cmd: string) => {
     calls.push(`backend:${cmd}`)
@@ -61,7 +61,6 @@ describe('Restart Now brings the app back', () => {
   beforeEach(() => {
     calls.length = 0
     install.mockClear()
-    platform.linux = false
     backend.rejects.clear()
     backend.installMethod = null
     resetUpdateSession()
@@ -119,7 +118,6 @@ describe('Restart Now brings the app back', () => {
 
   it('leaves the lane where LU installs itself on its plain exit', async () => {
     // self_migrate_finish has started the new AppImage already.
-    platform.linux = true
     backend.installMethod = { kind: 'pacman', exe_path: '/usr/bin/locally-uncensored', writable: false }
     await useUpdateStore.getState().checkForUpdate(true)
     await useUpdateStore.getState().downloadUpdate()

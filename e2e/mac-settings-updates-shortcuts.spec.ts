@@ -5,8 +5,8 @@ import { routeCloud, seedOnboardingDone, cloudSwitch } from './support/cloud-moc
 /**
  * Fehlerkontrolle Mac 2, Funde 4, 5, 6 and 8, in the running app.
  *
- * A Mac reads its own hardware, its own data folder, a calm sentence when a
- * release has no Mac build, and its own keys. Each test has its Windows
+ * A Mac reads its own hardware, its own data folder, signed DMG update
+ * instructions, and its own keys. Each test has its Windows
  * counterpart at the bottom: the same screens there read what they always did.
  */
 
@@ -59,7 +59,7 @@ async function giveMachine(page: Page, machine: Machine) {
 }
 
 async function openApp(page: Page, platform: 'mac' | 'windows') {
-  await page.addInitScript(tauriMockInit, { ...BASE, platform })
+  await page.addInitScript(tauriMockInit, { ...BASE, platform, invokeOverrides: { probe_first_launch_import: { available: false } } })
   await giveMachine(page, platform === 'mac' ? MAC_BOOK : WINDOWS_BOX)
   await seedOnboardingDone(page)
   await routeCloud(page, { license: 'active', access: true, mediaLive: true })
@@ -103,22 +103,27 @@ test.describe('a Mac', () => {
     await openSettings(page)
     const body = await openSection(page, 'Privacy')
     await expect(body.getByTestId('data-folder-path')).toHaveText('/Users/ada/Library/Application Support/lu-labs')
-    await expect(body.getByTestId('data-folder-models')).toHaveText('Locally Uncensored/models')
+    await expect(body.getByTestId('data-folder-models')).toHaveText('Oh My LU/models')
     await expect(body).not.toContainText('%APPDATA%')
     await expect(body).not.toContainText('on Windows')
+    await expect(body).not.toContainText('GitHub Releases')
   })
 
-  test('a release without a Mac build: one calm sentence, no connection advice, no badge', async ({ page }) => {
+  // b3329156 excluded the upstream updater from the macOS fork.
+  test('Oh My LU offers only signed DMG releases on macOS', async ({ page }) => {
     await openApp(page, 'mac')
     await openSettings(page)
     const body = await openSection(page, 'Updates')
-    await body.getByRole('button', { name: 'Check for updates' }).click()
-    await expect(body.getByTestId('update-no-build')).toHaveText('No update for this Mac yet.')
+    await expect(body).toContainText('signed macOS DMG')
+    await expect(body.getByRole('checkbox')).toHaveCount(0)
     await expect(body.getByTestId('update-check-failed')).toHaveCount(0)
     await expect(body).not.toContainText('Check your connection')
     await expect(body).not.toContainText('You are on the latest version.')
-    // Nothing was found, so nothing is offered anywhere.
-    await expect(body.getByRole('button', { name: /Download|Restart Now/ })).toHaveCount(0)
+    await expect(body.getByRole('button', { name: /Download|Restart Now|Check for updates/ })).toHaveCount(0)
+    await body.getByRole('button', { name: 'View Oh My LU releases' }).click()
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { __E2E_OPENED_URLS__?: string[] }).__E2E_OPENED_URLS__ ?? [],
+    )).toEqual(['https://github.com/LibraxisAI/lu-mlx/releases'])
   })
 
   test('the shortcut help says Command, and Command is what the app answers to', async ({ page }) => {
@@ -173,15 +178,16 @@ test.describe('WINDOWS CONTROL: the same screens read what they always did', () 
     await expect(body.getByTestId('data-folder-models')).toHaveText('%APPDATA%\\Locally Uncensored')
     await expect(body).not.toContainText('LU writes nothing else')
     await expect(body).not.toContainText('Application Support')
+    await expect(body).toContainText('GitHub Releases')
   })
 
-  test('the same updater answer is a failed check there', async ({ page }) => {
+  test('a missing Windows target is still a failed check', async ({ page }) => {
     await openApp(page, 'windows')
     await openSettings(page)
     const body = await openSection(page, 'Updates')
     await body.getByRole('button', { name: 'Check for updates' }).click()
     await expect(body.getByTestId('update-check-failed')).toHaveText('Could not check for updates. Check your connection and try again.')
-    await expect(body.getByTestId('update-no-build')).toHaveCount(0)
+    await expect(body.getByText(/signed macOS DMG/)).toHaveCount(0)
   })
 
   test('the shortcut help says Ctrl, and Ctrl is what the app answers to', async ({ page }) => {

@@ -11,7 +11,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
-import { detailOf, withDetail, withInstallerOutput } from '../error-text'
+import { detailOf, reasonOr, withDetail, withInstallerOutput } from '../error-text'
 
 describe('detailOf', () => {
   it('reads a string, an Error and anything else', () => {
@@ -24,6 +24,15 @@ describe('detailOf', () => {
     expect(detailOf(null)).toBe('')
     expect(detailOf(undefined)).toBe('')
     expect(detailOf(new Error(''))).toBe('')
+  })
+
+  it('strips leading Tauri bridge kind tags and reasonOr falls back only when empty', () => {
+    expect(detailOf('[bad_request] "IMG_0042.HEIC" is a macOS Finder alias, not the image itself.')).toBe('"IMG_0042.HEIC" is a macOS Finder alias, not the image itself.')
+    expect(detailOf(new Error('[internal]  sips exited with 1'))).toBe('sips exited with 1')
+    expect(detailOf('[not_found] pack missing')).toBe('pack missing')
+    expect(reasonOr('[bad_request] Add at least 4 photos.', 'Training could not start.')).toBe('Add at least 4 photos.')
+    expect(reasonOr('', 'Training could not start.')).toBe('Training could not start.')
+    expect(reasonOr(null, 'Training could not start.')).toBe('Training could not start.')
   })
 })
 

@@ -64,14 +64,11 @@ describe('a sidecar that died while starting', () => {
 
   it('reaches the user as the error of the render', async () => {
     const reason = 'The image engine could not start because port 47712 is used by another program. Quit that program, then try again.'
-    let started = false
-    replies.mlx_status = () => status({ installed: true, startError: started ? reason : null })
-    replies.mlx_start = () => {
-      started = true
-      return { ok: true, port: 47712 }
-    }
+    replies.mlx_status = status({ installed: true })
+    // Cold start is now inside the cancellable Rust queue.
+    replies.mlx_generate = () => { throw new Error(reason) }
     await expect(generateMlxImageDataUrl({ prompt: 'a fox' })).rejects.toThrow(reason)
-    expect(calls).not.toContain('mlx_generate')
+    expect(calls).not.toContain('mlx_start')
   })
 
   it('still waits for a server that is only slow', async () => {

@@ -565,11 +565,13 @@ export async function scanInstalledModels(): Promise<ModelCapabilityCheck[]> {
  * throws an `OllamaTimeoutError`. Either way the request is closed, and Ollama
  * drops a load whose client has gone.
  */
-export async function loadModel(name: string, options?: OllamaCallOptions): Promise<void> {
+export async function loadModel(name: string, optionsOrNumCtx?: OllamaCallOptions | number): Promise<void> {
+  const numCtx = typeof optionsOrNumCtx === 'number' && optionsOrNumCtx > 0 ? optionsOrNumCtx : undefined
+  const options = typeof optionsOrNumCtx === 'object' ? optionsOrNumCtx : undefined
   const limitMs = options?.timeoutMs ?? OLLAMA_LOAD_LIMIT_MS
   const limit = callLimit(limitMs, options?.signal)
   try {
-    const window = await limit.race(ollamaWindowOption(name))
+    const window = numCtx ? { num_ctx: numCtx } : await limit.race(ollamaWindowOption(name))
     const res = await localFetch(ollamaUrl("/generate"), {
       method: "POST",
       body: JSON.stringify({ model: name, prompt: "", stream: false, keep_alive: ollamaKeepAlive("10m"), options: window }),

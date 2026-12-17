@@ -17,6 +17,7 @@ async function boot(page: Page, voiceLoop: TauriMockOptions['voiceLoop'] = {}) {
     assistantReply: DEFAULT_ASSISTANT_REPLY,
     modelName: DEFAULT_MODEL_NAME,
     platform: 'mac' as const,
+    invokeOverrides: { probe_first_launch_import: { available: false } },
     voiceLoop,
   })
   await seedOnboardingDone(page)
@@ -35,15 +36,15 @@ test('Voice is reached from the main navigation and first shows what the setup d
 
   // The totals are on the surface, the parts are one click away.
   const size = view.getByLabel('Setup size')
-  await expect(size).toContainText('about 699.1 MB')
+  await expect(size).toContainText('about 699.2 MB')
   await expect(size).toContainText('46.6 GB')
   await view.getByRole('button', { name: 'What is downloaded' }).click()
   const list = view.getByRole('list', { name: 'What the setup downloads' })
   await expect(list.getByRole('listitem')).toHaveCount(5)
   await expect(list).toContainText('Python 3.12.15')
   await expect(list).toContainText('Speech packages')
-  await expect(list).toContainText('Whisper base.en (CTranslate2)')
-  await expect(list).toContainText('140.9 MB')
+  await expect(list).toContainText('Whisper base multilingual (CTranslate2)')
+  await expect(list).toContainText('141.0 MB')
   await expect(list).toContainText('Turns what you say into text.')
 
   const credits = view.getByLabel('Credits')

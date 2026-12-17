@@ -6,7 +6,8 @@ import { resolve } from 'node:path'
 // (openReleasePage = browser tab) while the header badge ran the real in-app
 // download. These pin both surfaces to the store pipeline.
 const src = readFileSync(resolve(__dirname, '../SettingsPage.tsx'), 'utf8')
-const start = src.indexOf('function UpdateSection')
+// b3329156 leaves macOS on signed DMGs. Only Windows/Linux use these controls.
+const start = src.indexOf('function AutomaticUpdates')
 const end = src.indexOf('interface BackendProbe')
 const updateSection = src.slice(start, end)
 

@@ -719,7 +719,7 @@ export function tauriMockInit(opts: TauriMockOptions) {
   // Same fields the Rust structs serialise. The setup walks its phases one
   // poll at a time so a spec can watch it; the launch token is a fixed fake.
   const VOICE_MODELS = [
-    { id: 'stt-faster-whisper-base-en', name: 'Whisper base.en (CTranslate2)', role: 'stt', license: 'MIT', attribution: null, bytes: 147769510, revision: 'e2e' },
+    { id: 'stt-faster-whisper-base', name: 'Whisper base multilingual (CTranslate2)', role: 'stt', license: 'MIT', attribution: null, bytes: 147882941, revision: 'e2e' },
     { id: 'tts-pocket-tts-english', name: 'Kyutai Pocket TTS, English', role: 'tts', license: 'CC-BY-4.0', attribution: 'Pocket TTS by Kyutai, licensed under CC BY 4.0.', bytes: 219088535, revision: 'e2e' },
     { id: 'tts-voice-alba', name: 'alba', role: 'tts-voice', license: 'CC-BY-4.0', attribution: 'Voice "alba" from recordings by Alba MacKenna, licensed under CC BY 4.0.', bytes: 6194424, revision: 'e2e' },
   ]
@@ -1088,9 +1088,12 @@ export function tauriMockInit(opts: TauriMockOptions) {
             : lmStudioLoading.has(args?.model) ? 'loading'
             : 'not-loaded',
         })
-      case 'comfyui_status':
-        // Recorded, not just refused: a Mac spec asserts this stays at zero.
+      case 'start_comfyui':
+        // Recorded, not just refused: a Mac spec asserts this stays at zero
+        // (Mac is connect-only; LU refuses to spawn ComfyUI on macOS).
         record('__E2E_COMFY_CALLS__', { cmd })
+        return Promise.reject('ComfyUI is not supported on this platform')
+      case 'comfyui_status':
         return Promise.reject('not running (e2e)')
       case 'lmstudio_server_status':
         if (lmStudioLoaded) {
@@ -1604,7 +1607,7 @@ export function tauriMockInit(opts: TauriMockOptions) {
         })
       }
       case 'mlx_loras_open_folder':
-        record('__E2E_MLX_CALLS__', { cmd })
+        record('__E2E_MLX_CALLS__', { cmd, ...(m?.placeId ? { placeId: m.placeId } : {}) })
         return Promise.resolve({ ok: true, dir: '/tmp/lu-e2e/loras' })
       case 'mlx_lora_delete': {
         const w = window as unknown as { __E2E_MLX_LORAS__?: Array<{ name: string }> }
@@ -1825,10 +1828,30 @@ export function tauriMockInit(opts: TauriMockOptions) {
         })
       }
       case 'mlx_train_status': {
-        const base = mlx.mfluxEngineInstalled && mlx.images.has('z-image-turbo-4bit') ? 'z-image-turbo-4bit' : null
+        const askedBase = String(m?.trainBase ?? 'zimage')
+        const qwenPack = mlx.images.has('qwen-image-2.1-8bit') || mlx.images.has('qwen-image-2.1-turbo')
+          ? 'qwen-image-2.1-8bit'
+          : mlx.images.has('qwen-image-2.1-4bit')
+          ? 'qwen-image-2.1-4bit'
+          : null
+        const zimagePack = mlx.images.has('z-image-turbo-4bit') ? 'z-image-turbo-4bit' : null
+        const base = !mlx.mfluxEngineInstalled
+          ? null
+          : askedBase === 'qwenimage21'
+          ? qwenPack
+          : zimagePack
+        const baseMissing = askedBase === 'qwenimage21'
+          ? (base ? null : 'Training Qwen-Image 2.1 on this Mac needs Qwen-Image 2.1 (8-bit or 4-bit). Install it in the Model Manager first.')
+          : askedBase === 'zimage'
+          ? (base ? null : 'Training on this Mac needs Z-Image Turbo, about 6 GB. Install it in the Model Manager first.')
+          : null
         return Promise.resolve({
-          engineReady: mlx.mfluxEngineInstalled, base, adapterReady: opts.mlx?.trainAdapterReady ?? false,
-          adapterBytes: 340_194_488, minRamGB: 24, memoryRefusal: null, running: !!trainRun && !trainRun.cancelled && trainRun.polls < (opts.mlx?.trainPolls ?? 2),
+          engineReady: mlx.mfluxEngineInstalled, base, baseMissing, adapterReady: opts.mlx?.trainAdapterReady ?? false,
+          adapterBytes: 340_194_488, minRamGB: 24, qwen21MinRamGB: 48, memoryRefusal: null,
+          trainBase: askedBase,
+          trainBaseRefusal: askedBase === 'ideogram4' ? "Ideogram 4 cannot be trained on a Mac: the Mac's image engine has no trainer for it." : null,
+          fetchedBase: null,
+          running: !!trainRun && !trainRun.cancelled && trainRun.polls < (opts.mlx?.trainPolls ?? 2),
         })
       }
       case 'mlx_train_clear':
@@ -1838,18 +1861,19 @@ export function tauriMockInit(opts: TauriMockOptions) {
       case 'mlx_train_stage': {
         const set = String(m?.set)
         trainSets.set(set, (trainSets.get(set) ?? 0) + 1)
-        record('__E2E_MLX_CALLS__', { cmd, set, caption: m?.caption, bytes: typeof m?.data === 'string' ? atob(m.data).length : 0 })
+        record('__E2E_MLX_CALLS__', { cmd, set, caption: m?.caption, ...(m?.name ? { name: m.name } : {}), bytes: typeof m?.data === 'string' ? atob(m.data).length : 0 })
         return Promise.resolve({ staged: `photo-${trainSets.get(set)}.png` })
       }
       case 'mlx_train_start': {
-        record('__E2E_MLX_CALLS__', { cmd, set: m?.set, trigger: m?.trigger, steps: m?.steps, run: m?.run, kind: m?.kind })
+        const trainBase = String(m?.trainBase ?? 'zimage')
+        record('__E2E_MLX_CALLS__', { cmd, set: m?.set, trigger: m?.trigger, steps: m?.steps, run: m?.run, kind: m?.kind, trainBase })
         const photos = trainSets.get(String(m?.set)) ?? 0
         if (photos < 4) return Promise.reject('Add at least 4 photos of your character first.')
         const steps = Math.ceil((m?.steps ?? 1200) / photos) * photos
-        // The file the Rust side names by kind (mlx_train.rs `trained_file`, 3.0.9 P8).
-        const file = `${m?.kind === 'style' ? 'style' : 'char'}_${String(m?.trigger)}_zimage.safetensors`
+        // The file the Rust side names by kind and base (mlx_train.rs `trained_file`).
+        const file = `${m?.kind === 'style' ? 'style' : 'char'}_${String(m?.trigger)}_${trainBase}.safetensors`
         trainRun = { job: 'e2e-train-1', polls: 0, cancelled: false, trigger: String(m?.trigger), steps, file }
-        return Promise.resolve({ ok: true, jobId: trainRun.job, pid: 4545, base: 'z-image-turbo-4bit', photos, epochs: steps / photos, steps, output: `/tmp/lu-e2e/loras/${file}` })
+        return Promise.resolve({ ok: true, jobId: trainRun.job, pid: 4545, base: trainBase === 'qwenimage21' ? 'qwen-image-2.1-8bit' : 'z-image-turbo-4bit', photos, epochs: steps / photos, steps, output: `/tmp/lu-e2e/loras/${file}` })
       }
       case 'mlx_train_progress': {
         if (!trainRun) return Promise.resolve({ job: null, status: 'idle', phase: '', percent: 0, step: 0, steps: 0, trigger: null, error: null, output: null, logs: [], running: false })
@@ -1899,7 +1923,8 @@ export function tauriMockInit(opts: TauriMockOptions) {
           for (const b of bytes) binary += String.fromCharCode(b)
           return Promise.resolve(btoa(binary))
         }
-        return Promise.resolve(`data:video/mp4;base64,${TINY_PNG}`)
+        // Rust read_media_file (media_cmds.rs) returns raw base64 bytes, never a data: URL.
+        return Promise.resolve(TINY_PNG)
       }
 
       // ── chat streaming: drive the onChunk Channel ─────────────────

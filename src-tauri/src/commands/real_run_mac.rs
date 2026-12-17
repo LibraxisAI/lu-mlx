@@ -77,7 +77,7 @@ fn on() -> bool {
             data.display()
         ),
         None => assert!(
-            data.ends_with("Library/Application Support/lu-labs"),
+            data.ends_with(std::path::Path::new("Library/Application Support").join(crate::app_identity::APP_DIR)),
             "the real run is not looking at the app's data folder: {}",
             data.display()
         ),
@@ -818,7 +818,10 @@ fn image() {
 
     let started = Instant::now();
     let call_args = args.clone();
-    let job = rt.spawn(async move { mlx::mlx_generate(state, &call_args).await });
+    let job = rt.spawn(async move {
+        let ticket = mlx::queue::IMAGES.acquire(None, |_| {}).await?;
+        mlx::mlx_generate(state, &call_args, &ticket).await
+    });
 
     // The interface asks once a second. This asks four times, to see every
     // step go by, and notes when each was first reported.
@@ -1532,7 +1535,10 @@ fn mesh_text() {
     let sidecar_up = seconds(up);
     let sampler = sample_memory(|| descendants().into_iter().find(|(_, command)| command.contains("server.py")).map(|(pid, _)| pid));
     let painted = Instant::now();
-    let made = rt.block_on(mlx::mlx_generate(state, &args));
+    let made = rt.block_on(async {
+        let ticket = mlx::queue::IMAGES.acquire(None, |_| {}).await?;
+        mlx::mlx_generate(state, &args, &ticket).await
+    });
     let picture_seconds = seconds(painted);
     mlx::real_run_stop_sidecar();
     let memory = sampler.finish();
