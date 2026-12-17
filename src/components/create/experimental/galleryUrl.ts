@@ -130,7 +130,15 @@ function watchForEngine(): void {
  * marked unavailable, instead of re-reading on every remount.
  */
 async function restoreFromDisk(item: GalleryItem): Promise<void> {
-  if (recovered.has(item.id)) return
+  if (recovered.has(item.id)) {
+    // Already read from disk once; if the media element still fired onError on
+    // the restored blob (corrupt/unplayable bytes on disk), surface the honest
+    // unavailable state instead of leaving broken player controls visible.
+    if (recovered.get(item.id) !== 0 && !item.unavailable) {
+      useCreateStore.getState().updateGalleryItem(item.id, { unavailable: true })
+    }
+    return
+  }
   recovered.set(item.id, 0)
   try {
     const b64 = await backendCall<string>('read_media_file', { path: item.localPath })
