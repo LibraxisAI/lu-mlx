@@ -11,8 +11,9 @@
  *
  * This is the front gate for that: before a command runs, every path in it is
  * looked at. Home (`~`, `$HOME`, `%USERPROFILE%`), the file-system root and
- * absolute paths outside the folder are refused, unless the user allowed the
- * agent outside its folder in Settings → Agent. Absolute paths are judged by
+ * absolute paths outside the folder are refused while the agent is kept in
+ * its folder (3.1.7: the agent sandbox, a turn from the phone or a watcher;
+ * otherwise lib/agent-reach.ts decides). Absolute paths are judged by
  * the same backend jail the file tools use, so "inside" means exactly the
  * same thing for both.
  *
@@ -54,9 +55,25 @@ function words(command: string): Array<{ text: string; quoted: boolean }> {
   return out
 }
 
+/**
+ * A switch of a Windows program: `/groups`, `/s`, `/MIR`, `/d:x`, `/?`. One
+ * word after a slash and no second separator. On Windows such a word is a
+ * switch far more often than a folder below the drive root (3.1.8, purple:
+ * `whoami /groups` was refused as a path outside the folder).
+ */
+const WINDOWS_SWITCH = /^\/[A-Za-z0-9?][\w?-]*(:[^\\/]*)?$/
+
+/** Windows, where such switches are common; the same check as
+ *  api/backend `isWindows`, kept here so this file stays pure. */
+function hostIsWindows(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Win/.test(navigator.platform || '') || /Windows NT/.test(navigator.userAgent || '')
+}
+
 /** The path inside a word: the word itself, or what follows `--opt=` / `-I`. */
-function pathIn(word: string): string | null {
+function pathIn(word: string, windows: boolean): string | null {
   const w = word.replace(/^[0-9]?>>?/, '')
+  if (windows && WINDOWS_SWITCH.test(w)) return null
   const eq = w.match(/^-{1,2}[\w-]+=(.+)$/)
   const v = eq ? eq[1] : w
   if (/^\/|^[A-Za-z]:[\\/]|^\\\\/.test(v)) return v
@@ -68,13 +85,13 @@ function pathIn(word: string): string | null {
  * Paths in a command that point outside the folder for sure (home, root), and
  * candidates the backend jail has to judge (absolute paths, `..`).
  */
-export function scanShellPaths(command: string): { sure: OutsideReach[]; check: string[] } {
+export function scanShellPaths(command: string, windows = false): { sure: OutsideReach[]; check: string[] } {
   const sure: OutsideReach[] = []
   const check: string[] = []
   const home = command.match(HOME_REF)
   if (home) sure.push({ path: home[0].trim(), why: 'home' })
   for (const { text, quoted } of words(command)) {
-    const p = pathIn(text)
+    const p = pathIn(text, windows)
     if (!p) continue
     if (p === '/' || /^[A-Za-z]:[\\/]?$/.test(p)) { sure.push({ path: p, why: 'root' }); continue }
     if (ALWAYS_FINE.some((r) => r.test(p))) continue
@@ -96,8 +113,9 @@ export async function shellReachOutside(
   command: string,
   isOutside: (path: string) => Promise<boolean>,
   cwd?: string,
+  windows = hostIsWindows(),
 ): Promise<OutsideReach | null> {
-  const { sure, check } = scanShellPaths(command)
+  const { sure, check } = scanShellPaths(command, windows)
   if (sure.length) return sure[0]
   for (const p of check) {
     const full = cwd && !/^\/|^[A-Za-z]:[\\/]|^\\\\/.test(p) ? `${cwd.replace(/[\\/]+$/, '')}/${p}` : p
@@ -109,7 +127,7 @@ export async function shellReachOutside(
 /** What the model reads when the gate refuses. Tells it to stop looking. */
 export function outsideRefusal(reach: OutsideReach): string {
   const where = reach.why === 'home' ? 'the home folder' : reach.why === 'root' ? 'the whole disk' : `"${reach.path}", outside your folder`
-  return `Refused: this command reaches ${where}. You work only inside your folder; the user can allow more in Settings → Agent. `
+  return `Refused: this command reaches ${where}. The user keeps you in your folder (the agent sandbox in Settings → Agent), so you work only inside it. `
     + 'Use paths inside the folder. If what you need is not there, stop searching and say so in your answer.'
 }
 
