@@ -2259,6 +2259,14 @@ export async function findMatchingCLIP(modelType: ModelType, activeModelName?: s
   const modelLc = activeModelName ? lower(activeModelName) : ''
   const modelIsFp4 = /fp4|nf4/.test(modelLc)
 
+  // Qwen3 4B (not a VL sibling) is the encoder FLUX 2 Klein 4B and Z-Image
+  // read, 7680 wide over its three layers. Qwen-Image 2.1's qwen3vl_8b_*,
+  // Krea 2's qwen3vl_4b_* and MiniMax H3's qwen3vl_32b_* sit in the same
+  // folder, sort ahead of qwen_3_4b_* and carry other widths (GH #299:
+  // the VL 8B loaded into FLUX 2 and the run died on 512x12288 vs
+  // 7680x3072). Only this family may answer for those two model types.
+  const isQwen34b = (c: string) => /qwen[._-]?3[._-]?4b/.test(lower(c)) && !lower(c).includes('vl') && !isMinimaxEncoder(c)
+
   if (modelType === 'qwenimage1') {
     // Qwen-Image-Edit's text tower is Qwen2.5-VL, not the Z-Image qwen_3_4b.
     const match = clips.find(c => lower(c).includes('qwen_2.5_vl') || lower(c).includes('qwen2.5-vl') || lower(c).includes('qwen2.5_vl'))
@@ -2270,7 +2278,7 @@ export async function findMatchingCLIP(modelType: ModelType, activeModelName?: s
     // Z-Image uses qwen_3_4b.safetensors (NOT the fp4_flux2 variant — different embedding dimensions!)
     const match = clips.find(c => lower(c) === 'qwen_3_4b.safetensors')
       || clips.find(c => lower(c).includes('qwen_3_4b') && !lower(c).includes('fp4') && !lower(c).includes('flux2'))
-      || clips.find(c => lower(c).includes('qwen3') && !lower(c).includes('fp4'))
+      || clips.find(c => isQwen34b(c) && !lower(c).includes('fp4') && !lower(c).includes('flux2'))
     if (match) return match
     throw new Error(`No Z-Image text encoder found. Download "qwen_3_4b.safetensors" from the Model Manager.`)
   }
@@ -2283,10 +2291,21 @@ export async function findMatchingCLIP(modelType: ModelType, activeModelName?: s
     // degrades prompt adherence, so we pair them by inspecting the
     // filename of the active UNet (see `modelIsFp4` above). Fallback
     // order ensures we never hard-fail when the "ideal" encoder isn't
-    // installed: we try the paired one first, then the other.
-    const qwenFp4  = clips.find(c => lower(c).includes('qwen') && (lower(c).includes('fp4') || lower(c).includes('nf4')) && !lower(c).includes('qwen_2.5_vl') && !isMinimaxEncoder(c))
-    const qwenFull = clips.find(c => lower(c).includes('qwen_3_4b') && !lower(c).includes('fp4') && !lower(c).includes('nf4') && !lower(c).includes('vl'))
-    const qwenAny  = clips.find(c => lower(c).includes('qwen') && !lower(c).includes('qwen_2.5_vl') && !isMinimaxEncoder(c))
+    // installed: we try the paired one first, then the other. Neither tier
+    // may be answered by a VL sibling (see isQwen34b above, GH #299), so
+    // a box holding Qwen-Image 2.1's encoder next to this one loads the
+    // right file instead of the first "qwen" in the list.
+    //
+    // Klein 9B is the exception: it reads Qwen 3 8B (qwen_3_8b_fp8mixed),
+    // wider than the 4B, and neither the 4B nor a VL 8B fits it.
+    if (/(^|[^0-9])9b([^0-9]|$)/.test(modelLc)) {
+      const qwen38b = clips.find(c => /qwen[._-]?3[._-]?8b/.test(lower(c)) && !lower(c).includes('vl') && !isMinimaxEncoder(c))
+      if (qwen38b) return qwen38b
+      throw new Error(`No FLUX 2 text encoder for Klein 9B found. Put "qwen_3_8b_fp8mixed.safetensors" into ComfyUI's text_encoders folder.`)
+    }
+    const qwenFp4  = clips.find(c => isQwen34b(c) && (lower(c).includes('fp4') || lower(c).includes('nf4')))
+    const qwenFull = clips.find(c => isQwen34b(c) && !lower(c).includes('fp4') && !lower(c).includes('nf4'))
+    const qwenAny  = clips.find(isQwen34b)
     const mistral  = clips.find(c => lower(c).includes('mistral'))
     const match = modelIsFp4
       ? (qwenFp4 || qwenFull || qwenAny || mistral)

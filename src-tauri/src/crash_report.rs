@@ -1,10 +1,15 @@
 //! Last words. A record of an unexpected process death, written where a
 //! support request can find it.
 //!
-//! Why this exists: the release profile builds with `panic = "abort"`
-//! (Cargo.toml). A panic on ANY thread therefore takes the whole app down at
-//! once, and `catch_unwind` cannot stop it, so "no unhandled panic in the
-//! timer paths" cannot be delivered by catching. What can be delivered is a
+//! Why this exists: a panic can end the app with no trace at all. Up to
+//! 3.1.8 the release profile built with `panic = "abort"`, so a panic on ANY
+//! thread took the whole app down at once. It now unwinds (Cargo.toml has the
+//! reason: WebKit's exceptions on a stopped IPC task must stay catchable), yet
+//! a panic on the main thread, inside an AppKit or WebKit callback, or across
+//! any other nounwind FFI edge still ends the process, and a panic on a worker
+//! thread ends that worker. The hook runs on every panic, before any unwind,
+//! whether something catches it later or not, so a line here is "this panicked";
+//! the newest line is usually also the death. What can be delivered is a
 //! trace. A shipped Windows build has no console: it is started from the
 //! Start menu, `windows_subsystem = "windows"` is set, and stdout and stderr
 //! go nowhere a user will ever look. Until now a panic in a background thread
@@ -120,8 +125,8 @@ pub fn install_panic_hook() {
         let line = crash_line(&when, &thread, &location, &payload);
         append_capped(&crash_log_path(), &line);
         // Also on stderr, where a debug launcher that redirects it will catch
-        // it. The release profile aborts right after this hook returns, so
-        // this is the last chance either sink gets.
+        // it. When the panic is fatal the process ends right after this hook
+        // returns, so this is the last chance either sink gets.
         eprint!("{line}");
         previous(info);
     }));
@@ -166,6 +171,58 @@ mod tests {
         // silently would leave the same empty log this module exists to end.
         let odd: Box<dyn std::any::Any + Send> = Box::new(42u8);
         assert_eq!(payload_text(&*odd), "panic payload is not a string");
+    }
+
+    /// The `panic` value of `[profile.release]` in a Cargo manifest, if set.
+    /// Line based on purpose: the manifest is ours and plain, and the guard
+    /// must not need a TOML parser in the dependency tree to run.
+    fn release_panic_strategy(manifest: &str) -> Option<String> {
+        let mut in_release = false;
+        for raw in manifest.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.starts_with('[') {
+                in_release = line == "[profile.release]";
+                continue;
+            }
+            if !in_release {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "panic" {
+                    return Some(value.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_release_profile_must_unwind_for_the_webkit_ipc_catch() {
+        // LU 3.1.8 died with SIGABRT, "panic in a function that cannot
+        // unwind", on a tokio-rt-worker inside wry's WKURLSchemeTask answer:
+        // objc2::exception::catch cannot catch WebKit's exception for a
+        // stopped task under panic = "abort". Upstream merges carry "abort"
+        // back in, so this guard reads the real manifest. It asks for an
+        // explicit "unwind" rather than "not abort", so a guard that read the
+        // wrong file or no section at all cannot pass by finding nothing.
+        let manifest = include_str!("../Cargo.toml");
+        let strategy = release_panic_strategy(manifest);
+        assert_eq!(
+            strategy.as_deref(),
+            Some("unwind"),
+            "[profile.release] must set panic = \"unwind\", never \"abort\": on macOS every stopped WKURLSchemeTask would abort LU (see the comment in Cargo.toml)"
+        );
+    }
+
+    #[test]
+    fn the_profile_guard_sees_abort_only_in_the_release_section() {
+        // Negative controls, so the guard above cannot pass by reading nothing.
+        let bad = "[package]\nname = \"x\"\n\n[profile.release]\npanic = \"abort\" # fast\nlto = true\n";
+        assert_eq!(release_panic_strategy(bad).as_deref(), Some("abort"));
+        let other_profile = "[profile.dev]\npanic = \"abort\"\n\n[profile.release]\nlto = true\n";
+        assert_eq!(release_panic_strategy(other_profile), None);
+        let commented = "[profile.release]\n# panic = \"abort\"\npanic = \"unwind\"\n";
+        assert_eq!(release_panic_strategy(commented).as_deref(), Some("unwind"));
     }
 
     #[test]

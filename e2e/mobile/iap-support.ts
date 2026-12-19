@@ -60,13 +60,20 @@ export async function routeIapAccount(page: Page): Promise<void> {
     if (url.includes('/user')) return route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify(user) })
     return route.fallback()
   })
-  await page.route('https://lu-labs.ai/api/me', async (route) => {
+  await page.route('https://lu-labs.ai/api/me', (route) => {
     if (route.request().method() === 'OPTIONS') return route.fallback()
-    const answer = await route.fetch().catch(() => null)
-    // The live answer only lends the other fields; an empty or broken one (the site
-    // under load) must not take the test down.
-    const body = answer ? ((await answer.json().catch(() => ({}))) as { user?: unknown }) : {}
-    return route.fulfill({ status: 200, headers: JSON_HEADERS, body: JSON.stringify({ ...body, user: { id: IAP_ACCOUNT, email: user.email } }) })
+    // Keep /api/me 100% offline: Playwright's route.fetch() bypasses routeCloud
+    // and hits live lu-labs.ai over the network, which times out or returns
+    // signed-out payloads on CI runners.
+    return route.fulfill({
+      status: 200,
+      headers: JSON_HEADERS,
+      body: JSON.stringify({
+        user: { id: IAP_ACCOUNT, email: user.email },
+        license: { status: 'active', tier: 'pro', access: true, paidPlan: true },
+        profile: null,
+      }),
+    })
   })
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "locally-uncensored"
-version = "3.1.6"
+version = "3.1.8"
 description = "Private, local AI chat & image/video generation"
 authors = ["purpledoubled"]
 edition = "2021"
@@ -203,8 +203,12 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # locallyuncensored://open-model, Hugging Face's "Use this model" (hf_link.rs).
 # The same pinned version the phones use below, so no crate enters the lock.
 tauri-plugin-deep-link = "=2.4.10"
-# Native open and save dialogs.
-rfd = "0.15"
+# Native open and save dialogs. "common-controls-v6" (no further crate, a
+# feature of the windows-sys rfd already uses) makes a message box on Windows
+# a task dialog that shows our own button texts ("Allow", "Loosen") instead of
+# OK and Cancel; the Common Controls v6 manifest it needs is in every program
+# (build.rs).
+rfd = { version = "0.15", features = ["common-controls-v6"] }
 # Gallery delete moves the render to the Recycle Bin / Trash instead of
 # erasing it (Discord 2026-09-25: deleted renders stayed in ComfyUI/output).
 trash = "5"
@@ -325,8 +329,14 @@ libc = "=0.2.186"
 # CallDevToolsProtocolMethod for LU's own world (browser/cdp_win.rs). All in
 # Cargo.lock already through wry, same versions.
 webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Globalization"] }
-windows-sys = { version = "0.59", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+# Win32_Graphics_Dxgi, Win32_System_Performance and Win32_Foundation: the
+# live memory meters of the Model Manager (commands/memory_live.rs, A137).
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Globalization", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_System_Performance"] }
+# Win32_Security_Authorization: the integrity labels of the agent sandbox on
+# Windows (agent_sandbox_win.rs, 3.1.7). Win32_Security_Credentials: the
+# parked keys the vault seal finds by name (commands/secret.rs, 3.1.8).
+# Features of the crate, no new crate.
+windows-sys = { version = "0.59", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Diagnostics_ToolHelp"] }
 # The accessibility tree for computer use (Apache-2.0). "input" is the one
 # feature its core module does not compile without.
 uiautomation = { version = "0.25", default-features = false, features = ["input"] }
@@ -353,6 +363,10 @@ xcap = "0.9"
 # The X11 client enigo already brings (MIT OR Apache-2.0), named here for the
 # "randr" feature: monitors, capture and the window list of computer use.
 [target.'cfg(target_os = "linux")'.dependencies]
+# NVML, the library the NVIDIA driver ships, opened at run time for the live
+# memory meters (commands/memory_live.rs, A137). Pinned to the version
+# Cargo.lock already holds through clang-sys and dlib (ISC, nagisa).
+libloading = "=0.8.9"
 x11rb = { version = "0.13", features = ["randr"] }
 # The web view on Linux, already in Cargo.lock through tauri and wry. Only for
 # answering its microphone requests (src/linux_media.rs, GitHub #162).
@@ -371,7 +385,21 @@ gtk = "=0.18.2"
 secret-service = { version = "=5.2.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 
 [profile.release]
-panic = "abort"
+# Unwind, not abort. On macOS and iOS, wry answers every Tauri IPC call through
+# a WKURLSchemeTask (wry 0.54 src/wkwebview/class/url_scheme_handler.rs) and
+# wraps didReceiveResponse / didReceiveData / didFinish in
+# objc2::exception::catch, because WebKit throws an Objective-C exception
+# (NSInternalInconsistencyException) when the task was already stopped, for
+# example after a reload or a cancelled fetch. objc2 runs that closure through an
+# extern "C-unwind" frame, and under panic = "abort" an exception unwinding
+# through a Rust frame cannot be caught: the process ends with "panic in a
+# function that cannot unwind" (crash.log of LU 3.1.8, SIGABRT on a
+# tokio-rt-worker). With "unwind" the catch works and wry drops the stale task.
+# Linux and Windows lose nothing: Rust's default profile already unwinds, the
+# panic hook in crash_report.rs still records every panic, and a panic on the
+# main thread or across a nounwind FFI edge still ends the process. Guarded by
+# crash_report::tests::the_release_profile_must_unwind_for_the_webkit_ipc_catch.
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"

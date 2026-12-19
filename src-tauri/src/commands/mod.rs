@@ -1,4 +1,5 @@
 pub mod abliterate;
+pub mod amd_compute_card;
 pub mod agent;
 pub mod bg_tasks;
 pub mod chat_attachments;
@@ -47,6 +48,7 @@ pub mod filesystem;
 pub mod first_launch_import;
 pub mod gguf;
 pub mod gpu;
+pub mod memory_live;
 pub mod gpu_roles;
 pub mod vram_plan;
 pub mod vram_room;
@@ -148,6 +150,9 @@ pub mod saved_characters_backup;
 pub mod search;
 pub mod search_tiers;
 pub mod secret;
+// The seal on LU's vault entries while the agent sandbox is on (Windows,
+// 3.1.8). The pure part, built and tested everywhere.
+pub mod secret_seal;
 // Where the keychain commands keep values on Linux (GitHub #226). The file
 // store is built for the tests everywhere, it is plain std.
 #[cfg(any(all(desktop, target_os = "linux"), test))]

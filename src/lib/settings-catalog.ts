@@ -462,7 +462,7 @@ export const LOCK_RULES: readonly LockRule[] = [
   },
   {
     category: 'permissions', what: 'Permissions', where: 'the permission bar of the chat or Settings → Agent',
-    names: ['permissions', 'toolPermissions', 'sandboxLevel', 'bypass', 'autoApprove', 'perToolOverrides', 'agentShellOutsideFolder'],
+    names: ['permissions', 'toolPermissions', 'sandboxLevel', 'bypass', 'autoApprove', 'perToolOverrides'],
     pattern: /permission|sandbox|bypass|autoapprove|allowall|trust/,
   },
   {
@@ -478,7 +478,7 @@ export const LOCK_RULES: readonly LockRule[] = [
   {
     category: 'plugins', what: 'Plugins, MCP servers and custom nodes', where: 'Settings → Agent (MCP) and Plugins in the composer',
     names: ['reaPluginEnabled', 'neuronsPluginEnabled', 'createEnabled', 'cavemanLevel', 'mcpServers', 'customNodes', 'plugins'],
-    pattern: /plugin|mcp|customnode|extension|install|rea$/,
+    pattern: /(?:rea$)|plugin|mcp|customnode|extension|install/,
   },
   {
     category: 'persona-text', what: 'Persona texts and character cards', where: 'Settings → Agent → Personas',

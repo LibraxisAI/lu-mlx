@@ -395,6 +395,24 @@ fn forbidden_root_prefixes() -> Vec<PathBuf> {
     out
 }
 
+/// `forbidden_root_prefixes` split in two (3.1.7, AGENT REACH): the
+/// directories of the system itself, and the credential stores in the home.
+/// Everything under the home is a credential store there; nothing else is.
+fn split_forbidden_prefixes() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let home = dirs::home_dir().map(|h| lexical_normalize(&h));
+    forbidden_root_prefixes()
+        .into_iter()
+        .partition(|p| !home.as_ref().is_some_and(|h| is_within(h, &lexical_normalize(p))))
+}
+
+fn system_root_prefixes() -> Vec<PathBuf> {
+    split_forbidden_prefixes().0
+}
+
+fn credential_root_prefixes() -> Vec<PathBuf> {
+    split_forbidden_prefixes().1
+}
+
 /// Directories that hold OTHER people's homes or every mounted volume. Denied
 /// as an exact root only — the folders inside them are ordinary workspaces.
 fn forbidden_exact_roots() -> Vec<PathBuf> {
@@ -614,23 +632,57 @@ fn set_whole_computer(chat_id: &str, on: bool, consented: bool) -> bool {
 /// reason to think of, because inside a workspace they do not occur.
 ///
 ///   * Credentials that are one file in the home folder, not a folder.
-///   * The stores of browsers, mail programs and keyrings, and on macOS the
-///     application data as a whole, as `AppData` already is on Windows.
+///   * The stores of browsers, mail programs, keyrings, password managers,
+///     wallets and messengers, also inside the app data folders (`AppData`,
+///     `~/Library/Application Support`, `~/.config`), which are otherwise
+///     ordinary places (3.1.7 Nachtrag: Python, pip, npm and Temp live there).
 ///   * The folder macOS starts programs from at login.
 ///   * LU's own folders. They hold the settings of the app and the private
 ///     Python the voice engine runs: a file written there is code the app
 ///     executes, without the shell tool and its question. Wherever the user
 ///     put them (`runtime_root`).
 fn whole_computer_closed() -> Vec<PathBuf> {
-    let mut out = forbidden_root_prefixes();
-    if let Some(home) = dirs::home_dir() {
-        for rel in [
-            ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".password-store", ".azure", ".oci",
-            ".terraform.d", ".mozilla", ".thunderbird", ".local/share/keyrings", ".local/share/kwalletd",
-            "Library/Application Support", "Library/Cookies", "Library/WebKit", "Library/Safari", "Library/Mail",
-            "Library/Messages", "Library/Containers", "Library/Group Containers", "Library/LaunchAgents",
-        ] {
-            out.push(rel.split('/').fold(home.clone(), |path, part| path.join(part)));
+    let mut out = system_root_prefixes();
+    out.extend(whole_computer_secret());
+    out
+}
+
+/// The part of `whole_computer_closed` that holds secrets and LU's own data,
+/// without the system directories. For a command it is the hard floor in
+/// every approval mode (`fs_reach_info`); the system directories only make a
+/// change ask first.
+fn whole_computer_secret() -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    // The app data folders as a whole (`AppData`, `.config`) are a picked
+    // root nobody should choose, but not a secret: Python, pip, npm and the
+    // temp folder live there on Windows. Only their secret parts stay closed
+    // (`APP_DATA_SECRETS` and friends below).
+    let mut out: Vec<PathBuf> = credential_root_prefixes()
+        .into_iter()
+        .filter(|p| match &home {
+            Some(h) => !["AppData", ".config"].iter().any(|rel| lexical_normalize(p) == lexical_normalize(&h.join(rel))),
+            None => true,
+        })
+        .collect();
+    if let Some(home) = home {
+        let under = |base: &[&str], rel: &str| {
+            base.iter()
+                .chain(rel.split('/').collect::<Vec<_>>().iter())
+                .fold(home.clone(), |path, part| path.join(part))
+        };
+        for rel in HOME_SECRETS {
+            out.push(under(&[], rel));
+        }
+        for base in [["AppData", "Local"], ["AppData", "Roaming"], ["AppData", "LocalLow"]] {
+            for rel in APP_DATA_SECRETS {
+                out.push(under(&base, rel));
+            }
+        }
+        for rel in APPLICATION_SUPPORT_SECRETS {
+            out.push(under(&["Library", "Application Support"], rel));
+        }
+        for rel in CONFIG_SECRETS {
+            out.push(under(&[".config"], rel));
         }
     }
     out.extend([
@@ -643,8 +695,68 @@ fn whole_computer_closed() -> Vec<PathBuf> {
     // (Settings, Storage): the voice engine, LU's own Python and the
     // read-aloud voices.
     out.extend(crate::runtime_root::owned_outside_defaults());
+    // The macOS fork renamed its folders, so the lines above no longer name the
+    // profile of an upstream app installed beside it, which holds provider
+    // keys and tokens too. Until 3.1.7 the closed Application Support covered
+    // it; since that folder is an ordinary place it is named here.
+    #[cfg(target_os = "macos")]
+    {
+        let (data, config, display) = crate::agent_sandbox::upstream_profile_dirs();
+        out.extend([data, config, display]);
+    }
     out
 }
+
+/// Secrets that are files or folders right in the home folder.
+const HOME_SECRETS: &[&str] = &[
+    ".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".password-store", ".azure", ".oci",
+    ".terraform.d", ".mozilla", ".thunderbird", ".local/share/keyrings", ".local/share/kwalletd",
+    ".local/share/TelegramDesktop", ".electrum", ".bitcoin", ".ethereum", ".pki", ".vault-token", ".var/app",
+    "Library/Cookies", "Library/WebKit", "Library/Safari", "Library/Mail",
+    "Library/Messages", "Library/Containers", "Library/Group Containers", "Library/LaunchAgents",
+];
+
+/// Under `AppData\Local`, `AppData\Roaming` and `AppData\LocalLow` on
+/// Windows (3.1.7 Nachtrag): browser profiles, the credential stores of
+/// Windows, password managers, wallets, messengers with their login tokens,
+/// keys and cloud logins. Everything else there (Programs, Python, npm, pip,
+/// Temp) is an ordinary place.
+const APP_DATA_SECRETS: &[&str] = &[
+    "Google/Chrome", "Google/Chrome Beta", "Google/Chrome SxS", "Chromium", "Microsoft/Edge", "BraveSoftware",
+    "Vivaldi", "Opera Software", "Yandex", "Arc", "Mozilla", "Thunderbird", "Waterfox", "LibreWolf",
+    "Microsoft/Credentials", "Microsoft/Protect", "Microsoft/Vault", "Microsoft/Crypto", "Microsoft/SystemCertificates",
+    "1Password", "Bitwarden", "KeePass", "KeePassXC", "Dashlane", "LastPass", "Keeper", "NordPass", "Proton Pass",
+    "Exodus", "Electrum", "Ethereum", "Bitcoin", "atomic", "Ledger Live", "WalletWasabi",
+    "discord", "discordcanary", "discordptb", "Telegram Desktop", "Signal", "Slack", "WhatsApp",
+    "gnupg", "GitHub CLI", "gcloud", "Docker", "Claude",
+];
+
+/// Under `~/Library/Application Support` on macOS: the same kinds of places.
+/// The rest of it (most apps' data) is an ordinary place.
+const APPLICATION_SUPPORT_SECRETS: &[&str] = &[
+    "Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "Microsoft Edge", "BraveSoftware",
+    "Vivaldi", "com.operasoftware.Opera", "Arc", "Firefox", "Thunderbird", "Orion",
+    "1Password", "Bitwarden", "KeePassXC", "Dashlane", "Proton Pass",
+    "Exodus", "Electrum", "Ethereum", "Bitcoin", "Ledger Live",
+    "discord", "Telegram Desktop", "Signal", "Slack", "WhatsApp", "Claude",
+    "AddressBook", "CallHistoryDB", "CallHistoryTransactions", "Knowledge", "MobileSync", "com.apple.TCC",
+];
+
+/// Where Windows keeps programs and packages a user installed for himself:
+/// the Python installer, pip --user, npm -g and pip's cache.
+const PROGRAM_DATA_DIRS: &[&[&str]] = &[
+    &["AppData", "Local", "Programs"],
+    &["AppData", "Roaming", "Python"],
+    &["AppData", "Roaming", "npm"],
+    &["AppData", "Local", "pip", "cache"],
+];
+
+/// Under `~/.config` on Linux (and some tools on macOS).
+const CONFIG_SECRETS: &[&str] = &[
+    "google-chrome", "google-chrome-beta", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera",
+    "discord", "Signal", "Slack", "Bitwarden", "1Password", "keepassxc", "gh", "gcloud", "rclone", "hub", "Claude",
+    "sops", "op",
+];
 
 /// An absolute path outside the workspace, for a run that may leave it.
 fn whole_computer_path(candidate: &Path) -> Result<PathBuf, String> {
@@ -769,6 +881,331 @@ pub fn fs_whole_computer_forget() {
     }
 }
 
+/// AGENT REACH (3.1.7): the agent's runs that may leave their folder.
+///
+/// David, 12.12.2026: the agent "arbeitet IMMER nur in einer box bzw folder,
+/// das ist kein richtiger agent". A chat in the agent tab or the Code tab now
+/// starts in its folder and may read and write files anywhere by absolute path,
+/// the way its commands always could. Whether a call asks first is decided in
+/// the window by the approval mode (lib/agent-reach.ts), as for commands.
+///
+/// What holds here, whatever the window says:
+///
+///   1. Only while the agent sandbox is OFF (`agent_sandbox::current`). With
+///      it on, every chat keeps the old folder jail, read at every call.
+///   2. Per chat, like WHOLE COMPUTER above: a chat the window did not name
+///      keeps its jail, and so does every other caller of these commands.
+///   3. With LU's approval guard in position "system" the window cannot let a
+///      chat out alone: the first time per start of the app a window of the
+///      system asks, which a script in the WebView cannot click. In the other
+///      positions the window can run any command already, so a dialog in front
+///      of the file tools would protect nothing and only ask twice.
+///   4. The system and credential directories stay closed
+///      (`whole_computer_path`), and the files a shell runs by itself stay
+///      read only (`refuse_start_file_write`).
+static AGENT_REACH_RUNS: Lazy<Mutex<std::collections::HashSet<String>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+#[cfg_attr(not(desktop), allow(dead_code))]
+static AGENT_REACH_CONSENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn reach_listed(chat_id: Option<&str>) -> bool {
+    let Some(id) = chat_id.map(str::trim).filter(|id| !id.is_empty()) else { return false };
+    AGENT_REACH_RUNS.lock().map(|runs| runs.contains(&whole_computer_key(id))).unwrap_or(false)
+}
+
+fn sandbox_is_off() -> bool {
+    crate::agent_sandbox::current().mode == crate::agent_sandbox::Mode::Off
+}
+
+/// May this chat leave its folder right now?
+fn agent_may_leave(chat_id: Option<&str>) -> bool {
+    reach_listed(chat_id) && sandbox_is_off()
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn set_agent_reach(chat_id: &str, on: bool) -> bool {
+    let id = chat_id.trim();
+    if id.is_empty() || whole_computer_key(id) == "default" {
+        return false;
+    }
+    let Ok(mut runs) = AGENT_REACH_RUNS.lock() else { return false };
+    if on {
+        runs.insert(whole_computer_key(id));
+        true
+    } else {
+        runs.remove(&whole_computer_key(id));
+        false
+    }
+}
+
+#[cfg(desktop)]
+async fn ask_agent_reach_consent() -> bool {
+    if AGENT_REACH_CONSENT.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
+    let answer = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Let the agent work outside its folder?")
+        .set_description(
+            "The agent will be able to read and change files in any folder you can open, not only in \
+             the folders of its chat. It asks as your approval settings say. System folders and the \
+             folders that hold keys and passwords stay closed. This holds until you quit LU.",
+        )
+        .set_buttons(rfd::MessageButtons::OkCancelCustom("Allow".to_string(), "Cancel".to_string()))
+        .show()
+        .await;
+    let allowed = matches!(&answer, rfd::MessageDialogResult::Ok)
+        || matches!(&answer, rfd::MessageDialogResult::Custom(label) if label == "Allow");
+    if allowed {
+        AGENT_REACH_CONSENT.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    allowed
+}
+
+/// Let one agent chat out of its folder, or take it back in. Returns whether
+/// the chat may leave its folder now.
+#[cfg(desktop)]
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn fs_agent_reach(chatId: String, on: bool) -> Result<bool, String> {
+    if !on || !sandbox_is_off() {
+        set_agent_reach(&chatId, false);
+        return Ok(false);
+    }
+    if crate::agent_approval::current().mode == crate::agent_approval::Mode::System && !ask_agent_reach_consent().await {
+        set_agent_reach(&chatId, false);
+        return Ok(false);
+    }
+    Ok(set_agent_reach(&chatId, true))
+}
+
+/// `~`, `$HOME`, `%USERPROFILE%`, `$env:APPDATA` and their kin at the start of
+/// a path, spelled out. None when the path starts with none of them or the
+/// variable is not set. Only for runs that may leave their folder: inside the
+/// jail a `~` folder is just a folder.
+fn expand_home(path: &str) -> Option<PathBuf> {
+    let p = path.trim();
+    let (name, rest): (String, &str) = if let Some(rest) = p.strip_prefix('~') {
+        if !(rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\')) {
+            return None;
+        }
+        ("HOME".to_string(), rest)
+    } else if let Some(after) = p.strip_prefix('%') {
+        let end = after.find('%')?;
+        (after[..end].to_string(), &after[end + 1..])
+    } else if let Some(after) = p.strip_prefix("${") {
+        let end = after.find('}')?;
+        let inner = &after[..end];
+        (inner.strip_prefix("env:").unwrap_or(inner).to_string(), &after[end + 1..])
+    } else {
+        let after = p.strip_prefix('$')?;
+        let after = after.strip_prefix("env:").unwrap_or(after);
+        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+        (after[..end].to_string(), &after[end..])
+    };
+    if name.is_empty() || !(rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\')) {
+        return None;
+    }
+    let base = if name.eq_ignore_ascii_case("HOME") || name.eq_ignore_ascii_case("USERPROFILE") {
+        dirs::home_dir()?
+    } else {
+        PathBuf::from(std::env::var_os(&name).or_else(|| std::env::var_os(name.to_uppercase()))?)
+    };
+    let mut out = base;
+    for part in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+        out.push(part);
+    }
+    Some(out)
+}
+
+/// What the window learns about one path for its approval card: is it in one
+/// of the chat's folders, is it closed in every mode, is it a system or program
+/// folder, does it exist. Nothing is read or opened; a command could ask the
+/// same with `ls`.
+#[cfg_attr(not(desktop), allow(dead_code))]
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReachInfo {
+    pub inside: bool,
+    pub secret: Option<String>,
+    pub system: bool,
+    pub exists: bool,
+}
+
+/// Folders a change to which asks even under Auto: the system's own and the
+/// programs'. Reading them is ordinary.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn system_folders() -> Vec<PathBuf> {
+    let mut out = system_root_prefixes();
+    // Installed tools in the user's app data on Windows (3.1.7 Nachtrag):
+    // reading and running them is ordinary, changing them asks under Auto.
+    if let Some(home) = dirs::home_dir() {
+        for rel in PROGRAM_DATA_DIRS {
+            out.push(rel.iter().fold(home.clone(), |path, part| path.join(part)));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    out.push(PathBuf::from("/Applications"));
+    #[cfg(windows)]
+    for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Some(v) = std::env::var_os(var) {
+            out.push(PathBuf::from(v));
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn within_any(dirs: &[PathBuf], norm: &Path, real: &Path) -> bool {
+    dirs.iter().any(|bad| {
+        let bad = lexical_normalize(bad);
+        is_within(&bad, norm) || is_within(&resolve_existing_prefix(&bad), real)
+    })
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) fn reach_info(path: &str, chat_id: Option<&str>, roots: &[String], cwd: Option<&str>) -> ReachInfo {
+    let cleaned = normalize_duplicate_drive_prefix(path);
+    let mut roots: Vec<PathBuf> = roots.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).map(PathBuf::from).collect();
+    if roots.is_empty() {
+        roots.push(workspace_root(chat_id, None));
+    }
+    let base = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => expand_home(c).unwrap_or_else(|| roots[0].join(c)),
+        None => roots[0].clone(),
+    };
+    let candidate = expand_home(&cleaned).unwrap_or_else(|| base.join(&cleaned));
+    let inside = roots.iter().any(|r| contain_within(r, &candidate).is_ok());
+    let exists = candidate.exists();
+    if inside {
+        return ReachInfo { inside, secret: None, system: false, exists };
+    }
+    let norm = lexical_normalize(&candidate);
+    let real = resolve_existing_prefix(&norm);
+    let secret = within_any(&whole_computer_secret(), &norm, &real)
+        .then(|| "a folder that holds keys, tokens, passwords, browser data or LU's own data".to_string());
+    let system = within_any(&system_folders(), &norm, &real);
+    ReachInfo { inside, secret, system, exists }
+}
+
+// Desktop only: a phone keeps its agent in the folder and never asks.
+#[cfg(desktop)]
+#[tauri::command]
+#[allow(non_snake_case)]
+pub fn fs_reach_info(path: String, chatId: Option<String>, roots: Option<Vec<String>>, cwd: Option<String>) -> ReachInfo {
+    reach_info(&path, chatId.as_deref(), roots.as_deref().unwrap_or(&[]), cwd.as_deref())
+}
+
+/// AGENT FOLDER GRANT (3.1.8): "Allow this folder for this chat" on the step
+/// card of a call the folder limit refused.
+///
+/// The folder is the one the refused path names: the path itself when it is a
+/// folder, else its parent. It has to pass what a pick in the folder dialog
+/// passes (`may_be_a_picked_root`, for the path as written and for where a
+/// link leads), and it may not lie in a place that stays closed in every mode
+/// (`whole_computer_secret`). Nothing here records anything; that is
+/// `agent_folder_grant`, after a window of the system.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) fn folder_offer(path: &str, chat_id: Option<&str>, roots: &[String], cwd: Option<&str>) -> Result<PathBuf, String> {
+    let cleaned = normalize_duplicate_drive_prefix(path);
+    if cleaned.trim().is_empty() {
+        return Err("No folder was named.".to_string());
+    }
+    let mut roots: Vec<PathBuf> = roots.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).map(PathBuf::from).collect();
+    if roots.is_empty() {
+        roots.push(workspace_root(chat_id, None));
+    }
+    let base = match cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => expand_home(c).unwrap_or_else(|| roots[0].join(c)),
+        None => roots[0].clone(),
+    };
+    let candidate = lexical_normalize(&expand_home(&cleaned).unwrap_or_else(|| base.join(&cleaned)));
+    let folder = if candidate.is_dir() {
+        candidate
+    } else {
+        match candidate.parent() {
+            Some(parent) => parent.to_path_buf(),
+            None => return Err(format!("{} has no folder around it.", shown(&candidate))),
+        }
+    };
+    if !folder.is_dir() {
+        return Err(format!("The folder {} does not exist.", shown(&folder)));
+    }
+    let real = resolve_existing_prefix(&folder);
+    if within_any(&whole_computer_secret(), &folder, &real) {
+        return Err(format!(
+            "{} holds keys, tokens, passwords, browser data or LU's own data. It stays closed in every mode.",
+            shown(&folder)
+        ));
+    }
+    may_be_a_picked_root(&folder)?;
+    may_be_a_picked_root(&lexical_normalize(&real))?;
+    Ok(folder)
+}
+
+/// What the step card offers for a refused path: the folder, or why not.
+#[cfg_attr(not(desktop), allow(dead_code))]
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOffer {
+    pub folder: Option<String>,
+    pub refused: Option<String>,
+}
+
+/// Ask, without doing anything, which folder a refused path would open.
+#[cfg(desktop)]
+#[tauri::command]
+#[allow(non_snake_case)]
+pub fn agent_folder_offer(path: String, chatId: Option<String>, roots: Option<Vec<String>>, cwd: Option<String>) -> FolderOffer {
+    match folder_offer(&path, chatId.as_deref(), roots.as_deref().unwrap_or(&[]), cwd.as_deref()) {
+        Ok(folder) => FolderOffer { folder: Some(folder.to_string_lossy().to_string()), refused: None },
+        Err(why) => FolderOffer { folder: None, refused: Some(why) },
+    }
+}
+
+/// Make one folder a workspace root after the user said yes in a window of
+/// the system. Returns the folder, or None when the user said no.
+///
+/// The allowlist above is fed by windows of the system only, because a script
+/// in the page cannot click in them (`check_workspace_root`). The folder
+/// dialog is one such window; this question is the other. A folder that is on
+/// the list already (picked earlier) needs no second question. The page then
+/// adds the folder to the chat's extra folders, which it could do before as
+/// well: every call still goes through `check_workspace_root`.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn agent_folder_grant(path: String) -> Result<Option<String>, String> {
+    if !Path::new(path.trim()).is_absolute() {
+        return Err("Only a full folder path can be allowed.".to_string());
+    }
+    let folder = folder_offer(&path, None, &[], None)?;
+    let text = folder.to_string_lossy().to_string();
+    if check_workspace_root(&folder).is_ok() {
+        return Ok(Some(text));
+    }
+    if let Some(why) = crate::agent_sandbox::ask_window_missing() {
+        return Err(why);
+    }
+    let answer = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Allow this folder for the agent?")
+        .set_description(format!(
+            "In this chat the agent may read and change the files in this folder:\n\n{}\n\n\
+             Folders that hold keys, tokens and passwords stay closed.",
+            text
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancelCustom("Allow".to_string(), "Cancel".to_string()))
+        .show()
+        .await;
+    let allowed = matches!(&answer, rfd::MessageDialogResult::Ok)
+        || matches!(&answer, rfd::MessageDialogResult::Custom(label) if label == "Allow");
+    if !allowed {
+        return Ok(None);
+    }
+    remember_picked_root(&folder)?;
+    Ok(Some(text))
+}
+
 /// Resolve + CONTAIN a tool-call path. A relative path resolves against the
 /// workspace root (folder workspace #62, else the per-chat sandbox); an
 /// absolute path is accepted only when it falls inside that root.
@@ -778,13 +1215,23 @@ pub fn fs_whole_computer_forget() {
 /// decides whether the path stays inside it. Only both together are the
 /// security boundary for fs_read/fs_write/fs_list/fs_search/fs_info.
 fn resolve_path(path: &str, chat_id: Option<&str>, working_dir: Option<&str>) -> Result<PathBuf, String> {
+    resolve_path_as(path, chat_id, working_dir, has_whole_computer(chat_id) || agent_may_leave(chat_id))
+}
+
+/// `resolve_path` with the answer to "may this run leave its folder" given,
+/// so the tests do not depend on the sandbox setting of the machine.
+fn resolve_path_as(path: &str, chat_id: Option<&str>, working_dir: Option<&str>, may_leave: bool) -> Result<PathBuf, String> {
     let cleaned = normalize_duplicate_drive_prefix(path);
     let root = workspace_root(chat_id, working_dir);
     if working_dir.map(str::trim).is_some_and(|w| !w.is_empty()) {
         check_workspace_root(&root)?;
     }
-    let p = Path::new(&cleaned);
-    let candidate = if p.is_absolute() { p.to_path_buf() } else { root.join(&cleaned) };
+    // A run that may leave its folder (WHOLE COMPUTER, AGENT REACH) means its
+    // home by `~/x`, `$HOME/x` or `%USERPROFILE%\x`; in the jail a folder
+    // called `~` is just a folder, as before.
+    let expanded = if may_leave { expand_home(&cleaned) } else { None };
+    let p = expanded.as_deref().unwrap_or_else(|| Path::new(&cleaned));
+    let candidate = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
     match contain_within(&root, &candidate) {
         // A run the user let out of the workspace (see WHOLE COMPUTER above)
         // may name a file anywhere by its absolute path. A relative path
@@ -793,7 +1240,7 @@ fn resolve_path(path: &str, chat_id: Option<&str>, working_dir: Option<&str>) ->
         // (`\Users\me\note.txt` on Windows) is not relative to the
         // workspace either: it means that place on the drive of the
         // workspace, which is what `candidate` already is.
-        Err(_) if (p.is_absolute() || p.has_root()) && has_whole_computer(chat_id) => whole_computer_path(&candidate),
+        Err(_) if (p.is_absolute() || p.has_root()) && may_leave => whole_computer_path(&candidate),
         other => other,
     }
 }
@@ -3479,5 +3926,247 @@ mod whole_computer_tests {
         fs_write(target.clone(), "hello".into(), Some("wc-write".into()), None).expect("write with the grant");
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
         set_whole_computer("wc-write", false, false);
+    }
+}
+
+#[cfg(test)]
+mod agent_reach_tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        // Not the system temp folder: the tests want a place that is surely
+        // not one of the closed ones.
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("lu-reach-{tag}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_home_and_variables_are_spelled_out() {
+        let home = dirs::home_dir().expect("home");
+        assert_eq!(expand_home("~"), Some(home.clone()));
+        assert_eq!(expand_home("~/Desktop/x.py"), Some(home.join("Desktop").join("x.py")));
+        assert_eq!(expand_home("~\\Desktop\\x.py"), Some(home.join("Desktop").join("x.py")));
+        assert_eq!(expand_home("$HOME/a"), Some(home.join("a")));
+        assert_eq!(expand_home("${HOME}/a"), Some(home.join("a")));
+        assert_eq!(expand_home("$env:USERPROFILE\\Desktop"), Some(home.join("Desktop")));
+        assert_eq!(expand_home("%USERPROFILE%\\Desktop"), Some(home.join("Desktop")));
+        // Not a home: a name that only starts with a tilde, a plain path, an unset variable.
+        assert_eq!(expand_home("~other/x"), None);
+        assert_eq!(expand_home("src/a.rs"), None);
+        assert_eq!(expand_home("$LU_REACH_NOT_SET_ANYWHERE/x"), None);
+    }
+
+    #[test]
+    fn inside_the_folders_and_outside() {
+        let app = temp("app");
+        let lib = temp("lib");
+        let out = temp("out");
+        fs::write(out.join("old.txt"), "x").unwrap();
+        let roots = vec![app.to_string_lossy().to_string(), lib.to_string_lossy().to_string()];
+        let info = |p: &Path| reach_info(&p.to_string_lossy(), Some("reach-chat"), &roots, None);
+        assert!(info(&app.join("src/a.ts")).inside);
+        assert!(info(&lib.join("README.md")).inside, "an added repo counts as inside");
+        assert!(reach_info("src/a.ts", Some("reach-chat"), &roots, None).inside, "relative is the first folder");
+        assert!(!reach_info("../x", Some("reach-chat"), &roots, Some(&app.to_string_lossy())).inside);
+        let o = info(&out.join("old.txt"));
+        assert!(!o.inside && o.exists && o.secret.is_none() && !o.system);
+        assert!(!info(&out.join("new.txt")).exists);
+        for d in [app, lib, out] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    /// 3.1.8: "Allow this folder for this chat" names the folder of the
+    /// refused path, and never one a pick in the dialog could not make.
+    #[test]
+    fn the_folder_offered_for_a_refused_path() {
+        let out = temp("offer");
+        fs::create_dir_all(out.join("sub")).unwrap();
+        fs::write(out.join("note.txt"), "x").unwrap();
+        let roots: Vec<String> = Vec::new();
+        let offer = |p: &Path| folder_offer(&p.to_string_lossy(), Some("offer-chat"), &roots, None);
+        // A file: its folder. A folder: itself. A new file in a folder: that folder.
+        assert_eq!(offer(&out.join("note.txt")).unwrap(), lexical_normalize(&out));
+        assert_eq!(offer(&out.join("sub")).unwrap(), lexical_normalize(&out.join("sub")));
+        assert_eq!(offer(&out.join("sub").join("new.txt")).unwrap(), lexical_normalize(&out.join("sub")));
+        // A folder that is not there is no offer.
+        assert!(offer(&out.join("gone").join("x.txt")).unwrap_err().contains("does not exist"));
+        // The home folder, the disk and the key folders: never.
+        let home = dirs::home_dir().expect("home");
+        assert!(offer(&home).is_err(), "the home folder is no workspace");
+        assert!(folder_offer("~", Some("offer-chat"), &roots, None).is_err());
+        assert!(offer(&home.join(".ssh").join("id_rsa")).is_err(), "key folders stay closed");
+        #[cfg(not(windows))]
+        assert!(folder_offer("/etc/hosts", Some("offer-chat"), &roots, None).is_err());
+        #[cfg(windows)]
+        {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+            assert!(folder_offer(&format!("{drive}\\Windows\\win.ini"), Some("offer-chat"), &roots, None).is_err());
+        }
+        assert!(folder_offer("", Some("offer-chat"), &roots, None).is_err());
+        let _ = fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn secrets_are_closed_and_system_folders_named() {
+        let roots: Vec<String> = Vec::new();
+        let home = dirs::home_dir().expect("home");
+        for p in [home.join(".ssh").join("id_ed25519"), home.join(".aws").join("credentials")] {
+            let i = reach_info(&p.to_string_lossy(), Some("reach-chat"), &roots, None);
+            assert!(i.secret.is_some(), "{} must be closed", p.display());
+        }
+        assert!(reach_info("~/.ssh/config", Some("reach-chat"), &roots, None).secret.is_some());
+        #[cfg(not(windows))]
+        {
+            let i = reach_info("/usr/lib/x", Some("reach-chat"), &roots, None);
+            assert!(i.system && i.secret.is_none());
+        }
+        #[cfg(windows)]
+        {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+            let i = reach_info(&format!("{drive}\\Windows\\System32\\x.dll"), Some("reach-chat"), &roots, None);
+            assert!(i.system && i.secret.is_none());
+        }
+        assert!(reach_info(&home.join("Desktop").join("x.py").to_string_lossy(), Some("reach-chat"), &roots, None).secret.is_none());
+    }
+
+    #[test]
+    fn a_run_that_may_leave_reaches_outside_and_secrets_stay_closed() {
+        let app = temp("jail");
+        let out = temp("free");
+        allow_root_for_test(&app);
+        let wd = app.to_string_lossy().to_string();
+        let target = out.join("hello.py");
+        let target_s = target.to_string_lossy().to_string();
+        // In the jail: refused, as before.
+        let err = resolve_path_as(&target_s, Some("reach-a"), Some(&wd), false).unwrap_err();
+        assert!(err.contains("escapes the allowed workspace"), "{err}");
+        // Let out: the absolute path resolves.
+        assert_eq!(resolve_path_as(&target_s, Some("reach-a"), Some(&wd), true).unwrap(), lexical_normalize(&target));
+        // A relative `..` is still no way out.
+        assert!(resolve_path_as("../x", Some("reach-a"), Some(&wd), true).is_err());
+        // `~` is the home for a run that may leave, a folder in the jail.
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(resolve_path_as("~/Desktop/a.txt", Some("reach-a"), Some(&wd), true).unwrap(), lexical_normalize(&home.join("Desktop").join("a.txt")));
+        assert_eq!(resolve_path_as("~/a.txt", Some("reach-a"), Some(&wd), false).unwrap(), lexical_normalize(&app.join("~").join("a.txt")));
+        // Keys stay closed even then.
+        let key = home.join(".ssh").join("id_rsa");
+        assert!(resolve_path_as(&key.to_string_lossy(), Some("reach-a"), Some(&wd), true).is_err());
+        for d in [app, out] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    /// 3.1.7 Nachtrag: app data is an ordinary place, its secret parts are not.
+    #[test]
+    fn app_data_is_open_and_its_secrets_closed() {
+        let roots: Vec<String> = Vec::new();
+        let home = dirs::home_dir().expect("home");
+        let at = |parts: &[&str]| parts.iter().fold(home.clone(), |p, x| p.join(x));
+        let info = |p: &Path| reach_info(&p.to_string_lossy(), Some("reach-chat"), &roots, None);
+        // Temp: free, like any other place.
+        let t = info(&at(&["AppData", "Local", "Temp", "lu", "x.py"]));
+        assert!(t.secret.is_none() && !t.system, "Temp is ordinary");
+        // Installed tools: read and run freely, a change asks under Auto.
+        for parts in [
+            &["AppData", "Local", "Programs", "Python", "Python313", "python.exe"][..],
+            &["AppData", "Roaming", "Python", "Python313", "site-packages", "x.py"][..],
+            &["AppData", "Roaming", "npm", "node_modules", "x", "index.js"][..],
+            &["AppData", "Local", "pip", "cache", "wheels", "x.whl"][..],
+        ] {
+            let i = info(&at(parts));
+            assert!(i.secret.is_none() && i.system, "{parts:?}");
+        }
+        // The secrets in it stay closed.
+        for parts in [
+            &["AppData", "Local", "Google", "Chrome", "User Data", "Default", "Login Data"][..],
+            &["AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Cookies"][..],
+            &["AppData", "Roaming", "Mozilla", "Firefox", "Profiles", "x", "logins.json"][..],
+            &["AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"][..],
+            &["AppData", "Roaming", "Microsoft", "Credentials", "ABC"][..],
+            &["AppData", "Roaming", "Microsoft", "Protect", "S-1-5-21"][..],
+            &["AppData", "Local", "Microsoft", "Vault", "x"][..],
+            &["AppData", "Roaming", "Bitwarden", "data.json"][..],
+            &["AppData", "Roaming", "KeePassXC", "x"][..],
+            &["AppData", "Roaming", "Exodus", "exodus.wallet"][..],
+            &["AppData", "Roaming", "discord", "Local Storage", "leveldb"][..],
+            &["AppData", "Roaming", "Telegram Desktop", "tdata"][..],
+            &["AppData", "Roaming", "gnupg", "pubring.kbx"][..],
+            &["AppData", "Roaming", "GitHub CLI", "hosts.yml"][..],
+            &["Library", "Application Support", "Google", "Chrome", "Default", "Cookies"][..],
+            &["Library", "Application Support", "Firefox", "Profiles"][..],
+            &["Library", "Application Support", "1Password"][..],
+            &["Library", "Application Support", "Signal"][..],
+            &[".config", "google-chrome", "Default"][..],
+            &[".config", "gh", "hosts.yml"][..],
+            &[".local", "share", "TelegramDesktop", "tdata"][..],
+        ] {
+            assert!(info(&at(parts)).secret.is_some(), "{parts:?} must stay closed");
+        }
+        // The rest of Application Support and .config is ordinary.
+        assert!(info(&at(&["Library", "Application Support", "SomeEditor", "settings.json"])).secret.is_none());
+        assert!(info(&at(&[".config", "nvim", "init.lua"])).secret.is_none());
+        // LU's own data stays closed wherever it is.
+        assert!(info(&crate::os_paths::data_dir().join("x")).secret.is_some());
+        // The macOS fork: so does the upstream profile beside its own.
+        #[cfg(target_os = "macos")]
+        {
+            use crate::app_identity::{UPSTREAM_APP_CONFIG_DIR, UPSTREAM_APP_DIR, UPSTREAM_APP_DISPLAY_DIR};
+            let data = crate::os_paths::data_dir();
+            let support = data.parent().expect("the data folder has a parent");
+            for dir in [UPSTREAM_APP_DIR, UPSTREAM_APP_CONFIG_DIR, UPSTREAM_APP_DISPLAY_DIR] {
+                let p = support.join(dir).join("stores").join("x.json");
+                assert!(info(&p).secret.is_some(), "{p:?} must stay closed");
+            }
+        }
+    }
+
+    /// The same with the spellings a Windows model writes.
+    #[cfg(windows)]
+    #[test]
+    fn windows_spellings_of_app_data() {
+        let roots: Vec<String> = Vec::new();
+        let info = |p: &str| reach_info(p, Some("reach-chat"), &roots, None);
+        assert!(info("%LOCALAPPDATA%\\Temp\\x.py").secret.is_none());
+        assert!(info("$env:TEMP\\x.py").secret.is_none());
+        let py = info("%LOCALAPPDATA%\\Programs\\Python\\Python313\\python.exe");
+        assert!(py.secret.is_none() && py.system);
+        assert!(info("$env:APPDATA\\npm\\x.cmd").system);
+        assert!(info("%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Login Data").secret.is_some());
+        assert!(info("%APPDATA%\\Microsoft\\Credentials").secret.is_some());
+        assert!(info("~\\AppData\\Roaming\\discord\\Local Storage").secret.is_some());
+        let home = dirs::home_dir().expect("home");
+        let upper = format!("{}\\APPDATA\\LOCAL\\GOOGLE\\CHROME\\User Data", home.display());
+        assert!(info(&upper).secret.is_some(), "case does not open it");
+    }
+
+    /// A run that may leave reaches Temp and Python, and not a browser profile.
+    #[test]
+    fn the_jail_lets_app_data_through_but_not_its_secrets() {
+        let app = temp("jail2");
+        allow_root_for_test(&app);
+        let wd = app.to_string_lossy().to_string();
+        let home = dirs::home_dir().unwrap();
+        let tmp = home.join("AppData").join("Local").join("Temp").join("x.py");
+        assert!(resolve_path_as(&tmp.to_string_lossy(), Some("reach-b"), Some(&wd), true).is_ok());
+        let chrome = home.join("AppData").join("Local").join("Google").join("Chrome").join("User Data");
+        assert!(resolve_path_as(&chrome.to_string_lossy(), Some("reach-b"), Some(&wd), true).is_err());
+        let _ = fs::remove_dir_all(app);
+    }
+
+    #[test]
+    fn the_grant_is_per_chat() {
+        assert!(set_agent_reach("reach-one", true));
+        assert!(reach_listed(Some("reach-one")));
+        assert!(!reach_listed(Some("reach-two")));
+        assert!(!reach_listed(None));
+        // The bucket without a chat id never gets out.
+        assert!(!set_agent_reach("", true));
+        assert!(!set_agent_reach("default", true));
+        assert!(!set_agent_reach("reach-one", false));
+        assert!(!reach_listed(Some("reach-one")));
     }
 }
