@@ -385,7 +385,21 @@ gtk = "=0.18.2"
 secret-service = { version = "=5.2.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
 
 [profile.release]
-panic = "abort"
+# Unwind, not abort. On macOS and iOS, wry answers every Tauri IPC call through
+# a WKURLSchemeTask (wry 0.54 src/wkwebview/class/url_scheme_handler.rs) and
+# wraps didReceiveResponse / didReceiveData / didFinish in
+# objc2::exception::catch, because WebKit throws an Objective-C exception
+# (NSInternalInconsistencyException) when the task was already stopped, for
+# example after a reload or a cancelled fetch. objc2 runs that closure through an
+# extern "C-unwind" frame, and under panic = "abort" an exception unwinding
+# through a Rust frame cannot be caught: the process ends with "panic in a
+# function that cannot unwind" (crash.log of LU 3.1.8, SIGABRT on a
+# tokio-rt-worker). With "unwind" the catch works and wry drops the stale task.
+# Linux and Windows lose nothing: Rust's default profile already unwinds, the
+# panic hook in crash_report.rs still records every panic, and a panic on the
+# main thread or across a nounwind FFI edge still ends the process. Guarded by
+# crash_report::tests::the_release_profile_must_unwind_for_the_webkit_ipc_catch.
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"

@@ -607,9 +607,10 @@ core::arch::global_asm!(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // First thing of all: a panic anywhere must leave a trace. The release
-    // profile is `panic = "abort"`, so a panic on any thread ends the process
-    // immediately, and a shipped Windows build has no console to print to.
+    // First thing of all: a panic anywhere must leave a trace. A panic on the
+    // main thread or across an FFI callback still ends the process (the
+    // release profile unwinds only so WebKit's IPC exceptions stay catchable,
+    // see Cargo.toml), and a shipped Windows build has no console to print to.
     // Without this hook such a death is indistinguishable from the app being
     // killed from outside, which is exactly the confusion the 2026-08-29
     // Windows investigation had to untangle by hand.

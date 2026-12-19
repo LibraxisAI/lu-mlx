@@ -5,8 +5,10 @@
 // "Failed to load ayatana-appindicator3 or appindicator3 dynamic library".
 // On Linux the tray is an AppIndicator, and `libappindicator-sys` 0.9 loads
 // that library with `dlopen` inside a lazy static and `panic!`s when neither
-// name loads. The release profile has `panic = "abort"`, so no catch_unwind
-// can stop it: the only way to start without a tray is to not build one.
+// name loads. Up to 3.1.8 the release profile had `panic = "abort"`, so no
+// catch_unwind could stop it, and catching a panic half way through app setup
+// is no plan even now that it unwinds: the only way to start without a tray is
+// to not build one.
 // This module asks the dynamic loader the same question first.
 
 use std::path::PathBuf;

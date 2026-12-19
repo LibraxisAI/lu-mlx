@@ -544,7 +544,7 @@ async fn auth_middleware(
                     fresh, JWT_TTL_SECS
                 );
                 // Defensive parses — a malformed value must not panic
-                // (the process runs with panic = "abort").
+                // (it would kill the request and log a crash line).
                 if let Ok(hv) = fresh.parse() {
                     response.headers_mut().insert("x-lu-refreshed-token", hv);
                 }
@@ -728,7 +728,8 @@ async fn handle_auth(
             );
             let mut response = Json(AuthResponse { token }).into_response();
             // Defensive parse: a malformed cookie value would otherwise panic
-            // → abort the entire process under `panic = "abort"`.
+            // the handler (and took the whole process down while the release
+            // profile still aborted, up to 3.1.8).
             if let Ok(cookie_hv) = cookie.parse() {
                 response.headers_mut().insert(header::SET_COOKIE, cookie_hv);
             }
