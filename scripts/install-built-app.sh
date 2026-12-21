@@ -71,6 +71,14 @@ lu_install_copy() {
     /usr/bin/ditto "$1" "$2"
 }
 
+lu_install_move() {
+    /bin/mv "$1" "$2"
+}
+
+lu_install_trash() {
+    /usr/bin/trash "$@"
+}
+
 lu_install_compare() {
     /usr/bin/diff -qr "$1" "$2"
 }
@@ -84,8 +92,80 @@ lu_install_receipt() {
     done
 }
 
+lu_install_trash_generated() {
+    local path="$1" phase="$2"
+    [[ -e "$path" ]] || return 0
+    if lu_install_trash "$path"; then
+        return 0
+    fi
+    lu_install_error "$phase; preserved recovery location: $path"
+    return 1
+}
+
+lu_install_rollback() {
+    local destination="$1" capsule="$2" previous candidate failed
+    previous="$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app"
+    candidate="$capsule/${LU_APP_PRODUCT_NAME:-LU}.app"
+    failed="$capsule/Failed-${LU_APP_PRODUCT_NAME:-LU}.app"
+
+    lu_install_assert_idle || {
+        lu_install_error "rollback skipped because LU is no longer idle; preserved recovery location: $capsule"
+        return 1
+    }
+
+    # Do not trust a Bash flag here. A signal may arrive after either mv and
+    # before its following assignment; the filesystem is the transaction log.
+    if [[ -d "$previous" ]]; then
+        if [[ -e "$destination" ]] && ! lu_install_move "$destination" "$failed"; then
+            lu_install_error "rollback could not preserve the failed candidate; preserved recovery location: $capsule"
+            return 1
+        fi
+        if ! lu_install_move "$previous" "$destination"; then
+            lu_install_error "rollback could not restore the previous bundle; preserved recovery location: $previous"
+            return 1
+        fi
+        if ! lu_install_verify "$destination"; then
+            lu_install_error "restored bundle failed identity verification; preserved recovery location: $destination"
+            return 1
+        fi
+        return 0
+    fi
+
+    # If the staged candidate is still in the capsule, promotion never began:
+    # destination is the original user bundle (or remains absent on a new
+    # install). Never infer from a missing `previous` that destination is safe
+    # to remove — a failed old-bundle move and a pre-move signal share it.
+    [[ -d "$candidate" ]] && return 0
+
+    # Initial-install failure has no user bundle to restore only after the
+    # staged candidate has left the capsule. It is then safe to preserve that
+    # transaction-owned candidate for Trash.
+    if [[ -e "$destination" ]] && ! lu_install_move "$destination" "$failed"; then
+        lu_install_error "rollback could not preserve the failed candidate; preserved recovery location: $destination"
+        return 1
+    fi
+}
+
+lu_install_finish_verified_cleanup() {
+    local capsule="$1" previous
+    previous="$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app"
+    if [[ -d "$previous" ]] && ! lu_install_trash "$previous"; then
+        lu_install_error "installed bundle was verified, but previous bundle could not be sent to Trash; preserved recovery location: $previous"
+        return 1
+    fi
+    if [[ -d "$capsule/previous" ]] && ! /bin/rmdir "$capsule/previous"; then
+        lu_install_error "installed bundle was verified, but empty transaction directory remains: $capsule/previous"
+        return 1
+    fi
+    if [[ -d "$capsule" ]] && ! /bin/rmdir "$capsule"; then
+        lu_install_error "installed bundle was verified, but empty transaction capsule remains: $capsule"
+        return 1
+    fi
+}
+
 lu_install_built_app() (
-    local source_bundle="$1" destination="$2" parent capsule had_previous=false
+    local source_bundle="$1" destination="$2" parent capsule="" previous=""
+    local swap_started=false destination_verified=false cleanup_failed=false
     parent="$(dirname "$destination")"
     [[ "$destination" == "$parent/${LU_APP_PRODUCT_NAME:-LU}.app" && -d "$parent" && ! -L "$parent" \
         && ! -L "$destination" && ! -L "$source_bundle" && -d "$source_bundle" \
@@ -102,7 +182,36 @@ lu_install_built_app() (
         lu_install_error "another install owns $lock_directory; no bundle was changed"
         return 1
     }
-    trap '/bin/rmdir "$lock_directory"' EXIT
+    lu_install_finish() {
+        local exit_status="$1"
+        trap - EXIT INT TERM
+        if [[ -n "$capsule" && -d "$capsule" ]]; then
+            if [[ "$destination_verified" == true ]]; then
+                lu_install_finish_verified_cleanup "$capsule" || cleanup_failed=true
+            elif [[ "$swap_started" == true ]]; then
+                if lu_install_rollback "$destination" "$capsule"; then
+                    lu_install_trash_generated "$capsule" \
+                        "rollback restored the previous bundle but could not send generated leftovers to Trash" \
+                        || cleanup_failed=true
+                else
+                    cleanup_failed=true
+                fi
+            else
+                lu_install_trash_generated "$capsule" \
+                    "transaction stopped before swap and could not send generated leftovers to Trash" \
+                    || cleanup_failed=true
+            fi
+        fi
+        /bin/rmdir "$lock_directory" 2>/dev/null || {
+            lu_install_error "could not release install lock: $lock_directory"
+            cleanup_failed=true
+        }
+        [[ "$cleanup_failed" == false ]] || return 1
+        return "$exit_status"
+    }
+    trap 'lu_install_finish "$?"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     lu_install_assert_idle || return 1
     lu_install_verify "$source_bundle" || return 1
     if [[ -d "$destination" ]]; then
@@ -116,32 +225,30 @@ lu_install_built_app() (
     lu_install_assert_idle || return 1
     if [[ -e "$destination" ]]; then
         /bin/mkdir "$capsule/previous" || return 1
-        /bin/mv "$destination" "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
-        had_previous=true
+        # Arm rollback before moving the user bundle. The trap checks the
+        # actual previous path, so it also covers a signal immediately after mv.
+        swap_started=true
+        lu_install_move "$destination" "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
+    else
+        swap_started=true
     fi
-    if ! /bin/mv "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination"; then
-        if [[ "$had_previous" == true ]]; then
-            /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination" || return 1
-        fi
+    if ! lu_install_move "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination"; then
         return 1
     fi
     if ! lu_install_verify_signature "$destination" \
         || ! lu_install_compare "$source_bundle" "$destination"; then
-        lu_install_error "installed verification failed; candidate and previous bundle retained at $capsule"
-        if lu_install_assert_idle; then
-            /bin/mv "$destination" "$capsule/Failed-LU.app" || return 1
-            if [[ "$had_previous" == true ]]; then
-                /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination" || return 1
-            fi
-        fi
+        lu_install_error "installed verification failed; rolling back immediately"
         return 1
     fi
-    lu_install_receipt "$destination" || return 1
-    if [[ "$had_previous" == true ]]; then
-        printf 'previous_bundle: %s/previous/%s.app\n' "$capsule" "${LU_APP_PRODUCT_NAME:-LU}"
-    else
-        /bin/rmdir "$capsule" || return 1
+    # The destination is now the validated install. Receipt and cleanup errors
+    # must never roll it back or remove it.
+    destination_verified=true
+    if ! lu_install_receipt "$destination"; then
+        lu_install_error "installed bundle was verified, but receipt output failed; keeping $destination"
+        cleanup_failed=true
     fi
+    lu_install_finish_verified_cleanup "$capsule" || cleanup_failed=true
+    [[ "$cleanup_failed" == false ]] || return 1
     printf 'install: verified; ready for an intentional production-profile launch\n'
 )
 

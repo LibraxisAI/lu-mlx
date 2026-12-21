@@ -31,6 +31,7 @@ PLIST
 
 lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
 lu_install_copy() { /bin/cp -R "$1" "$2"; }
+lu_install_move() { /bin/mv "$1" "$2"; }
 lu_install_assert_idle() {
     idle_calls=$((idle_calls + 1))
     [[ "$busy_call" != "$idle_calls" ]]
@@ -38,22 +39,46 @@ lu_install_assert_idle() {
 
 setup_case() {
     case_root="$fixture/$1"
-    mkdir -p "$case_root/apps"
+    mkdir -p "$case_root/apps" "$case_root/trash"
     write_fake_app "$case_root/source.app"
     write_fake_app "$case_root/apps/LU.app"
     printf old > "$case_root/apps/LU.app/Contents/MacOS/LU"
     printf new > "$case_root/source.app/Contents/MacOS/LU"
     idle_calls=0
     busy_call=0
+    lu_install_trash() {
+        local entry
+        entry="$(/usr/bin/mktemp -d "$case_root/trash/.entry.XXXXXX")"
+        /bin/mv "$1" "$entry/$(basename "$1")"
+    }
 }
 assert_old() { [[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == old ]]; }
+assert_no_transaction_capsules() {
+    [[ -z "$(find "$case_root/apps" -maxdepth 1 -name '.lu-install.*' -print -quit)" ]]
+}
+assert_no_rollback_root_in_apps() { [[ ! -e "$case_root/apps/rollback" ]]; }
+assert_no_lock() { [[ ! -e "$case_root/apps/.lu-install-lock" ]]; }
+assert_generated_candidate_trashed() {
+    local candidate
+    candidate="$(find "$case_root/trash" -path '*/Contents/MacOS/LU' -print -quit)"
+    [[ -n "$candidate" ]]
+    [[ "$(cat "$candidate")" == new ]]
+}
+assert_trash_has_payload() {
+    local expected="$1" payload
+    while IFS= read -r payload; do
+        [[ "$(cat "$payload")" == "$expected" ]] && return 0
+    done < <(find "$case_root/trash" -path '*/Contents/MacOS/LU' -print)
+    return 1
+}
 reject_install() {
     if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
         printf 'FAIL: unsafe installation unexpectedly succeeded\n' >&2
         exit 1
     fi
     assert_old
-    [[ ! -e "$case_root/apps/.lu-install-lock" ]]
+    assert_no_lock
+    assert_no_transaction_capsules
 }
 
 setup_case initially_busy
@@ -88,8 +113,126 @@ lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
 setup_case successful_swap
 lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"
 [[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
-[[ ! -e "$case_root/apps/.lu-install-lock" ]]
-backup="$(find "$case_root/apps" -path '*/previous/LU.app/Contents/MacOS/LU')"
-[[ "$(cat "$backup")" == old ]]
+assert_no_lock
+assert_no_transaction_capsules
+assert_no_rollback_root_in_apps
+assert_trash_has_payload old
+
+# A second upgrade must leave no adjacent capsule or durable rollback root.
+printf newer > "$case_root/source.app/Contents/MacOS/LU"
+lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == newer ]]
+assert_no_lock
+assert_no_transaction_capsules
+assert_no_rollback_root_in_apps
+assert_trash_has_payload old
+assert_trash_has_payload new
+
+# Initial install has no previous user bundle and still removes its capsule.
+setup_case initial_install
+/bin/rm -rf "$case_root/apps/LU.app"
+lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+assert_no_lock
+assert_no_transaction_capsules
+assert_no_rollback_root_in_apps
+
+# A candidate rejected after promotion restores the original and sends only the
+# generated failed candidate capsule to the fixture-owned Trash.
+setup_case signature_rejection_rolls_back
+lu_install_verify_signature() { [[ "$(cat "$1/Contents/MacOS/LU")" != new ]]; }
+reject_install
+assert_generated_candidate_trashed
+lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
+
+# Simulate candidate promotion failing after the previous app has moved. The
+# original is the only app left in fake Applications; the copied candidate is
+# in fixture Trash and no capsule survives.
+setup_case promotion_failure_rolls_back
+lu_install_move() {
+    if [[ "$1" == "$case_root/apps/.lu-install."*/LU.app && "$1" != */previous/* && "$2" == "$case_root/apps/LU.app" ]]; then
+        return 1
+    fi
+    /bin/mv "$1" "$2"
+}
+reject_install
+assert_generated_candidate_trashed
+lu_install_move() { /bin/mv "$1" "$2"; }
+
+# A failed old-bundle move leaves the staged candidate in the capsule. That
+# proves destination is still the original and must never be trashed.
+setup_case old_move_failure_preserves_original
+lu_install_move() {
+    if [[ "$1" == "$case_root/apps/LU.app" && "$2" == */previous/LU.app ]]; then
+        return 1
+    fi
+    /bin/mv "$1" "$2"
+}
+reject_install
+assert_generated_candidate_trashed
+lu_install_move() { /bin/mv "$1" "$2"; }
+
+# Exercise the same layout through the signal trap: TERM is delivered before
+# old-bundle promotion, so the staged candidate remains and old stays installed.
+setup_case term_before_old_move_preserves_original
+lu_install_move() {
+    if [[ "$1" == "$case_root/apps/LU.app" && "$2" == */previous/LU.app ]]; then
+        kill -TERM "$BASHPID"
+        return 1
+    fi
+    /bin/mv "$1" "$2"
+}
+reject_install
+assert_generated_candidate_trashed
+lu_install_move() { /bin/mv "$1" "$2"; }
+
+# A receipt error is reported, but the verified destination stays installed and
+# the prior user bundle is still moved to the fixture-owned Trash.
+setup_case receipt_error_keeps_verified_destination
+lu_install_receipt() { return 1; }
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: receipt error unexpectedly succeeded\n' >&2
+    exit 1
+fi
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+assert_no_lock
+assert_no_transaction_capsules
+assert_trash_has_payload old
+lu_install_receipt() { :; }
+
+# A Trash failure cannot delete the validated destination or the sole previous
+# bundle. It leaves the exact recovery location in the adjacent capsule.
+setup_case trash_error_preserves_previous
+lu_install_trash() { return 1; }
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: Trash error unexpectedly succeeded\n' >&2
+    exit 1
+fi
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+assert_no_lock
+previous="$(find "$case_root/apps" -path '*/previous/LU.app/Contents/MacOS/LU' -print -quit)"
+[[ "$(cat "$previous")" == old ]]
+lu_install_trash() {
+    local entry
+    entry="$(/usr/bin/mktemp -d "$case_root/trash/.entry.XXXXXX")"
+    /bin/mv "$1" "$entry/$(basename "$1")"
+}
+
+# A signal after candidate verification but before previous-bundle disposal
+# keeps the verified destination, still sends the previous bundle to Trash, and
+# leaves no capsule because rollback is no longer needed.
+setup_case term_after_verification_keeps_destination
+lu_install_receipt() {
+    kill -TERM "$BASHPID"
+    return 0
+}
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: post-verification TERM unexpectedly succeeded\n' >&2
+    exit 1
+fi
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+assert_no_lock
+assert_no_transaction_capsules
+assert_trash_has_payload old
 
 printf 'install-built-app tests passed\n'
