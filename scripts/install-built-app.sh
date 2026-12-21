@@ -75,6 +75,10 @@ lu_install_move() {
     /bin/mv "$1" "$2"
 }
 
+lu_install_rmdir() {
+    /bin/rmdir "$@"
+}
+
 lu_install_trash() {
     /usr/bin/trash "$@"
 }
@@ -157,15 +161,16 @@ lu_install_finish_verified_cleanup() {
         lu_install_error "installed bundle was verified, but empty transaction directory remains: $capsule/previous"
         return 1
     fi
-    if [[ -d "$capsule" ]] && ! /bin/rmdir "$capsule"; then
+    if [[ -d "$capsule" ]] && ! lu_install_rmdir "$capsule"; then
         lu_install_error "installed bundle was verified, but empty transaction capsule remains: $capsule"
         return 1
     fi
 }
 
 lu_install_built_app() (
-    local source_bundle="$1" destination="$2" parent capsule="" previous=""
+    local source_bundle="$1" destination="$2" parent capsule=""
     local swap_started=false destination_verified=false cleanup_failed=false
+    local lock_owned=false
     parent="$(dirname "$destination")"
     [[ "$destination" == "$parent/${LU_APP_PRODUCT_NAME:-LU}.app" && -d "$parent" && ! -L "$parent" \
         && ! -L "$destination" && ! -L "$source_bundle" && -d "$source_bundle" \
@@ -178,13 +183,13 @@ lu_install_built_app() (
         return 1
     }
     local lock_directory="$parent/.lu-install-lock"
-    /bin/mkdir "$lock_directory" 2>/dev/null || {
-        lu_install_error "another install owns $lock_directory; no bundle was changed"
-        return 1
-    }
     lu_install_finish() {
-        local exit_status="$1"
-        trap - EXIT INT TERM
+        local exit_status="$1" final_status
+        # Keep the EXIT trap disarmed but ignore interrupt signals while this
+        # critical section moves recovery data and releases our lock. Ignored
+        # dispositions are inherited by child commands such as mv and rmdir.
+        trap '' INT TERM
+        trap - EXIT
         if [[ -n "$capsule" && -d "$capsule" ]]; then
             if [[ "$destination_verified" == true ]]; then
                 lu_install_finish_verified_cleanup "$capsule" || cleanup_failed=true
@@ -202,14 +207,34 @@ lu_install_built_app() (
                     || cleanup_failed=true
             fi
         fi
-        /bin/rmdir "$lock_directory" 2>/dev/null || {
+        if [[ "$lock_owned" == true ]] && ! lu_install_rmdir "$lock_directory" 2>/dev/null; then
             lu_install_error "could not release install lock: $lock_directory"
             cleanup_failed=true
-        }
-        [[ "$cleanup_failed" == false ]] || return 1
-        return "$exit_status"
+        fi
+        final_status="$exit_status"
+        if [[ "$cleanup_failed" == true && "$final_status" == 0 ]]; then
+            final_status=1
+        fi
+        if [[ "$final_status" == 0 && "$destination_verified" == true ]]; then
+            printf 'install: verified; ready for an intentional production-profile launch\n'
+        fi
+        # Bash preserves the status from before an EXIT trap when the trap body
+        # merely returns. Exit explicitly so a finalizer failure is observable.
+        exit "$final_status"
     }
     trap 'lu_install_finish "$?"' EXIT
+
+    # Do not leave an owned mkdir lock in the narrow window before its EXIT
+    # handler is active. SIGKILL/power loss still cannot be handled; that lock
+    # deliberately remains fail-closed for manual inspection and recovery.
+    trap '' INT TERM
+    /bin/mkdir "$lock_directory" 2>/dev/null || {
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        lu_install_error "install lock exists at $lock_directory; no bundle was changed. If this follows SIGKILL or power loss, first verify no installer owns it, inspect $parent/.lu-install.*/previous/${LU_APP_PRODUCT_NAME:-LU}.app for recovery, then remove only an empty lock manually."
+        return 1
+    }
+    lock_owned=true
     trap 'exit 130' INT
     trap 'exit 143' TERM
     lu_install_assert_idle || return 1
@@ -247,9 +272,8 @@ lu_install_built_app() (
         lu_install_error "installed bundle was verified, but receipt output failed; keeping $destination"
         cleanup_failed=true
     fi
-    lu_install_finish_verified_cleanup "$capsule" || cleanup_failed=true
     [[ "$cleanup_failed" == false ]] || return 1
-    printf 'install: verified; ready for an intentional production-profile launch\n'
+    return 0
 )
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

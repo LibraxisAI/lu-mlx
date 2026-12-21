@@ -32,6 +32,7 @@ PLIST
 lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
 lu_install_copy() { /bin/cp -R "$1" "$2"; }
 lu_install_move() { /bin/mv "$1" "$2"; }
+lu_install_rmdir() { /bin/rmdir "$@"; }
 lu_install_assert_idle() {
     idle_calls=$((idle_calls + 1))
     [[ "$busy_call" != "$idle_calls" ]]
@@ -40,6 +41,7 @@ lu_install_assert_idle() {
 setup_case() {
     case_root="$fixture/$1"
     mkdir -p "$case_root/apps" "$case_root/trash"
+    : > "$case_root/trash-attempts"
     write_fake_app "$case_root/source.app"
     write_fake_app "$case_root/apps/LU.app"
     printf old > "$case_root/apps/LU.app/Contents/MacOS/LU"
@@ -48,6 +50,7 @@ setup_case() {
     busy_call=0
     lu_install_trash() {
         local entry
+        printf '%s\n' "$1" >> "$case_root/trash-attempts"
         entry="$(/usr/bin/mktemp -d "$case_root/trash/.entry.XXXXXX")"
         /bin/mv "$1" "$entry/$(basename "$1")"
     }
@@ -58,6 +61,7 @@ assert_no_transaction_capsules() {
 }
 assert_no_rollback_root_in_apps() { [[ ! -e "$case_root/apps/rollback" ]]; }
 assert_no_lock() { [[ ! -e "$case_root/apps/.lu-install-lock" ]]; }
+assert_trash_attempts() { [[ "$(wc -l < "$case_root/trash-attempts" | tr -d ' ')" == "$1" ]]; }
 assert_generated_candidate_trashed() {
     local candidate
     candidate="$(find "$case_root/trash" -path '*/Contents/MacOS/LU' -print -quit)"
@@ -84,6 +88,18 @@ reject_install() {
 setup_case initially_busy
 busy_call=1
 reject_install
+
+# A surviving lock is never reclaimed automatically. It may follow SIGKILL or
+# power loss, so the caller must inspect recovery data before manual removal.
+setup_case preexisting_lock_is_fail_closed
+mkdir "$case_root/apps/.lu-install-lock"
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: pre-existing lock unexpectedly allowed installation\n' >&2
+    exit 1
+fi
+assert_old
+[[ -d "$case_root/apps/.lu-install-lock" ]]
+assert_no_transaction_capsules
 
 setup_case becomes_busy_during_copy
 busy_call=2
@@ -145,6 +161,23 @@ reject_install
 assert_generated_candidate_trashed
 lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
 
+# A second TERM while rollback is moving the invalid candidate aside is ignored
+# by the finalizer. The original must restore and the lock must still release.
+setup_case second_term_during_rollback_restores_original
+lu_install_verify_signature() { [[ "$(cat "$1/Contents/MacOS/LU")" != new ]]; }
+lu_install_move() {
+    if [[ "$1" == "$case_root/apps/LU.app" && "$2" == */Failed-LU.app ]]; then
+        # Bash 3.2 lacks BASHPID. This child's parent is the installer
+        # subshell currently executing the move seam.
+        /bin/sh -c 'kill -TERM "$PPID"'
+    fi
+    /bin/mv "$1" "$2"
+}
+reject_install
+assert_generated_candidate_trashed
+lu_install_move() { /bin/mv "$1" "$2"; }
+lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
+
 # Simulate candidate promotion failing after the previous app has moved. The
 # original is the only app left in fake Applications; the copied candidate is
 # in fixture Trash and no capsule survives.
@@ -177,7 +210,7 @@ lu_install_move() { /bin/mv "$1" "$2"; }
 setup_case term_before_old_move_preserves_original
 lu_install_move() {
     if [[ "$1" == "$case_root/apps/LU.app" && "$2" == */previous/LU.app ]]; then
-        kill -TERM "$BASHPID"
+        /bin/sh -c 'kill -TERM "$PPID"'
         return 1
     fi
     /bin/mv "$1" "$2"
@@ -203,7 +236,10 @@ lu_install_receipt() { :; }
 # A Trash failure cannot delete the validated destination or the sole previous
 # bundle. It leaves the exact recovery location in the adjacent capsule.
 setup_case trash_error_preserves_previous
-lu_install_trash() { return 1; }
+lu_install_trash() {
+    printf '%s\n' "$1" >> "$case_root/trash-attempts"
+    return 1
+}
 if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
     printf 'FAIL: Trash error unexpectedly succeeded\n' >&2
     exit 1
@@ -212,8 +248,10 @@ fi
 assert_no_lock
 previous="$(find "$case_root/apps" -path '*/previous/LU.app/Contents/MacOS/LU' -print -quit)"
 [[ "$(cat "$previous")" == old ]]
+assert_trash_attempts 1
 lu_install_trash() {
     local entry
+    printf '%s\n' "$1" >> "$case_root/trash-attempts"
     entry="$(/usr/bin/mktemp -d "$case_root/trash/.entry.XXXXXX")"
     /bin/mv "$1" "$entry/$(basename "$1")"
 }
@@ -223,7 +261,7 @@ lu_install_trash() {
 # leaves no capsule because rollback is no longer needed.
 setup_case term_after_verification_keeps_destination
 lu_install_receipt() {
-    kill -TERM "$BASHPID"
+    /bin/sh -c 'kill -TERM "$PPID"'
     return 0
 }
 if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
@@ -234,5 +272,23 @@ fi
 assert_no_lock
 assert_no_transaction_capsules
 assert_trash_has_payload old
+
+# A final lock removal failure is observable even though the candidate and
+# cleanup succeeded. The fake lock is left for the fixture teardown only.
+setup_case final_lock_removal_failure_is_nonzero
+lu_install_rmdir() {
+    if [[ "$1" == "$case_root/apps/.lu-install-lock" ]]; then
+        return 1
+    fi
+    /bin/rmdir "$@"
+}
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: final lock removal failure unexpectedly succeeded\n' >&2
+    exit 1
+fi
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+[[ -d "$case_root/apps/.lu-install-lock" ]]
+assert_no_transaction_capsules
+lu_install_rmdir() { /bin/rmdir "$@"; }
 
 printf 'install-built-app tests passed\n'
