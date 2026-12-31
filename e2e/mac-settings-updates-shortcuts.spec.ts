@@ -123,7 +123,7 @@ test.describe('a Mac', () => {
     await body.getByRole('button', { name: 'View Oh My LU releases' }).click()
     await expect.poll(() => page.evaluate(() =>
       (window as unknown as { __E2E_OPENED_URLS__?: string[] }).__E2E_OPENED_URLS__ ?? [],
-    )).toEqual(['https://github.com/LibraxisAI/lu-mlx/releases'])
+    )).toEqual(['https://github.com/LibraxisAI/oh-my-lu/releases'])
   })
 
   test('the shortcut help says Command, and Command is what the app answers to', async ({ page }) => {

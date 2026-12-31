@@ -418,7 +418,7 @@ test('with the switch: Swap is one click, the check stops after the frame', asyn
   expect(frames).toBe(1)
 })
 
-test('local mode on a Mac: Swap stays on the cloud (no local way there), the local lanes are there', async ({ page }) => {
+test('local mode on a Mac: Swap offers the missing editor while Motion stays local', async ({ page }) => {
   await boot(page, { hub: true, local: true, mock: { platform: 'mac', mlx: { ltx2EngineInstalled: true, installedVideos: ['ltx-2.3-q4', 'ltx-2.3-motion-control'], loras: [{ name: 'char_opa_zimage.safetensors' }] } } })
   await openCharacterHub(page)
   await expect(page.locator('[data-hub-character="mlx:char_opa_zimage.safetensors"]')).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
@@ -447,14 +447,16 @@ test('local mode on a Mac: Swap stays on the cloud (no local way there), the loc
   await page.locator('[data-hub-character="mlx:char_opa_zimage.safetensors"]').click()
   await expect(page.locator('[data-hub-step="panel"]')).toBeVisible()
   await expect(page.locator('[data-testid="character-use-hint"], [data-testid="character-model-warning"]')).toBeVisible()
-  await expect(page.getByRole('radio', { name: 'Swap Character, runs on LU Cloud' })).toBeVisible()
+  const swap = page.getByRole('radio', { name: 'Swap Character, install locally' })
+  await expect(swap.locator('.lucide-download')).toBeVisible()
   await shoot(page, 'lokal-b')
-  await page.getByRole('radio', { name: 'Swap Character, runs on LU Cloud' }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
-  // The sheet of the Character area carries the LU mark, no stock icons.
-  await expect(page.getByTestId('cloud-teaser-logo').locator('img')).toBeVisible()
-  await expect(page.getByRole('dialog').locator('.lucide-cloud, .lucide-monitor-down, .lucide-sparkles, .lucide-external-link')).toHaveCount(0)
-  await shoot(page, 'cloud-blatt')
+  await swap.click()
+  const setup = page.getByRole('dialog')
+  await expect(setup).toContainText('an image editor that accepts two images for Swap')
+  await expect(setup).toContainText('Models → Image')
+  await expect(setup.getByRole('button', { name: 'Install' })).toBeVisible()
+  await expect(setup).not.toContainText(/LU Cloud|€|credits/i)
+  await shoot(page, 'local-swap-install')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   // Motion runs on this Mac: the LTX-2.3 pack, no sound choice.

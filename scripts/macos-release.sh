@@ -133,6 +133,7 @@ print_plan() {
     mode="$(macos_notary_mode || true)"
     printf '\nLU macOS release plan\n'
     printf '  version:           %s\n' "$BUILD_LABEL"
+    printf '  bundle:            %s.app\n' "$LU_APP_PRODUCT_NAME"
     printf '  sidecar:           %s (%s)\n' "$(macos_sidecar_path)" "$kind"
     printf '  signing identity:  %s\n' "$id"
     printf '  notarize:          %s (mode=%s)\n' "$( (( DO_NOTARIZE )) && echo yes || echo no )" "$mode"
@@ -157,8 +158,8 @@ stage_operator_copies() {
     ok "Operator .app: $dest_app"
     if (( DO_DMG )); then
         local bundle_dmg
-        dest_dmg="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}.dmg"
-        versioned="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
+        dest_dmg="$OPERATOR_DIR/${LU_DMG_NAME}.dmg"
+        versioned="$OPERATOR_DIR/${LU_DMG_NAME}-$BUILD_LABEL.dmg"
         bundle_dmg="$(macos_dmg_file 2>/dev/null || true)"
         if [[ -f "$versioned" ]] && xcrun stapler validate "$versioned" >/dev/null 2>&1; then
             dmg="$versioned"
@@ -175,8 +176,8 @@ stage_operator_copies() {
         ok "Operator .dmg: $dest_dmg"
         ok "Versioned .dmg: $versioned"
         macos_write_sha256sums "$OPERATOR_DIR" \
-            "${LU_APP_PRODUCT_NAME}.dmg" \
-            "${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg" \
+            "${LU_DMG_NAME}.dmg" \
+            "${LU_DMG_NAME}-$BUILD_LABEL.dmg" \
             || die "Could not write $OPERATOR_DIR/SHA256SUMS.txt"
         ok "SHA256: $OPERATOR_DIR/SHA256SUMS.txt"
         shelf_parent="${LU_INTERNAL_RELEASES:-$LU_INTERNAL_RELEASES_DEFAULT}"
@@ -207,7 +208,7 @@ stage_dmg_for_notary() {
     local src staged
     src="$(macos_dmg_file)" || die "No .dmg under $BUNDLE_ROOT/dmg"
     mkdir -p "$OPERATOR_DIR"
-    staged="$OPERATOR_DIR/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
+    staged="$OPERATOR_DIR/${LU_DMG_NAME}-$BUILD_LABEL.dmg"
     cp -f "$src" "$staged"
     echo "$staged"
 }
@@ -225,7 +226,7 @@ create_dmg_from_app() {
     mkdir -p "$BUNDLE_ROOT/dmg" "$OPERATOR_DIR"
     # Drop stale Tauri bundle_dmg.sh artifacts so macos_dmg_file cannot pick them.
     find "$BUNDLE_ROOT/dmg" -maxdepth 1 -name '*.dmg' -type f -delete 2>/dev/null || true
-    dmg_path="$BUNDLE_ROOT/dmg/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
+    dmg_path="$BUNDLE_ROOT/dmg/${LU_DMG_NAME}-$BUILD_LABEL.dmg"
     staging="$(mktemp -d "${TMPDIR:-/tmp}/lu-dmg.XXXXXX")"
     # WHY Applications symlink: a drag-install DMG without it is just a folder
     # of bits; Gatekeeper users expect the drop target.
@@ -435,7 +436,7 @@ if (( DO_BUILD )); then
     if (( DO_DMG )); then
         create_dmg_from_app
         stage_dmg_for_notary >/dev/null
-        ok "Staged DMG for notary: $OPERATOR_DIR/${LU_APP_PRODUCT_NAME}-$BUILD_LABEL.dmg"
+        ok "Staged DMG for notary: $OPERATOR_DIR/${LU_DMG_NAME}-$BUILD_LABEL.dmg"
     fi
     # Tauri 2 notarizes during `tauri build` when APPLE_* are set. If the
     # produced .app still has no staple ticket, run the explicit notarytool
@@ -475,7 +476,7 @@ echo ""
 echo "  App: $(macos_app_bundle 2>/dev/null || echo missing)"
 if (( DO_DMG )); then
     echo "  DMG: $(macos_dmg_file 2>/dev/null || echo missing)"
-    echo "  Stable alias: $OPERATOR_DIR/${LU_APP_PRODUCT_NAME}.dmg"
+    echo "  Stable alias: $OPERATOR_DIR/${LU_DMG_NAME}.dmg"
     echo "  SHA256: $OPERATOR_DIR/SHA256SUMS.txt"
 fi
 echo "  Open:  open '$(macos_app_bundle 2>/dev/null || true)'"

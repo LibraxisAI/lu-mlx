@@ -50,10 +50,10 @@ describe('wie das ausgelieferte Programm heisst', () => {
     expect(linux.productName).toBe('Locally Uncensored')
   })
 
-  it('der Mac bleibt bei LU, und das ist Absicht', () => {
-    // LU.app, kurz genug fuer das Dock. macOS uebernimmt den Basisnamen, es
-    // steht also bewusst KEIN productName in der Mac-Datei.
-    expect(macos.productName).toBeUndefined()
+  it('names the Mac bundle without changing the existing profile or inheriting the upstream updater', () => {
+    expect(macos.productName).toBe('Oh my LU')
+    expect(macos.identifier).toBe('io.libraxis.oh-my-lu')
+    expect(macos.plugins.updater).toBeNull()
     expect(basis.productName).toBe('LU')
   })
 

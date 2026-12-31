@@ -1138,7 +1138,19 @@ const NOTE_318: ReleaseNote = {
   ],
 }
 
+const NOTE_319: ReleaseNote = {
+  version: '3.1.9',
+  headline: 'Local creation on Mac and more predictable video model selection.',
+  lines: [
+    { title: 'Oh my LU on Mac.', detail: 'Your existing profile stays in place. Compatible engines from older installations are available again.' },
+    { title: 'Install missing models from Create.', detail: 'Scene, Swap, Edit and Animate run locally with compatible models and are also available through the local API.' },
+    { title: 'Video and Animate keep your model.', detail: 'Switching tabs keeps a compatible model or selects its matching variant. If a cloud model cannot run, Create waits for your choice.' },
+    { title: 'A centered preview.', detail: 'The result stays aligned with the prompt when you open the gallery.' },
+  ],
+}
+
 export const RELEASE_NOTES: ReleaseNote[] = [
+  NOTE_319,
   NOTE_318,
   NOTE_317,
   NOTE_316,

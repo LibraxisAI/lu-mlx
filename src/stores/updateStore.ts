@@ -179,7 +179,7 @@ interface UpdateState {
 
 // ── Config ────────────────────────────────────────────────────
 
-const MAC_RELEASES = 'https://github.com/LibraxisAI/lu-mlx/releases'
+const MAC_RELEASES = 'https://github.com/LibraxisAI/oh-my-lu/releases'
 const GITHUB_REPO = 'purpledoubled/locally-uncensored'
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000 // 6 hours
 const INITIAL_DELAY = 5_000

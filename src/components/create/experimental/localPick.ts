@@ -6,6 +6,7 @@ import { imageLaneModels } from '../../../lib/image-engines'
 import { isMlxImageHost } from '../../../api/mlx-image'
 import { mlxTalkingEntry } from '../../../api/mlx-video'
 import { localControlModels } from '../../../lib/create/local-control'
+import { laneVideoModel } from '../../../lib/frame-refs'
 
 export interface LocalPick {
   isVideo: boolean
@@ -59,6 +60,7 @@ export function useLocalPick(): LocalPick {
     ? (mlxTalkingEntry(list, stored)?.name ?? '')
     : laneList
     ? resolveLocalOpPick(stored, list)
+    : isVideo ? laneVideoModel(rawList, stored, intent)
     : list.some((m) => m.name === stored) ? stored : (list[0]?.name ?? stored)
 
   return { isVideo, laneList, list, value }

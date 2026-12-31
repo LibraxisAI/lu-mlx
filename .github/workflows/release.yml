@@ -961,7 +961,7 @@ jobs:
 
             **Windows 10 and 11:** the file ending in `_x64-setup.exe`. The `.msi` is the same app for a system wide install.
 
-            **Linux:** the `.AppImage` runs on most distributions: make it executable (`chmod +x`) and start it. The `.deb` is for Ubuntu and Debian, the `.rpm` for Fedora.${{ vars.LU_MAC_RELEASE == '1' && format('{0}{0}**macOS (Apple Silicon only, macOS 14 or newer):** the `.dmg`. Open it and drag LU to Applications. The app is signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported.', fromJSON('"\n"')) || '' }}
+            **Linux:** the `.AppImage` runs on most distributions: make it executable (`chmod +x`) and start it. The `.deb` is for Ubuntu and Debian, the `.rpm` for Fedora.${{ vars.LU_MAC_RELEASE == '1' && format('{0}{0}**macOS (Apple Silicon only, macOS 14 or newer):** the `.dmg`. Open it and drag Oh my LU to Applications. The app is signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported.', fromJSON('"\n"')) || '' }}
 
             **Android 7.0 or newer (arm64):** the file ending in `-Android.apk`. Allow installs from your browser or file app when Android asks.
 
@@ -1707,11 +1707,11 @@ jobs:
       # and unset below in case the runner's environment carries one.
       # Hardened Runtime is the bundler's default and Entitlements.plist is
       # applied to the app and to the sidecar. Targets are `all`, which on
-      # macOS means .app and .dmg; the overlay adds LU.app.tar.gz and its
+      # macOS means .app and .dmg; the overlay adds Oh my LU.app.tar.gz and its
       # .sig for the updater. The bundler signs the .dmg and does not
       # notarize it; that is the step after the app was judged.
       #
-      # The updater key: a release signs LU.app.tar.gz with the key every
+      # The updater key: a release signs Oh my LU.app.tar.gz with the key every
       # installed LU trusts. A dry run signs it with the throwaway key of the
       # step before this one, which has no password, hence the empty one.
       - name: Build, sign and notarize the Mac app (no upload)
@@ -1764,7 +1764,7 @@ jobs:
       - name: Verify the bundle (architecture, minimum OS, resources, Info.plist)
         shell: bash
         timeout-minutes: 5
-        run: bash scripts/verify-mac-bundle.sh src-tauri/target/release/bundle/macos/LU.app
+        run: bash scripts/verify-mac-bundle.sh "src-tauri/target/release/bundle/macos/Oh my LU.app"
 
       # The other half of the rewrite before the build: the programs in the
       # bundle are read, and one that still carries the public endpoint or
@@ -1776,7 +1776,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/release-dry-run.mjs check-binaries "$RUNNER_TEMP/dry-run-updater-receipt.json" \
-            src-tauri/target/release/bundle/macos/LU.app/Contents/MacOS
+            "src-tauri/target/release/bundle/macos/Oh my LU.app/Contents/MacOS"
 
       - name: Verify signature, Hardened Runtime and notarization
         shell: bash
@@ -1785,7 +1785,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          app="src-tauri/target/release/bundle/macos/LU.app"
+          app="src-tauri/target/release/bundle/macos/Oh my LU.app"
           [ -d "$app" ] || { echo "FAIL: $app does not exist" >&2; exit 1; }
 
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -1885,6 +1885,13 @@ jobs:
           count="$(find src-tauri/target/release/bundle/dmg -type f -name '*.dmg' | wc -l | tr -d ' ')"
           [ "$count" -eq 1 ] || { echo "FAIL: expected exactly one .dmg, found $count" >&2; exit 1; }
           dmg="$(find src-tauri/target/release/bundle/dmg -type f -name '*.dmg' -print -quit)"
+          # Keep the published asset name stable without changing the app inside.
+          version="$(jq -er '.version' src-tauri/tauri.conf.json)"
+          public_dmg="src-tauri/target/release/bundle/dmg/LU_${version}_aarch64.dmg"
+          if [ "$dmg" != "$public_dmg" ]; then
+            mv "$dmg" "$public_dmg"
+            dmg="$public_dmg"
+          fi
           bash scripts/macos-release-signing.sh notarize-dmg "$dmg"
           {
             echo "### Mac build"
@@ -1893,7 +1900,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The updater does not install the .app that was just judged, it
-      # installs what is inside LU.app.tar.gz. This unpacks the archive and
+      # installs what is inside Oh my LU.app.tar.gz. This unpacks the archive and
       # asks the same two questions of that copy, so an archive that was
       # packed before the ticket was stapled, or from another build, cannot
       # reach a customer's Mac as an update Gatekeeper then refuses.
@@ -1903,17 +1910,17 @@ jobs:
         run: |
           set -euo pipefail
           dir="src-tauri/target/release/bundle/macos"
-          archive="$dir/LU.app.tar.gz"
+          archive="$dir/Oh my LU.app.tar.gz"
           [ -s "$archive" ] || { echo "FAIL: $archive is missing; the updater overlay (tauri.release.conf.json) did not apply" >&2; exit 1; }
           [ -s "$archive.sig" ] || { echo "FAIL: $archive.sig is missing; the updater would reject the archive" >&2; exit 1; }
           out="$RUNNER_TEMP/updater-archive"
           rm -rf "$out"; mkdir -p "$out"
           tar -xzf "$archive" -C "$out"
-          [ -d "$out/LU.app" ] || { echo "FAIL: the updater archive does not unpack to LU.app" >&2; ls -la "$out" >&2; exit 1; }
-          codesign --verify --deep --strict --verbose=2 "$out/LU.app"
-          bash scripts/macos-release-signing.sh stapler validate "$out/LU.app"
-          built="$(codesign -dvvv "$dir/LU.app" 2>&1 | awk -F= '/^CDHash=/{print $2}')"
-          packed="$(codesign -dvvv "$out/LU.app" 2>&1 | awk -F= '/^CDHash=/{print $2}')"
+          [ -d "$out/Oh my LU.app" ] || { echo "FAIL: the updater archive does not unpack to Oh my LU.app" >&2; ls -la "$out" >&2; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$out/Oh my LU.app"
+          bash scripts/macos-release-signing.sh stapler validate "$out/Oh my LU.app"
+          built="$(codesign -dvvv "$dir/Oh my LU.app" 2>&1 | awk -F= '/^CDHash=/{print $2}')"
+          packed="$(codesign -dvvv "$out/Oh my LU.app" 2>&1 | awk -F= '/^CDHash=/{print $2}')"
           echo "CDHash built: $built, in the archive: $packed"
           [ -n "$built" ] && [ "$built" = "$packed" ] \
             || { echo "FAIL: the app in the updater archive is not the app that was verified above" >&2; exit 1; }
@@ -1922,6 +1929,11 @@ jobs:
           # release the key comes from the secrets and the first real update
           # is that proof; in a dry run the .sig is from a throwaway key and
           # cannot verify against it by design.
+          # The action finds both assets by productName. Only its upload-only
+          # config uses LU. Renaming the outer files preserves the signed bytes.
+          mv "$archive" "$dir/LU.app.tar.gz"
+          mv "$archive.sig" "$dir/LU.app.tar.gz.sig"
+          jq '.productName = "LU"' src-tauri/tauri.release.conf.json > src-tauri/tauri.upload.conf.json
           echo "OK: the updater archive carries the verified app, signed and stapled."
 
       # Nothing below signs or notarizes. The keychain and the .p8 go now,
@@ -2002,7 +2014,7 @@ jobs:
       # a command that does nothing it builds nothing and uploads what the
       # steps above built and judged: the .dmg, LU.app.tar.gz and its .sig,
       # and the `darwin-aarch64` key in latest.json. `args` stays, the action
-      # reads the app's name and version through the same overlay. It needs
+      # reads the public asset name through the upload overlay. It needs
       # no Apple secret and no signing key and gets none: nothing is signed
       # here. Release name, body and prerelease are deliberately NOT passed:
       # the release exists by now (build-tauri made or reused it) and this
@@ -2015,7 +2027,7 @@ jobs:
         with:
           tagName: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           tauriScript: /usr/bin/true
-          args: --config src-tauri/tauri.release.conf.json
+          args: --config src-tauri/tauri.upload.conf.json
 
       # The one check that can only run after the upload. A red step here
       # means: the Mac assets hang on the prerelease, do not flip it to

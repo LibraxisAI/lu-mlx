@@ -407,7 +407,7 @@ describe('release.yml, nothing is attached before it was judged', () => {
     // tauri-action runs `<tauriScript> build <args>` and then collects the
     // artefacts by name. A command that does nothing leaves it the upload.
     expect(step).toMatch(/^\s*tauriScript:\s*\/usr\/bin\/true\s*$/m)
-    expect(step).toMatch(/^\s*args:\s*--config src-tauri\/tauri\.release\.conf\.json\s*$/m)
+    expect(step).toMatch(/^\s*args:\s*--config src-tauri\/tauri\.upload\.conf\.json\s*$/m)
     // Nothing is signed there, so it is handed nothing to sign with.
     for (const name of [...APPLE_SECRETS, 'TAURI_SIGNING_PRIVATE_KEY']) {
       expect(step, name).not.toContain(name)
@@ -430,6 +430,11 @@ describe('release.yml, nothing is attached before it was judged', () => {
 
   it('asks the updater archive the same questions as the app', () => {
     const step = laneSteps[archive]
+    expect(step).toContain('archive="$dir/Oh my LU.app.tar.gz"')
+    expect(step).toContain('"$out/Oh my LU.app"')
+    expect(step).toContain('mv "$archive" "$dir/LU.app.tar.gz"')
+    expect(step).toContain('mv "$archive.sig" "$dir/LU.app.tar.gz.sig"')
+    expect(step).toContain('.productName = "LU"')
     expect(step).toContain('codesign --verify --deep --strict')
     expect(step).toContain('macos-release-signing.sh stapler validate')
     expect(step).toContain('CDHash')
@@ -643,7 +648,7 @@ describe('release.yml, a full dry run puts the Mac lane into the same mode', () 
     expect(check).toBeGreaterThan(build)
     expect(check).toBeLessThan(cleanup)
     expect(stepIf(laneSteps[check])).toBe(FULL_DRY)
-    expect(laneSteps[check]).toContain('src-tauri/target/release/bundle/macos/LU.app/Contents/MacOS')
+    expect(laneSteps[check]).toContain('src-tauri/target/release/bundle/macos/Oh my LU.app/Contents/MacOS')
     expect(laneSteps[check]).not.toMatch(/\|\|\s*true/)
     expect(secretsOf(laneSteps[check])).toEqual([])
   })

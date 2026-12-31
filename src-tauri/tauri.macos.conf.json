@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-cli/schema.json",
+  "productName": "Oh my LU",
   "identifier": "io.libraxis.oh-my-lu",
   "app": {
     "security": {

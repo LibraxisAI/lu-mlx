@@ -112,6 +112,19 @@ custom_dbg_bundle="$(CARGO_TARGET_DIR="$FIXTURE/cargo-target" LU_DEBUG_BUILD=1 m
     && pass "CARGO_TARGET_DIR overrides debug bundle root" \
     || fail "CARGO_TARGET_DIR debug bundle root" "got='$custom_dbg_bundle'"
 
+# Old and new bundle names can coexist after an incremental Tauri build.
+mkdir -p "$custom_bundle/macos/LU.app"
+if CARGO_TARGET_DIR="$FIXTURE/cargo-target" LU_DEBUG_BUILD=0 macos_app_bundle; then
+    fail "reject stale LU.app" "selected the legacy bundle"
+else
+    pass "reject stale LU.app"
+fi
+mkdir -p "$custom_bundle/macos/Oh my LU.app"
+got="$(CARGO_TARGET_DIR="$FIXTURE/cargo-target" LU_DEBUG_BUILD=0 macos_app_bundle)"
+[[ "$got" == "$custom_bundle/macos/Oh my LU.app" ]] \
+    && pass "exact macOS bundle name with spaces" \
+    || fail "exact macOS bundle name with spaces" "got='$got'"
+
 # ── internal shelf parent defaults to iCloud _RELEASES, not the volume ──
 expected_shelf="$HOME/Library/Mobile Documents/com~apple~CloudDocs/_RELEASES"
 if [[ "$LU_INTERNAL_RELEASES_DEFAULT" == "$expected_shelf" ]]; then
