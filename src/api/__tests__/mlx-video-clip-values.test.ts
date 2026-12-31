@@ -144,7 +144,7 @@ describe('what video_generate takes', () => {
     const source = rust('video.rs')
     const args = source.slice(source.indexOf('struct GenerateArgs {'))
     const fields = [...args.slice(0, args.indexOf('\n}')).matchAll(/^\s+(\w+): /gm)].map((m) => m[1])
-    expect(fields).toEqual(['id', 'prompt', 'seconds', 'fps', 'init_image', 'seed', 'negative_prompt', 'loras', 'width', 'height', 'steps', 'motion_video', 'audio'])
+    expect(fields).toEqual(['id', 'prompt', 'seconds', 'fps', 'init_image', 'seed', 'negative_prompt', 'loras', 'width', 'height', 'steps', 'motion_video', 'preserve_source_audio', 'audio'])
     expect(source).toContain('"talking": talks(c),')
     expect(source).toContain('"loras": takes_loras(c),')
     expect(source).toContain('"negativePrompt": takes_negative_prompt(c),')
@@ -219,8 +219,8 @@ describe('the size and the steps of a Mac video run', () => {
 
   it('the run sends what the settings show, and the gallery keeps it', () => {
     const hook = readFileSync(resolve(__dirname, '../../hooks/useCreate.ts'), 'utf-8')
-    // A talking clip takes the shape of its portrait, every other the canvas.
-    expect(hook).toContain('const shape = talking && source?.width && source?.height ? { width: source.width, height: source.height } : { width, height }')
+    // Use the source shape for Swap, Scene and Talking, otherwise the canvas.
+    expect(hook).toContain('const shape = swapFrame ?? sceneClip ?? (talking && source?.width && source?.height ? { width: source.width, height: source.height } : { width, height })')
     expect(hook).toContain('const clipSize = clip ? mlxVideoRunSize(shape.width, shape.height, clip) : null')
     expect(hook).toContain('...(clip?.sizeGrid && clipSize ? { width: clipSize.width, height: clipSize.height } : {}),')
     expect(hook).toContain('...(clipSteps ? { steps: clipSteps } : {}),')

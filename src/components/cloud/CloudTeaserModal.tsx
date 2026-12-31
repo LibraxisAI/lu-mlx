@@ -206,7 +206,7 @@ export function CloudTeaserModal() {
           <p className="my-4 text-sm">
             To run this on your Mac, install {install.requirement} from Models → {rail}.
             {target?.surface === 'intent' && target.intent === 'swap_character' && !swapEditor && !mlxMotion
-              && ' Then install an editor that accepts two images from Models → Image.'}
+              && ' Then install an editor that accepts two images from the Image tab in Models.'}
           </p>
           <button type="button" onClick={openModels} className="flex items-center gap-2 rounded-lg bg-lu-accent px-4 py-2 text-sm text-white">
             <MonitorDown size={16} aria-hidden /> Install
