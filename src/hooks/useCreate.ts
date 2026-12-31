@@ -1,3 +1,4 @@
+import { firstVideoFrame } from '../lib/video-frames'
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { soundWayShown } from '../lib/local-speech'
 import { blobFromUrl } from '../lib/render/data-url'
@@ -1786,7 +1787,6 @@ export function useCreate() {
       if (motionRun && state.videoInput) {
         try {
           if (swapRun && !swapFrame) {
-            const { firstVideoFrame } = await import('../components/create/experimental/SwapFrameSteps')
             swapFrame = { ...await firstVideoFrame(state.videoInput.url), videoUrl: state.videoInput.url }
           }
           if (macControl && !controlSeconds) controlSeconds = await mediaSeconds(state.videoInput.url, 'video')

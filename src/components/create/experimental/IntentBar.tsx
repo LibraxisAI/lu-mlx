@@ -1,4 +1,4 @@
-import { mlxSwapEditor } from '../../../lib/create/local-control'
+import { mlxSwapEditor } from '../../../lib/mlx-model-name'
 import { macLocalLane } from './macLocalLanes'
 import { Cloud, Download } from 'lucide-react'
 import { useCreateStore } from '../../../stores/createStore'

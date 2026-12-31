@@ -1,4 +1,4 @@
-import { mlxSwapEditor } from '../lib/create/local-control'
+import { mlxSwapEditor } from '../lib/mlx-model-name'
 import { MAX_LOCAL_FRAMES } from '../lib/video-length'
 import { soundWays } from '../lib/local-speech'
 import { wanSamplingFor, type VideoSpeed } from '../lib/wan-speed'
