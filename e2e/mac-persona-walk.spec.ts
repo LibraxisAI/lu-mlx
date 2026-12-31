@@ -646,7 +646,7 @@ test('cloud customer: back in Local from a lane only the Cloud has, Create stand
 
   await cloudSwitch(page).click()
   await expect(cloudSwitch(page)).not.toBeChecked()
-  await expect(page.getByRole('radio', { name: 'Music, runs on LU Cloud' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('radio', { name: 'Music, install locally' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('radio', { name: 'Image', exact: true })).toBeChecked()
   await expect(page.getByText('Lyrics', { exact: true })).toHaveCount(0)
   // And the lane works: the local image model is picked and renders.

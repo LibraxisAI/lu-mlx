@@ -81,9 +81,9 @@ test('mac motion: a run stages the image and the motion video and starts the LTX
   expect(await comfyCalls(page)).toHaveLength(0)
 })
 
-test('mac motion: without an LTX-2.3 pack the tab stays the cloud teaser', async ({ page }) => {
+test('mac motion: without an LTX-2.3 pack the tab offers the install', async ({ page }) => {
   await bootLocalCreate(page, { ...MAC_OPTS, mlx: { ltx2EngineInstalled: true, installedVideos: ['ltx-2.5-q4'] } })
   await openCharacterWhat(page)
-  await expect(page.getByRole('radio', { name: 'Motion Control, runs on LU Cloud' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('radio', { name: 'Motion Control, install locally' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('radio', { name: 'Motion Control', exact: true })).toHaveCount(0)
 })

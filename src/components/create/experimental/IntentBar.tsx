@@ -102,7 +102,7 @@ export function IntentBar() {
           : lockedOf(meta)
         const selected = !locked && (hub ? isHubIntent(intent) || hubPhotoImage : intent === meta.id && !hubPhotoImage)
         const install = locked && macLocalLane(meta.id, mlxHost)
-        const label = install ? `${meta.label}, install locally` : locked ? `${meta.label}, runs on LU Cloud` : meta.label
+        const where = install ? ', install locally' : locked ? ', runs on LU Cloud' : ''
         const Badge = install ? Download : Cloud
         const Icon = meta.icon
         return (
@@ -110,8 +110,8 @@ export function IntentBar() {
             key={meta.id}
             role="radio"
             aria-checked={selected}
-            aria-label={label}
-            title={label}
+            aria-label={meta.label + where}
+            title={meta.label + where}
             onClick={() =>
               locked
                 ? setCloudTeaser({ surface: 'intent', intent: meta.id as TeaserIntent })
