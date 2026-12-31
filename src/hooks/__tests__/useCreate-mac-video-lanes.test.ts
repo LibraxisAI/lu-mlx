@@ -32,16 +32,18 @@ vi.mock('../../api/mlx-image', () => ({
   mlxModelIdFor: vi.fn(() => 'mlx-sd-turbo'),
   generateMlxImageDataUrl: vi.fn(),
 }))
+vi.mock('../../components/create/experimental/useStudioPrice', () => ({ mediaSeconds: async () => 3 }))
 vi.mock('../../api/mlx-loras', async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
   listMlxLoras: vi.fn(async () => ({ dir: '/data/loras', loras: mlx.folder.map((name) => ({ name, sizeBytes: 1, keys: 'peft' })) })),
 }))
 vi.mock('../../api/mlx-video', async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
-  getVideoStatus: vi.fn(async () => ({ available: true, mlxInstalled: true, ltx2MlxInstalled: true, installedModels: Object.values(mlx.ids) })),
+  getVideoStatus: vi.fn(async () => ({ available: true, mlxInstalled: true, motionInstalled: true, ltx2MlxInstalled: true, installedModels: Object.values(mlx.ids) })),
   listVideoModels: vi.fn(async () => []),
   buildMlxVideoModels: vi.fn(() => []),
   mlxVideoModelIdFor: vi.fn((name: string) => mlx.ids[name] ?? null),
+  stageMotionVideo: vi.fn(async () => '/data/clip.mp4'),
   stageStartImage: vi.fn(async () => '/data/videos/start-images/late.png'),
   generateVideo: vi.fn(async (o: GenerateParams) => {
     mlx.runs.push(o)
@@ -62,6 +64,8 @@ vi.mock('../../api/vram-handoff', async (orig) => ({
 }))
 
 import { useCreate } from '../useCreate'
+import { generateMlxImageDataUrl } from '../../api/mlx-image'
+import { SWAP_CONSENT_MISSING } from '../../lib/render/swap'
 import { useCreateStore } from '../../stores/createStore'
 import type { ClassifiedModel } from '../../api/comfyui'
 
@@ -151,5 +155,48 @@ describe('M1: Extend Video continues from the last frame on the Stage', () => {
     await run()
     expect(mlx.runs).toHaveLength(0)
     expect(useCreateStore.getState().error).toBe('Pick the clip to extend first. Its last frame becomes the starting point.')
+  })
+})
+
+
+describe('Scene and Swap on MLX without ComfyUI', () => {
+  const clip = { url: 'blob:input', name: 'input.mp4', blob: new Blob(['video']) }
+  const first = { videoUrl: clip.url, url: 'data:image/png;base64,AA==', width: 768, height: 512 }
+  const motion = { ...LTXQ, mlxVideo: { ...LTX_CLIP, motion: true } }
+  function prepare(intent: 'scene' | 'swap_character') {
+    arrange('video', [WAN, motion], WAN.name)
+    vi.mocked(generateMlxImageDataUrl).mockReset().mockResolvedValue({ ...first, dataUrl: first.url })
+    useCreateStore.setState({
+      cloudOp: intent, comfyRunning: false, motionModelList: [WAN, motion], localOpModel: WAN.name,
+      videoInput: clip, source: null, scene: { clip: { ...first, seconds: 3 }, frame: null, frameBusy: false, first },
+      imageModelList: [{ name: 'MLX Qwen-Image 2.1', type: 'qwenimage', source: 'checkpoint', editImages: 3 }],
+      swapConsent: true, swapFrame: first, swapFigures: [{ image: first, role: '' }],
+    } as never)
+  }
+
+  it('uses the scene clip as control, without borrowing an unrelated start image', async () => {
+    prepare('scene')
+    await run()
+    expect(mlx.runs[0]).toMatchObject({ id: 'ltx-2.3-q4', motionVideo: '/data/clip.mp4', prompt: 'a dancer on a rooftop' })
+    expect(mlx.runs[0].initImage).toBeUndefined()
+    expect(generateMlxImageDataUrl).not.toHaveBeenCalled()
+  })
+
+  it('requires consent before editing or generating', async () => {
+    prepare('swap_character')
+    useCreateStore.setState({ swapConsent: false })
+    await run()
+    expect(useCreateStore.getState().error).toBe(SWAP_CONSENT_MISSING)
+    expect(generateMlxImageDataUrl).not.toHaveBeenCalled()
+    expect(mlx.runs).toHaveLength(0)
+  })
+
+  it('edits the frame with a portrait and carries the soundtrack into the video', async () => {
+    prepare('swap_character')
+    await run()
+    expect(vi.mocked(generateMlxImageDataUrl).mock.calls[0][0].images).toHaveLength(2)
+    expect(mlx.runs[0]).toMatchObject({
+      id: 'ltx-2.3-q4', initImage: '/data/videos/start-images/late.png', motionVideo: '/data/clip.mp4', preserveSourceAudio: true,
+    })
   })
 })

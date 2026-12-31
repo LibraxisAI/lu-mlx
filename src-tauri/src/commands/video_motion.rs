@@ -112,7 +112,7 @@ pub(super) fn control_path(outputs: &Path, job_id: &str) -> PathBuf {
 /// of the venv, answers the engine's two `ffprobe` questions from
 /// `imageio_ffmpeg`, and then runs the module named after the four values,
 /// as `python -m` would (the same way as `CAPPED_CACHE_BOOT`).
-pub(super) const BOOT: &str = r#"import runpy, subprocess, sys
+pub(super) const BOOT: &str = r#"import os, runpy, subprocess, sys, tempfile
 from imageio_ffmpeg import count_frames_and_secs, get_ffmpeg_exe, read_frames
 source, control, vf, frames = sys.argv[1:5]
 print('Preparing the motion video', flush=True)
@@ -133,7 +133,21 @@ def probe(path):
 iclora_utils.probe_video_info = probe
 media_io.probe_video_info = probe
 sys.argv = sys.argv[5:]
-runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)
+try:
+    runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)
+except SystemExit as exc:
+    if exc.code not in (None, 0):
+        raise
+if os.environ.get('LU_KEEP_SOURCE_AUDIO') == '1':
+    output = sys.argv[sys.argv.index('--output') + 1]
+    # Keep this step inside the cancellable video job. A silent source stays
+    # silent. Limit longer soundtracks without cutting a clip with short audio.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(output)) as work:
+        result = os.path.join(work, 'swap.mp4')
+        subprocess.run([get_ffmpeg_exe(), '-v', 'error', '-nostdin', '-i', output,
+            '-i', source, '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'copy',
+            '-c:a', 'aac', '-t', str(int(frames) / 24), result], check=True)
+        os.replace(result, output)
 "#;
 
 /// The arguments after `-c BOOT`: the four values `BOOT` reads, then the

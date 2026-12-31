@@ -6,6 +6,7 @@
 // Local and Cloud mean.
 
 import type { ReactNode } from 'react'
+import { mlxSwapEditor } from '../../../../lib/create/local-control'
 import { macLocalLane } from '../macLocalLanes'
 import { Download, Image as ImageIcon, Mic, PersonStanding, Replace } from 'lucide-react'
 import { useCreateStore, type CreateIntent } from '../../../../stores/createStore'
@@ -69,7 +70,8 @@ function lockedOfLocal(
   if (isMlxImageHost()) {
     // The Mac's own lanes: Character Studio always, Motion and Talk while
     // their models are installed (asked on the local rule in the store).
-    const videos = useCreateStore.getState().videoModelList
+    const { videoModelList: videos, imageModelList, comfyRunning } = useCreateStore.getState()
+    if (intent === 'swap_character') return comfyRunning || !mlxFollowsMotion(videos) || !mlxSwapEditor(imageModelList)
     return !(intent === 'character' || (intent === 'motion' && mlxFollowsMotion(videos)) || (intent === 'lipsync' && mlxTalking(videos).tab))
   }
   return !meta.hasLocalLane

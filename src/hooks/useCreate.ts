@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { soundWayShown } from '../lib/local-speech'
 import { blobFromUrl } from '../lib/render/data-url'
 import { SCENE_LOCAL_FPS, sceneLocalFrames, sceneLocalProblem, sceneLocalSize } from '../lib/render/scene'
+import { swapFigureRoles, swapFramePrompt, SWAP_CONSENT_MISSING } from '../lib/render/swap'
 import { sceneFrameFor } from '../lib/create/scene-frame'
 import { THREE_D_TEXT } from '../lib/three/three-d-text'
 import { PC_3D_MODEL, threeDGalleryItem, threeDPicturePrompt, threeDProvenance } from '../lib/three/run-local-3d'
@@ -1153,8 +1154,11 @@ export function useCreate() {
         ? state.cloudOp
         : state.cloudOp === 'swap_character' ? 'swap' as const
         : null
+    const macControl = (intent === 'scene' || intent === 'swap_character')
+      && state.backend === 'local' && mlxOnlyCreateHost(isMlxImageHost(), state.comfyRunning)
     const localOpList =
-      localOp === 'music' ? state.audioModelList
+      macControl ? state.motionModelList.filter((m) => m.mlxVideo?.motion)
+      : localOp === 'music' ? state.audioModelList
       : localOp === 'lipsync' ? state.lipsyncModelList
       : localOp === 'motion' ? state.motionModelList
       : localOp === 'swap' ? swapLocalModels(state.motionModelList)
@@ -1249,7 +1253,7 @@ export function useCreate() {
       : null
     const qwenEnhancer = onMac ? null : pickedEnhancer
     const macEnhancer = onMac ? pickedEnhancer : null
-    const improveKind = state.improvePrompt && !qwenEnhancer && !macEnhancer ? improveKindForIntent(intent) : null
+    const improveKind = !macControl && state.improvePrompt && !qwenEnhancer && !macEnhancer ? improveKindForIntent(intent) : null
     if (improveKind && scenePrompt.trim()) {
       const own = new AbortController()
       abortRef.current = own
@@ -1673,9 +1677,14 @@ export function useCreate() {
     // (14.10.2026) and Talking Character (3.0.8) also run here when an MLX
     // catalog model serves them. ──
     const talking = intent === 'lipsync'
-    if ((intent === 'video' || intent === 'animate' || intent === 'extend' || intent === 'motion' || talking) && isMlxImageHost()) {
+    if ((intent === 'video' || intent === 'animate' || intent === 'extend' || intent === 'motion' || talking || macControl) && isMlxImageHost()) {
       const comfyConnected = useCreateStore.getState().comfyRunning
-      const motionRun = intent === 'motion'
+      const motionRun = intent === 'motion' || macControl
+      const swapRun = intent === 'swap_character'
+      const sceneRun = intent === 'scene'
+      const sceneClip = sceneRun && state.scene.clip?.videoUrl === state.videoInput?.url ? state.scene.clip : null
+      const swapEditors = swapRun ? state.imageModelList.filter((m) => isMlxImageModel(m.name) && (m.editImages ?? 0) >= 2) : []
+      const editor = swapEditors.find((m) => m.name === imageModel) ?? swapEditors[0]
       // The model on the chip: the first one this lane can run when the stored
       // pick cannot (see effVideoModel above). Motion Control picks from its
       // own list, the way the chip does (localPick), and Talking Character
@@ -1684,7 +1693,7 @@ export function useCreate() {
       const mlxModel = talking ? (talkEntry?.name ?? '') : motionRun ? localOpModel : effVideoModel
       const mlxEntry = (motionRun ? state.motionModelList : state.videoModelList).find((m) => m.name === mlxModel)
       const catalogId = mlxModel ? mlxVideoModelIdFor(mlxModel) : null
-      const fallThroughToComfy = comfyConnected && (
+      const fallThroughToComfy = !macControl && comfyConnected && (
         talking
           ? (!!localOpModel && !mlxVideoModelIdFor(localOpModel) && talkEntry?.name !== localOpModel)
           : (!!mlxModel && !catalogId)
@@ -1698,6 +1707,22 @@ export function useCreate() {
         if (!state.audioInput) { setError('Add a voice first. Upload the speech audio.'); return }
         // What the voice says goes into the prompt, and passes the same check.
         if (checkPromptSafety(state.talkingWords).blocked) { setError(SAFETY_BLOCK_MESSAGE); return }
+      }
+      if (sceneRun) {
+        const problem = sceneLocalProblem({ hasVideo: !!state.videoInput, seconds: sceneClip?.seconds, prompt })
+        if (problem) { setError(problem); return }
+      }
+      if (swapRun) {
+        if (!state.swapConsent) { setError(SWAP_CONSENT_MISSING); return }
+        if (!state.videoInput) { setError('Add the original video first.'); return }
+        if (!state.swapFigures[0]?.image) { setError('Add a photo of the new person.'); return }
+        if (state.swapFigures.length !== 1 || state.swapFigures[0].later) {
+          setError('Local Swap needs one person visible in the first frame.')
+          return
+        }
+        if (checkPromptSafety(state.swapFigures[0].role).blocked) { setError(SAFETY_BLOCK_MESSAGE); return }
+        if (!editor) { setError('Install an image editor that takes two pictures, such as Qwen-Image 2.1.'); return }
+        prompt = 'Keep the person and appearance from the first frame. Follow the original movement, camera and background.'
       }
       if (motionRun && !prompt.trim()) prompt = MLX_MOTION_PROMPT
       if (!talking && !prompt.trim()) { setError('Please enter a prompt.'); return }
@@ -1715,7 +1740,7 @@ export function useCreate() {
       // spend minutes loading and then fail on a tensor shape.
       if (intent === 'animate' && !source) { setError('Add a start image first.'); return }
       if (intent === 'extend' && !source) { setError('Pick the clip to extend first. Its last frame becomes the starting point.'); return }
-      if (motionRun && !source) { setError('Add the character image that should perform the motion.'); return }
+      if (intent === 'motion' && !source) { setError('Add the character image that should perform the motion.'); return }
       if (motionRun && !state.videoInput) { setError('Add the driving video whose motion the character should copy.'); return }
       // Step 2 of a character chain hands its picture over as the source.
       const chainStart = opts.stepLabel === CHAIN_STEP_VIDEO && !!source
@@ -1726,7 +1751,7 @@ export function useCreate() {
       // The engine reads the image from disk. One picked on this Mac in local
       // mode is staged already, one picked in cloud mode is staged now.
       let startImage: string | undefined
-      if ((intent === 'animate' || intent === 'extend' || motionRun || talking || chainStart) && source) {
+      if ((intent === 'animate' || intent === 'extend' || intent === 'motion' || talking || chainStart) && source) {
         try {
           startImage = source.filename || await stageStartImage(await blobFromUrl(source.url))
         } catch (e) {
@@ -1756,8 +1781,17 @@ export function useCreate() {
       }
       // The motion video goes to disk the same way as the start image.
       let motionVideo: string | undefined
+      let swapFrame = swapRun && state.swapFrame?.videoUrl === state.videoInput?.url ? state.swapFrame : null
+      let controlSeconds = sceneClip?.seconds
       if (motionRun && state.videoInput) {
         try {
+          if (swapRun && !swapFrame) {
+            const { firstVideoFrame } = await import('../components/create/experimental/SwapFrameSteps')
+            swapFrame = { ...await firstVideoFrame(state.videoInput.url), videoUrl: state.videoInput.url }
+          }
+          if (macControl && !controlSeconds) controlSeconds = await mediaSeconds(state.videoInput.url, 'video')
+          const first = sceneRun && sceneFrameFor(state.scene, state.videoInput.url)
+          if (first) startImage = await stageStartImage(await blobFromUrl(first.url))
           motionVideo = await stageMotionVideo(state.videoInput.blob)
         } catch (e) {
           setError(`Could not prepare the motion video: ${detailOf(e)}`)
@@ -1767,9 +1801,10 @@ export function useCreate() {
 
       const clip = mlxEntry?.mlxVideo
       const clipFps = clip?.fps ?? fps
+      const requestedFrames = macControl && controlSeconds ? controlSeconds * clipFps : frames
       const clipSeconds = clip
         // The slider's grid and ceiling, by the same memory (lib/mac-memory).
-        ? mlxVideoSeconds(mlxFramesOnGrid(frames, clip.frameStep, motionRun ? null : knownMacMemoryGb()), clip.fps)
+        ? mlxVideoSeconds(mlxFramesOnGrid(requestedFrames, clip.frameStep, motionRun ? null : knownMacMemoryGb()), clip.fps)
         : Math.max(0.5, frames / Math.max(1, fps))
       // The negative prompt reaches the models that read one (Wan, and the
       // dev pipelines of LTX). For every other one the field is not shown,
@@ -1780,7 +1815,7 @@ export function useCreate() {
       // put on the model's grid and inside its own pixels, and the steps of
       // a model that takes a count. The run makes exactly this. A talking
       // clip takes the shape of its portrait: the tab shows no size.
-      const shape = talking && source?.width && source?.height ? { width: source.width, height: source.height } : { width, height }
+      const shape = swapFrame ?? sceneClip ?? (talking && source?.width && source?.height ? { width: source.width, height: source.height } : { width, height })
       const clipSize = clip ? mlxVideoRunSize(shape.width, shape.height, clip) : null
       const clipSteps = clip ? mlxVideoRunSteps(steps, clip) : undefined
       // The LoRA stack, for a model whose engine takes one (`loras` of its
@@ -1789,7 +1824,7 @@ export function useCreate() {
       // that fit this model. What is left out is said under the result.
       let videoLoras: { name: string; strength: number }[] = []
       let videoSkippedNote: string | null = null
-      if (selectedLoras.length && clip?.loras && !talking) {
+      if (selectedLoras.length && clip?.loras && !talking && !macControl) {
         const listedLoras = await listMlxLoras().then((l) => l.loras.map((f) => f.name)).catch(() => null)
         const pick = lorasForRun(selectedLoras, listedLoras, mlxEntry?.type ?? 'unknown')
         if (listedLoras && pick.missing.length) useCreateStore.getState().keepListedLoras(listedLoras)
@@ -1800,13 +1835,31 @@ export function useCreate() {
       setIsGenerating(true)
       state.setProgressPhase('loading-model')
       setProgress(0, 'Starting MLX video generation...')
-      if (!talking) addToPromptHistory(typedPrompt)
-      const startTime = Date.now()
-      abortRef.current = new AbortController()
+      if (!talking && !swapRun) addToPromptHistory(typedPrompt)
+      const controller = new AbortController()
+      abortRef.current = controller
       const macEviction = await freeMacMemoryForRender((text) => setProgress(0, text))
       setProgress(0, 'Starting MLX video generation...')
       let result: Awaited<ReturnType<typeof generateVideo>>
       try {
+        if (swapRun) {
+          if (!editor || !swapFrame || !state.swapFigures[0]?.image) throw new Error('The local frame edit is missing its inputs.')
+          setProgress(2, 'Editing the first frame locally…')
+          const face = state.swapFigures[0].image
+          const budget = Math.min(1024, qwenEditResolution(swapFrame.width, swapFrame.height))
+          const sampling = imageModelParams({ imageModel: editor.name, imageModelType: editor.type })
+          const images = await Promise.all([swapFrame.url, face.url].map(async (url) => stageStartImage(await blobFromUrl(url))))
+          controller.signal.throwIfAborted()
+          const made = await generateMlxImageDataUrl({
+            prompt: swapFramePrompt(swapFigureRoles(state.swapFigures), undefined, { open: true }),
+            images, resolution: macEditSide(budget), ...macEditCanvas(editCanvas(budget, swapFrame)),
+            model: mlxModelIdFor(editor.name), seed: runSeed, steps: sampling.steps, guidance: sampling.cfgScale,
+          }, { signal: controller.signal, onQueue: macQueueProgress })
+          controller.signal.throwIfAborted()
+          startImage = await stageStartImage(await blobFromUrl(made.dataUrl))
+          setProgress(5, 'Animating the edited frame locally…')
+        }
+        controller.signal.throwIfAborted()
         result = await generateVideo({
           id: catalogId,
           // The tab has no prompt field: the scene is the portrait's, and
@@ -1827,14 +1880,16 @@ export function useCreate() {
           ...(clip?.sizeGrid && clipSize ? { width: clipSize.width, height: clipSize.height } : {}),
           ...(clipSteps ? { steps: clipSteps } : {}),
           ...(motionVideo ? { motionVideo } : {}),
+          ...(swapRun ? { preserveSourceAudio: true } : {}),
         })
       } catch (e) {
-        useCreateStore.getState().setError(`Failed to start: ${detailOf(e)}`)
+        if (!controller.signal.aborted) useCreateStore.getState().setError(`Failed to start: ${detailOf(e)}`)
         useCreateStore.getState().setIsGenerating(false)
         abortRef.current = null
         if (macEviction) void restoreChatBackendsAfterRender(macEviction)
         return
       }
+      const startTime = Date.now()
       try {
         state.setProgressPhase('sampling')
         await new Promise<void>((resolve, reject) => {
@@ -3456,7 +3511,7 @@ export function useCreate() {
         return
       }
     }
-    if (s.backend !== 'local' || !isLocalCharacter(s.selectedCharacter)) {
+    if (s.backend !== 'local' || !isLocalCharacter(s.selectedCharacter) || (mac && (s.intent() === 'scene' || s.intent() === 'swap_character'))) {
       await runOnce(snapshot)
       return
     }

@@ -65,22 +65,22 @@ afterEach(() => { vi.unstubAllGlobals() })
 describe('the Animate tab on the Mac', () => {
   const ids = (mlxAnimate: boolean) => visibleIntents('local', true, true, mlxAnimate).map((m) => m.id)
 
-  it('is not there while no installed model takes a start image', () => {
-    expect(ids(false)).not.toContain('animate')
+  it('offers installation while no installed model takes a start image', () => {
+    expect(ids(false)).toContain('animate')
     expect(isIntentAvailable('animate', 'local', true, false)).toBe(false)
   })
 
-  it('is a plain local tab once one does, and Edit stays out', () => {
+  it('is a plain local tab once one does, and Edit offers installation', () => {
     expect(ids(true)).toContain('animate')
     expect(isIntentLocked(INTENT_MAP.animate, 'local', true, true)).toBe(false)
     expect(isIntentAvailable('animate', 'local', true, true)).toBe(true)
-    expect(ids(true)).not.toContain('edit')
+    expect(ids(true)).toContain('edit')
     // With the cloud teasers off it is still there: it is no teaser. The
     // cutout is there on every Mac (Vision, commands/mlx_cutout.rs), and so
     // is Character Studio. Erase runs locally via LaMa (commands/mlx_erase.rs).
     // Sound (3.1.4) speaks through the voice loop. Extend Video runs on the
     // same models as Animate since 14.10.2026 (M1), so it comes with it.
-    expect(visibleIntents('local', true, false, true).map((m) => m.id)).toEqual(['image', 'removebg', 'upscale', 'eraser', 'video', 'animate', 'character', 'lipsync', 'music', 'sound', 'extend', 'motion', '3d'])
+    expect(visibleIntents('local', true, false, true).map((m) => m.id)).toEqual(['image', 'edit', 'removebg', 'upscale', 'eraser', 'video', 'animate', 'scene', 'character', 'lipsync', 'music', 'sound', 'extend', 'motion', 'swap_character', '3d'])
   })
 
   it('changes nothing on a ComfyUI host, with or without the flag', () => {

@@ -1,3 +1,4 @@
+import { mlxSwapEditor } from '../../../lib/create/local-control'
 import { macLocalLane } from './macLocalLanes'
 import { Cloud, Download } from 'lucide-react'
 import { useCreateStore } from '../../../stores/createStore'
@@ -174,10 +175,11 @@ export function useIntentLanes() {
   const mlxUpscale = useCreateStore((s) => s.mlxUpscale)
   const mlxMusic = useCreateStore((s) => mlxMakesMusic(s.audioModelList))
   // And Motion Control while an installed LTX-2.3 pack follows a motion video.
+  const mlxSwapEdit = useCreateStore((s) => mlxSwapEditor(s.imageModelList))
   const mlxMotion = useCreateStore((s) => mlxFollowsMotion(s.videoModelList))
   // And Talking Character while a video model that talks is installed.
   const mlxTalk = useCreateStore((s) => mlxTalking(s.videoModelList).tab)
   const intents = visibleIntents(backend, mlxHost, cloudFeatures, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
-  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
+  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost, mlxSwapEdit)
   return { intents, lockedOf, mlxHost }
 }

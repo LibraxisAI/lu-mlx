@@ -17,6 +17,7 @@ import { useCreateStore, type CreateIntent } from '../../stores/createStore'
 import { isIntentAvailable, mlxOnlyCreateHost } from '../create/experimental/intents'
 import { isMlxImageHost } from '../../api/mlx-image'
 import { mlxMakesMusic } from '../../lib/mac-music'
+import { mlxSwapEditor } from '../../lib/create/local-control'
 import { macLocalLane } from '../create/experimental/macLocalLanes'
 import { usePageMemoryStore } from '../../stores/pageMemoryStore'
 import { useModelStore } from '../../stores/modelStore'
@@ -36,6 +37,8 @@ interface TeaserCopy {
 }
 
 const INTENT_COPY: Record<Extract<CloudTeaserTarget, { surface: 'intent' }>['intent'], TeaserCopy> = {
+  edit: { title: 'Edit / Image to Image', line: 'Edit a source image on this Mac.' },
+  animate: { title: 'Animate Image', line: 'Start a video from a picture on this Mac.' },
   upscale: {
     title: 'Upscale',
     line: 'Blow any image up to crisp 2K, 4K or 8K. No VRAM needed.',
@@ -64,7 +67,6 @@ const INTENT_COPY: Record<Extract<CloudTeaserTarget, { surface: 'intent' }>['int
     title: 'Swap Character',
     line: 'Put a new person into a real video. Same moves, same scene, same sound.',
   },
-  // 3.1.3: on a Mac the tab is a locked cloud pill (no ComfyUI, no VACE).
   scene: {
     title: 'Scene to Video',
     line: 'Turn a grey 3D scene into a finished clip. Same camera, same timing, the look you describe.',
@@ -104,10 +106,12 @@ export function CloudTeaserModal() {
   const mlxMotion = useCreateStore((s) => mlxFollowsMotion(s.videoModelList))
   // And Talking Character, while a video model that talks is installed.
   const mlxTalk = useCreateStore((s) => mlxTalking(s.videoModelList).tab)
+  const swapEditor = useCreateStore((s) => mlxSwapEditor(s.imageModelList))
   const mlxOnly = mlxOnlyCreateHost(isMlxImageHost(), comfyRunning)
   const install = target?.surface === 'intent' && backend === 'local'
-    ? macLocalLane(target.intent, mlxOnly)
+    ? macLocalLane(target.intent, mlxOnly, mlxMotion)
     : undefined
+  const installingLocally = !!install
   const { updateSettings } = useSettingsStore()
   // The card's own number (2026-09-07): "Your GPU has 6 GB" says why
   // the tool is greyed out better than any adjective. Read once per opening,
@@ -122,7 +126,7 @@ export function CloudTeaserModal() {
   const sharedMemory = isMacOS()
   const [macMemoryGb, setMacMemoryGb] = useState<number | null>(null)
   useEffect(() => {
-    if (!target || install) return
+    if (!target || installingLocally) return
     let alive = true
     if (sharedMemory) {
       void getSharedMemoryGb().then((pool) => {
@@ -134,7 +138,7 @@ export function CloudTeaserModal() {
       })
     }
     return () => { alive = false }
-  }, [target, sharedMemory, install])
+  }, [target, sharedMemory, installingLocally])
 
   // Closing the sheet changes nothing (the box, 03.10.2026). From 2026-07-19
   // until 3.0.5 every way out of it (Escape, a click beside it, X, "Not now",
@@ -199,7 +203,11 @@ export function CloudTeaserModal() {
             <h2 className="font-semibold">{copy.title}</h2>
             <button type="button" onClick={close} aria-label="Close" className="p-1"><X size={16} /></button>
           </div>
-          <p className="my-4 text-sm">To run this on your Mac, install {install.requirement} from Models → {rail}.</p>
+          <p className="my-4 text-sm">
+            To run this on your Mac, install {install.requirement} from Models → {rail}.
+            {target?.surface === 'intent' && target.intent === 'swap_character' && !swapEditor && !mlxMotion
+              && ' Then install an editor that accepts two images from Models → Image.'}
+          </p>
           <button type="button" onClick={openModels} className="flex items-center gap-2 rounded-lg bg-lu-accent px-4 py-2 text-sm text-white">
             <MonitorDown size={16} aria-hidden /> Install
           </button>

@@ -1,3 +1,4 @@
+import { mlxSwapEditor } from '../lib/create/local-control'
 import { MAX_LOCAL_FRAMES } from '../lib/video-length'
 import { soundWays } from '../lib/local-speech'
 import { wanSamplingFor, type VideoSpeed } from '../lib/wan-speed'
@@ -1672,6 +1673,11 @@ export const useCreateStore = create<CreateState>()(
           removebg: false, utilityOp: null, cloudOp: null, error: null, ...back,
           ...(changed ? { cloudImageCount: 1 } : {}),
         }
+        if ((intent === 'scene' || intent === 'swap_character') && s.backend === 'local' && isMlxImageHost() && !s.comfyRunning) {
+          const pack = resolveLocalOpPick(s.localOpModel, s.motionModelList)
+          return { ...base, ...dropAll, cloudOp: intent, mode: 'video' as const, videoSubMode: 'i2v' as const,
+            ...videoModelParams(pack, s.motionModelList, 'motion') }
+        }
         switch (intent) {
           // ── 2.5.8 cloud categories. Inputs specific to each (train set,
           // audio, driving video, extend pick) live in their own slots and are
@@ -2089,7 +2095,8 @@ export const useCreateStore = create<CreateState>()(
       setBackend: (backend) => {
         const keepsExtend = get().cloudOp === 'extend' && mlxTakesStartImage(get().videoModelList)
         const macRunsOp = (get().cloudOp === 'music' && mlxMakesMusic(get().audioModelList))
-          || (get().cloudOp === 'motion' && mlxFollowsMotion(get().videoModelList))
+          || ((get().cloudOp === 'motion' || get().cloudOp === 'scene') && mlxFollowsMotion(get().videoModelList))
+          || (get().cloudOp === 'swap_character' && mlxFollowsMotion(get().videoModelList) && mlxSwapEditor(get().imageModelList))
           || (get().cloudOp === 'lipsync' && mlxTalking(get().videoModelList).tab)
           || get().cloudOp === 'character'
           || get().cloudOp === '3d'
@@ -2101,6 +2108,10 @@ export const useCreateStore = create<CreateState>()(
           if (isMobile()) return { backend: 'cloud', ...cleared }
           if (backend !== 'local') return { backend, ...cleared }
           const patch: Partial<CreateState> = { backend, ...cleared }
+          if (mlxOnly && macRunsOp && s.backend !== backend && (s.cloudOp === 'scene' || s.cloudOp === 'swap_character')) {
+            const pack = resolveLocalOpPick(s.localOpModel, s.motionModelList)
+            Object.assign(patch, videoModelParams(pack, s.motionModelList, 'motion'))
+          }
           // Enhance keeps its tab on Windows and Linux (local ComfyUI upscale,
           // 3.0.7), and on a Mac with an upscaler or connected ComfyUI.
           // Erase always closes into Edit, and Enhance closes on an MLX-only
@@ -2114,7 +2125,7 @@ export const useCreateStore = create<CreateState>()(
           // musubi trainer) run locally, so a backend flip keeps them
           // selected; only the genuinely hosted-only ops drop.
           // LOCAL_LANE_OPS is the single source of truth for CloudOp.
-          if (s.cloudOp && !LOCAL_LANE_OPS.has(s.cloudOp)) {
+          if (s.cloudOp && !LOCAL_LANE_OPS.has(s.cloudOp) && !(mlxOnly && s.cloudOp === 'swap_character')) {
             Object.assign(patch, { cloudOp: null, error: null })
           }
           // On a Mac with no ComfyUI connected, close Edit/Animate if no MLX
@@ -2373,6 +2384,9 @@ export const useCreateStore = create<CreateState>()(
       // that no longer shows it, so it falls back to Image, the way Animate
       // falls back to Video below. A ComfyUI list is never touched.
       setImageModelList: (list) => set((s) => {
+        if (s.cloudOp === 'swap_character' && s.backend === 'local' && isMlxImageHost() && !s.comfyRunning && !mlxSwapEditor(list)) {
+          return { imageModelList: list, cloudOp: null, videoSubMode: 't2v', source: null }
+        }
         const strands = isMlxImageHost() && s.backend === 'local' && !s.cloudOp && !s.utilityOp
           && s.mode === 'image' && s.imageSubMode === 'img2img' && !s.removebg && !mlxTakesEditImage(list)
         return strands ? { imageModelList: list, imageSubMode: 'text2img' } : { imageModelList: list }
@@ -2390,7 +2404,7 @@ export const useCreateStore = create<CreateState>()(
         const extendStrands = isMlxImageHost() && s.backend === 'local' && s.cloudOp === 'extend' && !mlxTakesStartImage(list)
         if (extendStrands) return { videoModelList: list, cloudOp: null, extendSource: null, source: null, videoSubMode: 't2v' }
         // Motion Control, when the last model that follows a motion video goes.
-        const motionStrands = isMlxImageHost() && s.backend === 'local' && s.cloudOp === 'motion' && !mlxFollowsMotion(list)
+        const motionStrands = isMlxImageHost() && s.backend === 'local' && (s.cloudOp === 'motion' || (!s.comfyRunning && (s.cloudOp === 'scene' || s.cloudOp === 'swap_character'))) && !mlxFollowsMotion(list)
         if (motionStrands) return { videoModelList: list, cloudOp: null, source: null, videoSubMode: 't2v' }
         return strands ? { videoModelList: list, videoSubMode: 't2v' } : { videoModelList: list }
       }),

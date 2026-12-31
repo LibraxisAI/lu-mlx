@@ -46,7 +46,7 @@ import {
   SWAP_CONSENT_TEXT, SWAP_INTENT, SWAP_MODELS, SWAP_OPENJUTSU_MODEL, SWAP_TIPS,
   swapDefaultOptions, swapClipLimits, swapMaxPeople, swapNeedsConsent, swapShortCredits, swapUsesFrame,
 } from '../../../lib/render/swap'
-import { checkPeople, peopleElsewhere, personPlaceShort, swapCan, SWAP_LOCAL_MODEL, SWAP_LOCAL_TIPS } from '../../../lib/create/people-rule'
+import { MAC_SWAP_MODEL, checkPeople, peopleElsewhere, personPlaceShort, swapCan, SWAP_LOCAL_MODEL, SWAP_LOCAL_TIPS } from '../../../lib/create/people-rule'
 import { Select } from '../ui/Select'
 import {
   LIPSYNC_ONE_PERSON, LIPSYNC_STEP_DEFAULT, LIPSYNC_STEP_MODELS, SOUND_CHOICES, SOUND_LABEL, lipsyncBlocked, lipsyncCredits, lipsyncCut,
@@ -1947,7 +1947,8 @@ export function SwapControls({ oneClick, local }: {
   const setOpModel = useCreateStore((s) => s.setCloudOpModel)
   const isGenerating = useCreateStore((s) => s.isGenerating)
   const released = useCharacterHubReleased()
-  const model = local ? SWAP_LOCAL_MODEL : oneClick?.model ?? createRunModel('swap_character', { image: '', video: '', op: opModel })
+  const macSwap = local && isMlxImageHost()
+  const model = local ? (macSwap ? MAC_SWAP_MODEL : SWAP_LOCAL_MODEL) : oneClick?.model ?? createRunModel('swap_character', { image: '', video: '', op: opModel })
   // SCAIL 2 and Kling: the first frame first, then the video (SwapFrameSteps).
   const twoStep = !local && swapUsesFrame(SWAP_INTENT, model)
   // The first frame to tap; for every model, the rows read their place from it.
@@ -1993,20 +1994,20 @@ export function SwapControls({ oneClick, local }: {
     )
   }
 
-  const available = local ? [SWAP_LOCAL_MODEL] : oneClick?.available ?? SWAP_MODELS
+  const available = local ? [model] : oneClick?.available ?? SWAP_MODELS
   const check = checkPeople(model, figures, available)
-  const elsewhere = check.blocker && !check.recommend ? peopleElsewhere(figures, !!local, available) : null
+  const elsewhere = !macSwap && check.blocker && !check.recommend ? peopleElsewhere(figures, !!local, available) : null
   const pick = (id: string) => (oneClick ? oneClick.onPick(id) : setOpModel(id))
   // The marks in the first frame: up to the limit of Swap (OpenJutsu: 4).
   // More marks than the model takes stay and are said at the rows.
-  const markMax = swapMaxPeople(SWAP_OPENJUTSU_MODEL)
+  const markMax = macSwap ? 1 : swapMaxPeople(SWAP_OPENJUTSU_MODEL)
   // A photo or character portrait lands asynchronously, so the row is patched
   // on the store's current list, not on this render's: two photos picked in
   // quick succession would otherwise drop the first one.
   const setFigure = (i: number, patch: Partial<SwapFigure>) =>
     setFigures(useCreateStore.getState().swapFigures.map((f, j) => (j === i ? { ...f, ...patch } : f)))
   // Locally any length runs; the first seconds are used.
-  const limits = local ? { min: 0, max: swapCan(SWAP_LOCAL_MODEL).maxSeconds } : swapClipLimits(model)
+  const limits = local ? { min: 0, max: swapCan(model).maxSeconds } : swapClipLimits(model)
   const video = videoSeconds !== undefined ? Math.floor(videoSeconds + 0.05) : undefined
   const name = swapCan(model).name
 
@@ -2023,7 +2024,13 @@ export function SwapControls({ oneClick, local }: {
           />
           {/* Grey, not a warning (the desktop's house rule, lib/hinweis.ts). */}
           <ul className="hub-dim space-y-0.5 pt-2.5 hub-fs-125" data-swap-tips>
-            {(local ? SWAP_LOCAL_TIPS : SWAP_TIPS).map((t) => <li key={t}>{t}</li>)}
+            {macSwap ? (
+              <>
+                <li>Choose one person visible in the first frame and a replacement portrait.</li>
+                <li>Your Mac edits the first frame, then LTX-2.3 follows the motion of the clip.</li>
+                <li>Use one continuous shot. The original sound stays.</li>
+              </>
+            ) : (local ? SWAP_LOCAL_TIPS : SWAP_TIPS).map((t) => <li key={t}>{t}</li>)}
           </ul>
         </>
       ) : (
@@ -2070,12 +2077,12 @@ export function SwapControls({ oneClick, local }: {
               in later only by this line ("comes in later" in the row). */}
           <button
             type="button"
-            disabled={figures.length >= 4 || isGenerating}
+            disabled={figures.length >= markMax || isGenerating}
             onClick={() => setFigures([...figures, { image: null, role: '' }])}
             className="hub-acc disabled:opacity-40"
             data-swap-add-person
           >
-            + Add person ({figures.length}/4)
+            + Add person ({figures.length}/{markMax})
           </button>
           <span className="hub-dim" data-swap-model-people>
             {name} {swapCan(model).people === 1 ? 'replaces one person' : `takes up to ${swapCan(model).people} people`}.
@@ -2146,7 +2153,7 @@ function LocalSwap() {
   const swapFigures = useCreateStore((s) => s.swapFigures)
   const swapConsent = useCreateStore((s) => s.swapConsent)
   const isGenerating = useCreateStore((s) => s.isGenerating)
-  const problem = swapLocalProblem({ videoInput, swapFigures, swapConsent })
+  const problem = swapLocalProblem({ videoInput, swapFigures, swapConsent }, isMlxImageHost())
   const setSwap = useHubRun((st) => st.setSwap)
   const does = useRef({ generate, cancel })
   useEffect(() => { does.current = { generate, cancel } })

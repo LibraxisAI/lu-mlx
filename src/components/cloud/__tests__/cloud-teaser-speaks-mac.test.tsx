@@ -44,8 +44,8 @@ async function openSheet(target: CloudTeaserTarget) {
 /** A lane that also runs locally on both platforms, so the "runs here" sentence shows. */
 const LOCAL_LANE: CloudTeaserTarget = { surface: 'create-model', kind: 'image', modelId: 'does-not-matter' }
 const UPSCALE: CloudTeaserTarget = { surface: 'intent', intent: 'upscale' }
-/** Hosted only on a Mac. Enhance offers its local install there and shows no Cloud sheet. */
-const HOSTED: CloudTeaserTarget = { surface: 'intent', intent: 'scene' }
+/** Hosted catalog entries still open the Cloud sheet on a Mac. */
+const HOSTED: CloudTeaserTarget = { surface: 'create-model', kind: 'video', modelId: 'hosted-video' }
 
 beforeEach(() => { platform.mac = true; probe.card = 0; probe.ram = 0; openExternal.mockReset() })
 afterEach(() => cleanup())

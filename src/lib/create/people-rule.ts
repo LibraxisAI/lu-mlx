@@ -18,6 +18,7 @@ import {
 
 /** The local way of Swap: Wan 2.2 Animate in ComfyUI, mode replace. Not a
  *  cloud id; the run takes the picked local Animate model. */
+export const MAC_SWAP_MODEL = 'local:ltx-2.3-union-control'
 export const SWAP_LOCAL_MODEL = 'local:wan-animate-replace'
 
 /** The two ways of H3 (web only for now; here so the rule is one). */
@@ -62,6 +63,7 @@ export const SWAP_CAN: Record<string, SwapModelCan> = {
   [SWAP_LONG_MODEL]: { name: 'Wan 2.2 Animate', people: 1, later: false, maxSeconds: 120, form: 'main', local: false },
   [SWAP_H3_SINGULARITY]: { name: 'MiniMax H3 Singularity', people: 2, later: true, maxSeconds: 15, form: 'sentence', local: false },
   [SWAP_H3_VIDEO_EDIT]: { name: 'MiniMax H3 Video Edit', people: 2, later: true, maxSeconds: 15, form: 'sentence', local: false },
+  [MAC_SWAP_MODEL]: { name: 'Local (LTX-2.3)', people: 1, later: false, maxSeconds: 5, form: 'main', local: true },
   [SWAP_LOCAL_MODEL]: { name: 'Local (Wan 2.2 Animate)', people: 1, later: false, maxSeconds: 5, form: 'mask', local: true },
 }
 

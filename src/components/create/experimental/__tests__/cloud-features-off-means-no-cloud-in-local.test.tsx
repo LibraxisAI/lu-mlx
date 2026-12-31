@@ -59,7 +59,7 @@ describe('the rule', () => {
   })
 
   it('off on a Mac: only what the Mac runs itself', () => {
-    expect(visibleIntents('local', true, false).map((m) => m.id)).toEqual(['image', 'removebg', 'upscale', 'eraser', 'video', 'character', 'lipsync', 'music', 'sound', 'extend', 'motion', '3d'])
+    expect(visibleIntents('local', true, false).map((m) => m.id)).toEqual(['image', 'edit', 'removebg', 'upscale', 'eraser', 'video', 'animate', 'scene', 'character', 'lipsync', 'music', 'sound', 'extend', 'motion', 'swap_character', '3d'])
   })
 
   it('cloud mode shows everything, whatever the switch says', () => {
@@ -99,11 +99,11 @@ describe('the bar', () => {
   })
 
   it('the switch acts on the bar that is on screen', () => {
-    // A Mac without a music engine: Music stays installable, Scene is hosted.
+    // A Mac without a music engine: Music and Scene stay installable.
     mlx.host = true
     render(<IntentBar />)
     expect(pills()).toContain('Music')
-    expect(cloudTagged()).toHaveLength(1)
+    expect(cloudTagged()).toEqual([])
     act(() => setFeatures(false))
     expect(cloudTagged()).toEqual([])
     expect(pills()).toContain('Music')
@@ -115,7 +115,7 @@ describe('the bar', () => {
 describe('the link on the Cloud sheet is answered', () => {
   const clickLink = async () => {
     mlx.host = true
-    useUIStore.getState().setCloudTeaser({ surface: 'intent', intent: 'scene' })
+    useUIStore.getState().setCloudTeaser({ surface: 'create-model', kind: 'video', modelId: 'hosted' })
     await act(async () => { render(<><CloudHiddenNotice /><IntentBar /><CloudTeaserModal /></>) })
     fireEvent.click(screen.getByText("Don't show Cloud features in Local mode"))
   }
@@ -161,6 +161,10 @@ describe('the link on the Cloud sheet is answered', () => {
 
 describe('local installation on a Mac without ComfyUI', () => {
   it.each([
+    ['Edit / Image to Image', 'editing', 'image'],
+    ['Animate Image', 'start image', 'video'],
+    ['Scene to Video', 'LTX-2.3', 'video'],
+    ['Swap Character', 'two images', 'video'],
     ['Enhance Image', 'SeedVR2', 'image'],
     ['Music', 'ACE-Step', 'music'],
     ['Extend Video', 'start image', 'video'],

@@ -145,6 +145,8 @@ export interface GenerateParams {
   /** Motion Control: the staged motion video the clip follows
    *  (`stageMotionVideo`), for a model whose entry says `motion`. */
   motionVideo?: string
+  /** Swap keeps the original clip’s soundtrack. */
+  preserveSourceAudio?: boolean
   /** Talking Character: the staged voice (`stageVoice`). The clip is as long
    *  as the voice, so `seconds` is left out. */
   audio?: string
@@ -217,6 +219,7 @@ export async function generateVideo(params: GenerateParams): Promise<GenerateRes
     ...(params.width && params.height ? { width: params.width, height: params.height } : {}),
     ...(params.steps ? { steps: params.steps } : {}),
     ...(params.motionVideo ? { motion_video: params.motionVideo } : {}),
+    ...(params.motionVideo && params.preserveSourceAudio ? { preserve_source_audio: true } : {}),
     ...(params.audio ? { audio: params.audio } : {}),
   }
   // Kick off the subprocess; generation itself is polled via video_progress.

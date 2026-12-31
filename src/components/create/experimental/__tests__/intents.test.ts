@@ -115,21 +115,9 @@ describe('intent gating on a local MLX Mac (no ComfyUI)', () => {
     expect(unlocked('local', true)).toEqual(['image', 'removebg', 'eraser', 'video', 'character', 'sound', '3d'])
   })
 
-  it('only Scene and Swap open a cloud teaser when local models are missing', () => {
-    expect(teasers('local', true)).toEqual(['scene', 'swap_character'])
-    for (const id of teasers('local', true)) {
-      expect(INTENT_MAP[id].cloudOnly, id).toBe(true)
-    }
-  })
-
-  it('edit and animate are hidden rather than shown as dead tabs', () => {
-    // No hosted-only flag means no teaser sheet exists for them, and MLX
-    // silently DROPS a source + mask (it only takes prompt/steps/seed/size/
-    // negative) — which produced an unrelated fresh image instead of an edit.
-    // Hiding is the only honest state left.
-    const hidden = INTENTS.map((m) => m.id).filter((id) => !shown('local', true).includes(id))
-    // Edit and Animate stay hidden on an MLX-only Mac; Erase runs via LaMa.
-    expect(hidden).toEqual(['edit', 'animate'])
+  it('keeps every local Mac tool visible without a cloud teaser', () => {
+    expect(teasers('local', true)).toEqual([])
+    expect(shown('local', true)).toEqual(INTENTS.map((m) => m.id))
   })
 
   it('mlxOnlyCreateHost is the Mac switch: Comfy connected means not MLX-only', () => {
@@ -230,5 +218,17 @@ describe('3D (3.1.0)', () => {
     expect(unlocked('cloud', false)).toContain('3d')
     expect(unlocked('local', false)).toContain('3d')
     expect(unlocked('local', true)).toContain('3d')
+  })
+})
+
+describe('Mac local creative tools without Cloud discovery', () => {
+  it('offers setup for missing engines and runs all four with compatible models', () => {
+    const ids = ['edit', 'animate', 'scene', 'swap_character'] as const
+    const visible = visibleIntents('local', true, false).map((m) => m.id)
+    for (const id of ids) {
+      expect(visible).toContain(id)
+      expect(isIntentAvailable(id, 'local', true)).toBe(false)
+      expect(isIntentAvailable(id, 'local', true, true, true, false, false, true)).toBe(true)
+    }
   })
 })

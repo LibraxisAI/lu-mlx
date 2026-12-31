@@ -89,7 +89,7 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
   // Music is here because this Mac has no music engine: since 14.10.2026 a
   // Mac with ACE-Step 1.5 installed has a local Music tab (mac-music.spec.ts),
   // one without it offers the install.
-  for (const label of ['Enhance Image', 'Music', 'Extend Video']) {
+  for (const label of ['Enhance Image', 'Music', 'Extend Video', 'Scene to Video', 'Edit / Image to Image', 'Animate Image']) {
     await expect(page.getByRole('radio', { name: `${label}, install locally` })).toBeVisible()
   }
   // In the macOS fork (0a37b227), Erase Object runs locally via MLX LaMa.
@@ -99,7 +99,7 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
   // actions and offer their install there.
   await expect(page.getByRole('radiogroup', { name: 'Create mode' }).getByRole('radio', { name: 'Character', exact: true })).toBeVisible()
   await openCharacterWhat(page)
-  for (const label of ['Talking Character', 'Motion Control']) {
+  for (const label of ['Talking Character', 'Motion Control', 'Swap Character']) {
     await expect(page.getByRole('radio', { name: `${label}, install locally` })).toBeVisible()
   }
   await expect(page.getByRole('radio', { name: 'Character Studio', exact: true })).toBeVisible()
@@ -115,10 +115,7 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
 
   // Remove Background runs on every Mac through macOS Vision: a plain tab.
   await expect(page.getByRole('radio', { name: 'Remove Background', exact: true })).toBeVisible()
-  // Lanes that need a model this Mac does not have are not offered: a
-  // visible-but-broken button would be the worse outcome.
-  await expect(page.getByRole('radio', { name: /^Edit \/ Image to Image/ })).toHaveCount(0)
-  await expect(page.getByRole('radio', { name: /^Animate Image/ })).toHaveCount(0)
+
 })
 
 test('mac local: Remove Background cuts out through macOS Vision, never through ComfyUI', async ({ page }) => {
@@ -758,11 +755,11 @@ test('mac local: without the enhancer installed the switch is the chat model one
 })
 
 test('mac local: a model that takes no image gets no image field', async ({ page }) => {
-  // Wan 2.1 is text to video. No Animate tab, and nothing on the Video lane
+  // Wan 2.1 is text to video. Animate offers setup, and nothing on the Video lane
   // that takes a picture.
   await bootLocalCreate(page, MAC_OPTS)
   await page.getByRole('radio', { name: 'Video', exact: true }).click()
-  await expect(page.getByRole('radio', { name: /^Animate Image/ })).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Animate Image, install locally' })).toBeVisible()
   await expect(page.getByText('Drop an image to animate')).toHaveCount(0)
   await expect(page.locator('input[type="file"][accept^="image"]')).toHaveCount(0)
   await expect(page.getByTitle('Add a start image first.')).toHaveCount(0)

@@ -1748,7 +1748,7 @@ export function tauriMockInit(opts: TauriMockOptions) {
         record('__E2E_MLX_CALLS__', { cmd, id: m?.id })
         return Promise.resolve({ ok: true, id: m?.id })
       case 'video_generate':
-        record('__E2E_MLX_CALLS__', { cmd, id: m?.id, prompt: m?.prompt, seconds: m?.seconds, fps: m?.fps, init_image: m?.init_image, negative_prompt: m?.negative_prompt, loras: m?.loras, width: m?.width, height: m?.height, steps: m?.steps, audio: m?.audio, motion_video: m?.motion_video })
+        record('__E2E_MLX_CALLS__', { cmd, id: m?.id, prompt: m?.prompt, seconds: m?.seconds, fps: m?.fps, init_image: m?.init_image, negative_prompt: m?.negative_prompt, loras: m?.loras, width: m?.width, height: m?.height, steps: m?.steps, audio: m?.audio, motion_video: m?.motion_video, preserve_source_audio: m?.preserve_source_audio })
         return Promise.resolve({ ok: true, jobId: 'e2e-vid', pid: 4242, output: '/tmp/lu-e2e/videos/e2e-vid.mp4' })
       case 'mlx_upscale': {
         // Enhance Image on a Mac: SeedVR2 on the second engine enlarges the

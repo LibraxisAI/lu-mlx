@@ -5,9 +5,9 @@ import { useCreateStore } from '../../../stores/createStore'
 import {
   classifyModel,
   resolveLocalOpPick,
-  sceneLaneModels,
   videoLaneModels,
 } from '../../../api/comfyui'
+import { localControlModels } from '../../../lib/create/local-control'
 import { ParamGroups } from './ParamGroups'
 import { StudioParams } from './StudioParams'
 import { ImproveToggle } from './ImproveToggle'
@@ -78,11 +78,13 @@ export function AdvancedDrawer({
   const motionModels = useCreateStore((state) => state.motionModelList)
   const hubPhotoImage = useCreateStore((state) => !!state.hubPhotoImage)
 
+  const comfyRunning = useCreateStore((state) => state.comfyRunning)
+  const macControl = backend === 'local' && isMlxImageHost() && !comfyRunning && (intent === 'scene' || intent === 'swap_character')
   const modelName =
     intent === 'motion'
       ? resolveLocalOpPick(localOpModel, motionModels)
-      : intent === 'scene'
-      ? resolveLocalOpPick(localOpModel, sceneLaneModels(motionModels))
+      : intent === 'scene' || intent === 'swap_character'
+      ? resolveLocalOpPick(localOpModel, localControlModels(intent, motionModels))
       : mode === 'image'
         ? imageModel
         : effectiveVideoModel
@@ -102,13 +104,14 @@ export function AdvancedDrawer({
       {/* Scene to Video: Look and Style at the head (the web's last rows of
           its settings; here the drawer is the settings). */}
       {open && intent === 'scene' && <SceneSettings />}
-      <ImproveToggle />
+      {!macControl && <ImproveToggle />}
       <ImageCount />
       {studioModel ? (
         <StudioParams model={studioModel} />
       ) : (
         <>
-          <ParamGroups />
+          {/* Union Control uses the input clip's timing and canvas. */}
+          {macControl ? <p className="t-body text-gray-500">Size and length follow the original clip on the LTX-2.3 frame grid.</p> : <ParamGroups />}
 
           {/* Workflows are ComfyUI graphs. A Mac runs MLX and can run none,
               so the row that asks for a tagged workflow is not shown there. */}

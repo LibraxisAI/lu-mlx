@@ -21,6 +21,7 @@ import { swapBilledPhotos, swapPricedSeconds, swapShortCredits } from '../../../
 import { swapReady } from '../../../lib/create/swap-run'
 import { HubActionRow } from './hub/HubActionRow'
 import { SceneVideoButton } from './SceneControls'
+import { swapLocalProblem } from '../../../lib/create/swap-local'
 import { sceneClipSeconds, sceneFixedOptions, sceneLocalProblem, sceneProblem, sceneReadsFrame } from '../../../lib/render/scene'
 import { sceneFrameFor } from '../../../lib/create/scene-frame'
 import { useHubRun } from './hub/hubRun'
@@ -417,12 +418,12 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
                 })
                 : !sceneLocalProblem({ hasVideo: !!videoInput, seconds: sceneClipInfo?.seconds, prompt }))
             : swap
-              // Studio models only: without one in the server's catalogue the
-              // tab says so (SwapControls) and the button stays off.
-              ? !!studioPick && swapReady(studioPick, {
-                hasVideo: !!videoInput, figures: swapFigures, consent: swapConsent,
-                frameJobId: swapConfirmedFrame(swapBuilt, videoInput?.url, swapFigures),
-              })
+              ? backend === 'local'
+                ? !swapLocalProblem({ videoInput, swapFigures, swapConsent }, isMlxImageHost())
+                : !!studioPick && swapReady(studioPick, {
+                  hasVideo: !!videoInput, figures: swapFigures, consent: swapConsent,
+                  frameJobId: swapConfirmedFrame(swapBuilt, videoInput?.url, swapFigures),
+                })
               : addSound
                 ? soundAddReady && !!soundClip
                 : true
@@ -511,7 +512,7 @@ export function Composer({ onOpenAdvanced, onOpenWorkflows, hub = false }: Props
     : hubRun ? (!hubRun.ready && !hubRun.running ? hubRun.hint ?? null : null)
       : showNoPromptHint && !needsMask && isInputHint(intent) ? laneCaption : null
   // The video of Swap and Motion can come in through the window as well.
-  const hubUpload = hub && (intent === 'motion' || (swap && hubReleased && backend === 'cloud'))
+  const hubUpload = hub && (intent === 'motion' || (swap && (backend === 'local' || hubReleased)))
   const setHubWindow = useHubRun((st) => st.setWindow)
   const hubTakesNegative = needPrompt && !optionalPrompt && negSupported
   useEffect(() => { if (hub) setHubWindow(needPrompt && !hubField, hubTakesNegative) }, [hub, needPrompt, hubField, hubTakesNegative, setHubWindow])
@@ -1106,6 +1107,9 @@ export function LaneControls() {
   //    same row and not the sliders of the ComfyUI graph.
   // Talking Character on the Mac: no knob at all. Its length is the voice's,
   // its shape the portrait's, and the engine's a2v runs its own steps.
+  if (mlxLocal && intent === 'swap_character') {
+    return <p className="t-label text-gray-500">The clip sets the size and length. Swap keeps the original sound.</p>
+  }
   if (mlxLocal && intent === 'lipsync') {
     return (
       <div className={LANE_ROW} data-testid="mac-talking-length">

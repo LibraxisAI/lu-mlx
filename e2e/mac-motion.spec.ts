@@ -87,3 +87,45 @@ test('mac motion: without an LTX-2.3 pack the tab offers the install', async ({ 
   await expect(page.getByRole('radio', { name: 'Motion Control, install locally' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('radio', { name: 'Motion Control', exact: true })).toHaveCount(0)
 })
+
+const CONTROL_MAC: TauriMockOptions = {
+  ...MAC_OPTS,
+  mlx: {
+    ltx2EngineInstalled: true, mfluxEngineInstalled: true,
+    installedVideos: ['ltx-2.3-q4', 'ltx-2.3-motion-control'],
+    installedImages: ['qwen-image-2.1-8bit'],
+  },
+}
+
+test('mac scene: the source clip reaches LTX control without ComfyUI', async ({ page }) => {
+  await bootLocalCreate(page, CONTROL_MAC)
+  await page.getByRole('radio', { name: 'Scene to Video', exact: true }).click()
+  await page.getByTestId('scene-stage-input').setInputFiles('e2e/fixtures/scene-room.mp4')
+  await expect(page.locator('[data-scene-frame="taken"]')).toBeVisible()
+  await page.locator('textarea').first().fill('A room in soft daylight')
+  await page.getByRole('button', { name: 'Create', exact: true }).last().click()
+  await expect.poll(async () => (await mlxCalls(page)).some((c) => c.cmd === 'video_generate')).toBe(true)
+  expect(requireCall(await mlxCalls(page), 'video_generate').raw.motion_video).toBeTruthy()
+  expect(await comfyCalls(page)).toHaveLength(0)
+})
+
+test('mac swap: consent, local frame edit and video with original sound', async ({ page }) => {
+  await bootLocalCreate(page, CONTROL_MAC)
+  await openCharacterAction(page, 'Swap Character')
+  const panel = page.locator('[data-swap-controls]')
+  await panel.locator('input[type=file][accept^="video"]').setInputFiles('e2e/fixtures/scene-room.mp4')
+  await page.getByRole('group', { name: /First frame of your video/ }).click()
+  await page.locator('[data-swap-photo-input="1"]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: ONE_PIXEL_PNG })
+  const create = page.getByRole('button', { name: 'Create', exact: true }).last()
+  await expect(create).toBeDisabled()
+  await panel.locator('[data-swap-consent] input').check()
+  await create.click()
+  await expect.poll(async () => (await mlxCalls(page)).some((c) => c.cmd === 'video_generate')).toBe(true)
+  const calls = await mlxCalls(page)
+  expect(requireCall(calls, 'mlx_generate').raw.images).toHaveLength(2)
+  const video = requireCall(calls, 'video_generate').raw
+  expect(video.init_image).toBeTruthy()
+  expect(video.motion_video).toBeTruthy()
+  expect(video.preserve_source_audio).toBe(true)
+  expect(await comfyCalls(page)).toHaveLength(0)
+})

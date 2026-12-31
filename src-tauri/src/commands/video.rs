@@ -1580,6 +1580,7 @@ pub fn video_list_models(_state: &AppState, _args: &Value) -> CmdResult {
             // Whether a run can follow a motion video (`motion::takes_motion`).
             // What it needs on top is the LoRA, `motionInstalled` of the status.
             "motion": motion::takes_motion(c),
+            "motionInstalled": motion::installed(),
             // Talking Character (`a2v`): whether the model can run it, what
             // its own download weighs, and whether that is on disk.
             "talking": talks(c),
@@ -2249,6 +2250,34 @@ fn delete_motion(state: &AppState) -> CmdResult {
     Ok(json!({ "ok": true, "id": motion::ID }))
 }
 
+/// Extract the reference frame for a local Swap. Both inputs to the
+/// image editor are staged images, just as on the interactive edit path.
+pub(crate) fn first_frame(video: &std::path::Path) -> Result<PathBuf, String> {
+    let root = outputs_root();
+    if video.parent() != Some(root.join("motion-videos").as_path())
+        || video.is_symlink() || !video.is_file()
+    {
+        return Err("Select a staged motion video.".into());
+    }
+    if !ltx2mlx::engine_ready() {
+        return Err("Install the LTX-2.3 engine before using Swap.".into());
+    }
+    let dir = root.join("start-images");
+    std::fs::create_dir_all(&dir).map_err(|e| os_error::english(&e))?;
+    let frame = tempfile::Builder::new().suffix(".png").tempfile_in(&dir)
+        .map_err(|e| os_error::english(&e))?;
+    let status = crate::process_util::hidden_command(ltx2mlx::venv_dir().join("lu-bin/ffmpeg"))
+        .args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-i"])
+        .arg(video)
+        .args(["-frames:v", "1", "-vf", "scale=1536:1536:force_original_aspect_ratio=decrease"])
+        .arg(frame.path())
+        .status().map_err(|e| os_error::english(&e))?;
+    if !status.success() || !frame.path().metadata().is_ok_and(|m| m.len() > 0) {
+        return Err("Could not read the first frame of the source video.".into());
+    }
+    frame.into_temp_path().keep().map_err(|e| os_error::english(&e.error))
+}
+
 #[derive(Deserialize)]
 struct GenerateArgs {
     id: String,
@@ -2281,6 +2310,9 @@ struct GenerateArgs {
     /// (`video_stage_motion_video`). See `motion`.
     #[serde(default)]
     motion_video: Option<String>,
+    /// Swap keeps the source soundtrack instead of synthesizing a new one.
+    #[serde(default)]
+    preserve_source_audio: bool,
     /// Talking Character: the speech, as a file. The run is the engine's
     /// `a2v`, and the clip is as long as the speech (`ltx2mlx::talking_frames`).
     #[serde(default)]
@@ -2412,6 +2444,9 @@ pub fn video_generate(state: &AppState, args: &Value) -> CmdResult {
     if let Some(refusal) = motion_video.as_deref().and_then(|v| motion::refusal(entry, motion::installed(), v)) {
         return Err(bad_request(refusal));
     }
+    if a.preserve_source_audio && motion_video.is_none() {
+        return Err(bad_request("Keeping source audio requires a motion video."));
+    }
     // A voice and a motion video are two runs of the engine, not one.
     if talking && motion_video.is_some() {
         return Err(bad_request("Talking Character and Motion Control are separate runs. Send a voice or a motion video, not both."));
@@ -2464,6 +2499,7 @@ pub fn video_generate(state: &AppState, args: &Value) -> CmdResult {
         if let Some(parent) = control.parent() {
             std::fs::create_dir_all(parent).map_err(|e| internal(os_error::english(&e)))?;
         }
+        cmd.env("LU_KEEP_SOURCE_AUDIO", if a.preserve_source_audio { "1" } else { "0" });
         cmd.arg("-c").arg(motion::BOOT);
         motion::boot_args(&mut cmd, video, control, (width, height), frames);
     } else if entry.family == "wan_2" {

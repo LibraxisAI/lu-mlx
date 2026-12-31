@@ -14,7 +14,7 @@ import { routeCloud, seedOnboardingDone, signInViaGate, cloudSwitch } from './su
  *   Local    (Windows, stand-in ComfyUI) the graph posted to /prompt: depth
  *            of the scene into Wan 2.1 VACE; the card for the depth pack;
  *            the card for the VACE download; a too short clip.
- *   Mac      the locked pill and its cloud sheet.
+ *   Mac      local installation without checkout.
  *
  * Nothing is booked: the cloud is mocked, ComfyUI is a stand-in. The clips are
  * e2e/fixtures/scene-room.mp4 (a grey room blockout rendered in Blender, a
@@ -338,7 +338,7 @@ test('local: a clip under two seconds is named before anything runs', async ({ p
 
 // ── Mac ────────────────────────────────────────────────────────────────────
 
-test('mac: Scene to Video is a locked cloud pill that opens the LU Cloud sheet', async ({ page }) => {
+test('mac: Scene to Video offers installation when the LTX pack is missing', async ({ page }) => {
   await page.setViewportSize({ width: 1296, height: 900 })
   await page.addInitScript(tauriMockInit, { assistantReply: DEFAULT_ASSISTANT_REPLY, modelName: DEFAULT_MODEL_NAME, platform: 'mac' as const })
   await seedOnboardingDone(page)
@@ -347,11 +347,13 @@ test('mac: Scene to Video is a locked cloud pill that opens the LU Cloud sheet',
   })
   await page.goto('/')
   await page.getByRole('button', { name: /^Create$/ }).click()
-  const pill = page.getByRole('radio', { name: 'Scene to Video, runs on LU Cloud' })
+  const pill = page.getByRole('radio', { name: 'Scene to Video, install locally' })
   await expectClickable(pill)
   await expect(pill).toHaveAttribute('aria-checked', 'false')
   await shoot(page, 'mac-01-locked')
   await pill.click()
-  await expect(page.getByText('Turn a grey 3D scene into a finished clip. Same camera, same timing, the look you describe.')).toBeVisible()
+  const sheet = page.getByRole('dialog', { name: 'Scene to Video' })
+  await expect(sheet).toContainText('LTX-2.3')
+  await expect(sheet).not.toContainText(/LU Cloud|credits|Subscribe/)
   await shoot(page, 'mac-02-sheet')
 })
