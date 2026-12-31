@@ -17,7 +17,10 @@ import { useCreateStore, type CreateIntent } from '../../stores/createStore'
 import { isIntentAvailable, mlxOnlyCreateHost } from '../create/experimental/intents'
 import { isMlxImageHost } from '../../api/mlx-image'
 import { mlxMakesMusic } from '../../lib/mac-music'
-import { mlxFollowsMotion, mlxTalking } from '../../api/mlx-video'
+import { macLocalLane } from '../create/experimental/macLocalLanes'
+import { usePageMemoryStore } from '../../stores/pageMemoryStore'
+import { useModelStore } from '../../stores/modelStore'
+import { mlxFollowsMotion, mlxTakesStartImage, mlxTalking } from '../../api/mlx-video'
 import { openExternal, isMacOS } from '../../api/backend'
 import { checkoutStartUrl } from '../../lib/cloud-links'
 import { reportCloudGate } from '../../api/funnel'
@@ -90,6 +93,8 @@ export function CloudTeaserModal() {
   const setCloudTeaser = useUIStore((s) => s.setCloudTeaser)
   const setCloudHiddenNotice = useUIStore((s) => s.setCloudHiddenNotice)
   const setIntent = useCreateStore((s) => s.setIntent)
+  const backend = useCreateStore((s) => s.backend)
+  const mlxAnimate = useCreateStore((s) => mlxTakesStartImage(s.videoModelList))
   const comfyRunning = useCreateStore((s) => s.comfyRunning)
   // Enhance Image runs on a Mac with an upscaler installed (SeedVR2).
   const mlxUpscale = useCreateStore((s) => s.mlxUpscale)
@@ -99,6 +104,10 @@ export function CloudTeaserModal() {
   const mlxMotion = useCreateStore((s) => mlxFollowsMotion(s.videoModelList))
   // And Talking Character, while a video model that talks is installed.
   const mlxTalk = useCreateStore((s) => mlxTalking(s.videoModelList).tab)
+  const mlxOnly = mlxOnlyCreateHost(isMlxImageHost(), comfyRunning)
+  const install = target?.surface === 'intent' && backend === 'local'
+    ? macLocalLane(target.intent, mlxOnly)
+    : undefined
   const { updateSettings } = useSettingsStore()
   // The card's own number (2026-09-07): "Your GPU has 6 GB" says why
   // the tool is greyed out better than any adjective. Read once per opening,
@@ -113,7 +122,7 @@ export function CloudTeaserModal() {
   const sharedMemory = isMacOS()
   const [macMemoryGb, setMacMemoryGb] = useState<number | null>(null)
   useEffect(() => {
-    if (!target) return
+    if (!target || install) return
     let alive = true
     if (sharedMemory) {
       void getSharedMemoryGb().then((pool) => {
@@ -125,7 +134,7 @@ export function CloudTeaserModal() {
       })
     }
     return () => { alive = false }
-  }, [target, sharedMemory])
+  }, [target, sharedMemory, install])
 
   // Closing the sheet changes nothing (the box, 03.10.2026). From 2026-07-19
   // until 3.0.5 every way out of it (Escape, a click beside it, X, "Not now",
@@ -149,7 +158,7 @@ export function CloudTeaserModal() {
   // "Try local" button for lanes the bar doesn't even show (MAC-2).
   const localLane =
     target?.surface === 'intent' &&
-    isIntentAvailable(target.intent as CreateIntent, 'local', mlxOnlyCreateHost(isMlxImageHost(), comfyRunning), false, false, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, isMlxImageHost())
+    isIntentAvailable(target.intent as CreateIntent, 'local', mlxOnly, mlxAnimate, false, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, isMlxImageHost())
       ? target.intent
       : null
   const copy: TeaserCopy | null =
@@ -169,6 +178,36 @@ export function CloudTeaserModal() {
   // The sheets of the Character area carry the LU mark alone (David, 21.11.2026).
   const hubSheet = target?.surface === 'intent' && isHubIntent(target.intent)
   useDismissOnEscape(!!target && !!copy, close)
+  // Only unavailable pills request this sheet. Keep the local path separate
+  // from checkout even if the model list refreshes while the sheet is open.
+  if (install && copy) {
+    const openModels = () => {
+      const memory = usePageMemoryStore.getState()
+      memory.setModelsTab('discover')
+      memory.setModelsSearch('')
+      memory.setModelsExtraRail(install.rail === 'music' ? 'music' : null)
+      if (install.rail !== 'music') useModelStore.getState().setCategoryFilter(install.rail)
+      close()
+      useUIStore.getState().setView('models')
+    }
+    const rail = install.rail === 'music' ? 'Music' : install.rail === 'video' ? 'Video' : 'Image'
+    return (
+      <div className="fixed inset-0 z-[90] flex overflow-y-auto p-4 lu-dialog-scrim" onClick={close}>
+        <div role="dialog" aria-modal="true" aria-label={copy.title} onClick={(event) => event.stopPropagation()}
+          className="m-auto w-[360px] max-w-[92vw] rounded-2xl lu-dialog p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">{copy.title}</h2>
+            <button type="button" onClick={close} aria-label="Close" className="p-1"><X size={16} /></button>
+          </div>
+          <p className="my-4 text-sm">To run this on your Mac, install {install.requirement} from Models → {rail}.</p>
+          <button type="button" onClick={openModels} className="flex items-center gap-2 rounded-lg bg-lu-accent px-4 py-2 text-sm text-white">
+            <MonitorDown size={16} aria-hidden /> Install
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <AnimatePresence>
       {target && copy && (

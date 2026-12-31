@@ -51,11 +51,11 @@ describe('the Motion Control tab on a Mac', () => {
     expect(visibleIntents('local', true, false, false, false, false, false, true).map((m) => m.id)).toContain('motion')
   })
 
-  it('stays the locked teaser without one, as before, and LTX-2.5 is not one', () => {
+  it('offers installation without one, and LTX-2.5 is not one', () => {
     expect(mlxFollowsMotion(LTX25)).toBe(false)
     expect(isIntentLocked(MOTION, 'local', true)).toBe(true)
     expect(isIntentAvailable('motion', 'local', true)).toBe(false)
-    expect(visibleIntents('local', true, false).map((m) => m.id)).not.toContain('motion')
+    expect(visibleIntents('local', true, false).map((m) => m.id)).toContain('motion')
   })
 
   it('opens nothing else', () => {

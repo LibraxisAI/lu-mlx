@@ -48,6 +48,12 @@ pub fn isolated_pip_install_command(python: impl AsRef<std::ffi::OsStr>) -> Comm
 pub fn python_command<S: AsRef<std::ffi::OsStr>>(python_bin: S) -> Command {
     crate::commands::note_interpreter_command();
     let mut cmd = Command::new(python_bin);
+    // A borrowed engine is read-only. -B also works in isolated mode (-I),
+    // where Python ignores PYTHONDONTWRITEBYTECODE.
+    #[cfg(target_os = "macos")]
+    if Path::new(cmd.get_program()).starts_with(crate::os_paths::data_dir().with_file_name(crate::app_identity::UPSTREAM_APP_DIR)) {
+        cmd.arg("-B");
+    }
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.env("PYTHONUTF8", "1");
     #[cfg(target_os = "windows")]

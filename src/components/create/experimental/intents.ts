@@ -1,3 +1,4 @@
+import { macLocalLane } from './macLocalLanes'
 import { soundWays } from '../../../lib/local-speech'
 import {
   Image as ImageIcon, Wand2, Scissors, Video, Film, Maximize2, Eraser,
@@ -343,17 +344,11 @@ export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFe
   // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
   const local = (macHost || mlxHost ? INTENTS : INTENTS.filter((m) => m.id !== 'eraser')).filter((m) => m.id !== 'sound' || soundWays(mlxHost).length > 0)
   const shown = mlxHost ? local.filter((m) => runsOnMlx(m.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk) || m.cloudOnly === true) : local
-  return cloudFeatures ? shown : shown.filter((m) => !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
+  return cloudFeatures ? shown : shown.filter((m) => macLocalLane(m.id, mlxHost) || !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
 }
 
-/**
- * Whether an intent renders as a locked cloud teaser instead of a selectable
- * local tab. Cloud never locks. On local ComfyUI hosts only the genuinely
- * hosted-only tools lock (the 2.5.8 lanes with hasLocalLane are real local
- * tabs). On an MLX Mac every non-MLX intent that survives visibleIntents locks
- * — those lanes' "local" implementation is a ComfyUI graph this host does not
- * have, so the honest state is the cloud teaser, not a working-looking pill.
- */
+/** Locked means a click cannot start this lane yet. On an MLX-only Mac
+ *  a missing local model opens installation. Hosted-only tools open Cloud. */
 export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): boolean {
   if (backend === 'cloud') return false
   if (mlxHost) return !runsOnMlx(meta.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)

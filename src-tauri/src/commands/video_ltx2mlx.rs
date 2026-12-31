@@ -219,8 +219,15 @@ pub(super) const PACK_25: &[&str] = &[
 // ── Where it lives ────────────────────────────────────────────────────
 
 /// Beside the first engine's own venv, under the same app data folder.
-pub(super) fn venv_dir() -> PathBuf {
+fn install_dir() -> PathBuf {
     own_venv_dir().with_file_name("venv-ltx2")
+}
+
+pub(super) fn venv_dir() -> PathBuf {
+    let own = install_dir();
+    #[cfg(target_os = "macos")]
+    let own = crate::os_paths::engine_venv(own, ready_at);
+    own
 }
 
 /// The folder that goes to the front of the PATH for a generation. It holds
@@ -262,13 +269,14 @@ pub(super) fn engine_ready() -> bool {
 
 /// The interpreter a generation runs in, once the engine is there.
 pub(super) fn python() -> Option<String> {
-    engine_ready().then(|| venv_python(&venv_dir()).to_string_lossy().to_string())
+    let venv = venv_dir();
+    ready_at(&venv).then(|| venv_python(&venv).to_string_lossy().to_string())
 }
 
 /// For the tests of `commands::video`: the engine reads as installed, or not.
 #[cfg(test)]
 pub(super) fn set_ready_for_test(ready: bool) {
-    let venv = venv_dir();
+    let venv = install_dir();
     assert!(venv.starts_with(crate::os_paths::test_storage::root()), "the test would write into the real app data");
     let _ = std::fs::remove_dir_all(&venv);
     if ready {
@@ -286,7 +294,10 @@ pub(super) fn set_ready_for_test(ready: bool) {
 /// Called from a model install, so the engine arrives with the first model of
 /// this family and never before.
 pub(super) fn ensure_engine(slot: &InstallSlot, preferred_base: Option<String>) -> Result<String, String> {
-    ensure_engine_at(slot, preferred_base, &venv_dir())
+    let own = install_dir();
+    #[cfg(target_os = "macos")]
+    crate::os_paths::prepare_engine_install(&own)?;
+    ensure_engine_at(slot, preferred_base, &own)
 }
 
 fn ensure_engine_at(slot: &InstallSlot, preferred_base: Option<String>, venv: &Path) -> Result<String, String> {

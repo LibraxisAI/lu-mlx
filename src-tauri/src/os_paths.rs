@@ -30,6 +30,49 @@ pub fn data_dir() -> PathBuf {
         .join(APP_DIR)
 }
 
+/// The three pinned engines live one level below the app profile. Resolve
+/// relative to the supplied profile so tests and isolated runs stay isolated.
+#[cfg(target_os = "macos")]
+fn upstream_venv(own: &std::path::Path) -> Option<PathBuf> {
+    let engine = own.parent()?;
+    let profile = engine.parent()?;
+    if !profile.ends_with(APP_DIR) {
+        return None;
+    }
+    Some(profile.with_file_name(crate::app_identity::UPSTREAM_APP_DIR)
+        .join(engine.file_name()?).join(own.file_name()?))
+}
+
+/// Read path only. Each engine checks its own exact stamp and prerequisites.
+/// Resolve a pre-migration alias to the upstream path too, so Python knows
+/// that it must not cache bytecode in that environment.
+#[cfg(target_os = "macos")]
+pub(crate) fn engine_venv(own: PathBuf, ready: fn(&std::path::Path) -> bool) -> PathBuf {
+    if !own.is_symlink() && ready(&own) {
+        return own;
+    }
+    upstream_venv(&own).filter(|path| ready(path)).unwrap_or(own)
+}
+
+/// Never run pip or `venv --clear` through a link into another profile.
+/// An explicit install can replace our old compatibility link, never its
+/// target. Leave any unrecognised layout alone.
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_engine_install(own: &std::path::Path) -> Result<(), String> {
+    let upstream = upstream_venv(own).ok_or("Invalid engine installation path")?;
+    if own.ancestors().skip(1).take(2).any(|dir| dir.is_symlink()) {
+        return Err(format!("Cannot install through a linked engine directory: {}", own.display()));
+    }
+    if own.is_symlink() {
+        let target = std::fs::read_link(own).map_err(|e| crate::os_error::english(&e))?;
+        if target != upstream {
+            return Err(format!("Cannot replace an unknown engine link: {}", own.display()));
+        }
+        std::fs::remove_file(own).map_err(|e| crate::os_error::english(&e))?;
+    }
+    Ok(())
+}
+
 #[cfg(all(not(test), desktop))]
 pub fn cache_dir() -> PathBuf {
     dirs::cache_dir()

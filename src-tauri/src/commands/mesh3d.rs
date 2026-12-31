@@ -147,7 +147,21 @@ fn root() -> PathBuf {
 }
 
 pub(crate) fn venv_dir(root: &Path) -> PathBuf {
-    root.join("venv")
+    let own = root.join("venv");
+    #[cfg(target_os = "macos")]
+    if root == self::root() {
+        return crate::os_paths::engine_venv(own, engine_ready_at);
+    }
+    own
+}
+
+fn own_engine_ready(root: &Path) -> bool {
+    let own = root.join("venv");
+    #[cfg(target_os = "macos")]
+    if own.is_symlink() {
+        return false;
+    }
+    engine_ready_at(&own)
 }
 
 pub(crate) fn venv_python(venv: &Path) -> PathBuf {
@@ -450,7 +464,7 @@ fn bytes_to_fetch(root: &Path) -> u64 {
         WEIGHTS_BYTES.saturating_sub(crate::install_state::dir_size(&weights_dir(root)))
     };
     let source = if source_ready_at(root) { 0 } else { SOURCE_BYTES };
-    weights + source + if engine_ready_at(&venv_dir(root)) { 0 } else { ENGINE_INSTALL_BYTES }
+    weights + source + if own_engine_ready(root) { 0 } else { ENGINE_INSTALL_BYTES }
 }
 
 /// Fetch every `(remote, destination)` that is not there yet, one after the
@@ -647,7 +661,7 @@ pub fn mesh3d_install(state: &AppState, args: &Value) -> CmdResult {
         }
         return Ok(json!({ "ok": true, "status": "complete", "id": MODEL_ID }));
     }
-    let note = if engine_ready_at(&venv_dir(&root)) { "" } else { "incl. the one-time 3D engine" };
+    let note = if own_engine_ready(&root) { "" } else { "incl. the one-time 3D engine" };
     // The drive the weights go to: with a models root that is another one.
     crate::commands::system::ensure_free_space(&weights_dir(&root), MODEL_NAME, bytes_to_fetch(&root), note)
         .map_err(bad_request)?;
@@ -657,7 +671,10 @@ pub fn mesh3d_install(state: &AppState, args: &Value) -> CmdResult {
         return Ok(json!({ "ok": true, "status": "installing" }));
     }
     crate::install_state::spawn_install(slot, move |slot| {
-        let python = ensure_engine_at(slot, None, &venv_dir(&root))?;
+        let own = root.join("venv");
+        #[cfg(target_os = "macos")]
+        crate::os_paths::prepare_engine_install(&own)?;
+        let python = ensure_engine_at(slot, None, &own)?;
         install_source(slot, &root)?;
         self_test(slot, &python, &root)?;
         install_weights(slot, &root)?;

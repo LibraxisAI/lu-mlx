@@ -6,7 +6,8 @@
 // Local and Cloud mean.
 
 import type { ReactNode } from 'react'
-import { Image as ImageIcon, Mic, PersonStanding, Replace } from 'lucide-react'
+import { macLocalLane } from '../macLocalLanes'
+import { Download, Image as ImageIcon, Mic, PersonStanding, Replace } from 'lucide-react'
 import { useCreateStore, type CreateIntent } from '../../../../stores/createStore'
 import { useUIStore, type CloudTeaserTarget } from '../../../../stores/uiStore'
 import { useSettingsStore } from '../../../../stores/settingsStore'
@@ -33,7 +34,7 @@ export const ACTION_ICON: Record<HubAction, ReactNode> = {
 type TeaserIntent = Extract<CloudTeaserTarget, { surface: 'intent' }>['intent']
 
 /** The row picks an action. A tab that cannot run here (Swap in local mode,
- *  a Mac lane without its model) opens the Cloud sheet, as its pill did. */
+ *  a Mac lane without its model) opens its installation or Cloud sheet. */
 export function usePickAction() {
   const { intents, lockedOf } = useIntentLanes()
   const setCloudTeaser = useUIStore((s) => s.setCloudTeaser)
@@ -82,7 +83,7 @@ export function HubActionRow() {
   const cloudFeatures = useSettingsStore((s) => s.settings.cloudTeasersEnabled)
   const released = useCharacterHubReleased()
   useCloudCatalogStore((s) => s.fetchedAt)
-  const { intents, lockedOf } = useIntentLanes()
+  const { intents, lockedOf, mlxHost } = useIntentLanes()
   const onPick = usePickAction()
   const photoImage = useCreateStore((s) => !!s.hubPhotoImage)
   const active = training ? null : photoImage ? 'image' : actionOfIntent(intent)
@@ -90,19 +91,20 @@ export function HubActionRow() {
   const actions = HUB_ACTIONS.flatMap((a) => {
     const of: CreateIntent = intentOfAction(a)
     const meta = intents.find((m) => m.id === of)
-    // Left out where the tab is left out (Cloud features off, or a Mac
-    // without the lane), as in the old pill bar.
+    // The bar and hub share the same visibility rule.
     if (!meta) return []
     const locked = lockedOf(meta)
+    const install = locked && macLocalLane(of, mlxHost)
+    const label = install ? `${meta.label}, install locally` : locked ? `${meta.label}, runs on LU Cloud` : meta.label
     // Local: the action has a lane on this machine. In cloud mode that is
     // asked of the local backend. Swap that is not released yet says so in
     // its panel, once.
     const local = !lockedOfLocal(intents, of, backend, lockedOf)
     // Locally Swap runs on this computer (3.1.3) and needs no release.
     const soon = a === 'swap' && backend === 'cloud' && !locked && !released
-    const price = actionCloudPrice(a, a === 'image' ? family : undefined)
-    const line = soon ? '' : locked ? 'Runs on LU Cloud' : actionMeta({ local, cloudPrice: price, showCloud: backend === 'cloud' || (showCloud && !local) })
-    return [{ action: a, label: meta.label, locked, meta: line }]
+    const price = install ? '' : actionCloudPrice(a, a === 'image' ? family : undefined)
+    const line = install ? 'Install locally' : soon ? '' : locked ? 'Runs on LU Cloud' : actionMeta({ local, cloudPrice: price, showCloud: backend === 'cloud' || (showCloud && !local) })
+    return [{ action: a, label, locked, install, meta: line }]
   })
   const on = actions.find((a) => a.action === active) ?? null
   return (
@@ -119,13 +121,13 @@ export function HubActionRow() {
               type="button"
               role="radio"
               aria-checked={a.action === active}
-              aria-label={a.locked ? `${a.label}, runs on LU Cloud` : a.label}
-              title={a.locked ? `${a.label}, runs on LU Cloud` : ACTION_LINE[a.action]}
+              aria-label={a.label}
+              title={a.locked ? a.label : ACTION_LINE[a.action]}
               onClick={() => onPick(a.action)}
               className={cn('hub-act-item hub-fs-13', a.action === active && 'hub-act-item--on', a.locked && 'opacity-60')}
               data-hub-action={a.action}
             >
-              {ACTION_ICON[a.action]}{ACTION_LABEL[a.action]}
+              {a.install ? <Download size={14} aria-hidden /> : ACTION_ICON[a.action]}{ACTION_LABEL[a.action]}
             </button>
           ))}
         </div>

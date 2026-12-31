@@ -1,3 +1,4 @@
+import { macLocalLane } from '../macLocalLanes'
 import { describe, it, expect } from 'vitest'
 import { INTENTS, INTENT_MAP, intentNeedsComfyGraph, intentNeedsSource, intentTakesPrompt, isIntentAvailable, isIntentLocked, mlxOnlyCreateHost, visibleIntents } from '../intents'
 import { LOCAL_LANE_OPS, LOCAL_UTILITY_OPS } from '../../../../stores/createStore'
@@ -20,7 +21,7 @@ const unlocked = (backend: 'local' | 'cloud', mlxHost: boolean) =>
   visibleIntents(backend, mlxHost, true).filter((m) => !isIntentLocked(m, backend, mlxHost)).map((m) => m.id)
 /** The pills shown as locked, cloud-tagged teasers. */
 const teasers = (backend: 'local' | 'cloud', mlxHost: boolean) =>
-  visibleIntents(backend, mlxHost, true).filter((m) => isIntentLocked(m, backend, mlxHost)).map((m) => m.id)
+  visibleIntents(backend, mlxHost, true).filter((m) => isIntentLocked(m, backend, mlxHost) && !macLocalLane(m.id, mlxHost)).map((m) => m.id)
 
 describe('intent cloud gating', () => {
   it('eraser is hosted-only on Windows/Linux since 3.1.3, and runs locally via LaMa on macOS', () => {
@@ -101,9 +102,7 @@ describe('intent cloud gating', () => {
 
 // The Mac has NO spawned ComfyUI (connect-only): without a live instance
 // local media is the in-process MLX path plus the musubi Character trainer.
-// Every other lane's "local" implementation is a ComfyUI graph, so those
-// stay locked teasers (or hidden when they have no hosted teaser sheet)
-// until ComfyUI answers on :8080.
+// Missing models and hosted-only tools have distinct actions.
 describe('intent gating on a local MLX Mac (no ComfyUI)', () => {
   it('image, video, the cutout, LaMa erase, Character Studio and 3D stay real local tabs', () => {
     // Remove Background runs on Vision in macOS (commands/mlx_cutout.rs),
@@ -116,16 +115,8 @@ describe('intent gating on a local MLX Mac (no ComfyUI)', () => {
     expect(unlocked('local', true)).toEqual(['image', 'removebg', 'eraser', 'video', 'character', 'sound', '3d'])
   })
 
-  it('the hosted-only tools AND the 2.5.8 lanes become cloud teasers', () => {
-    // Same locked pill + ", runs on LU Cloud" label the 2.6.0 bar already
-    // uses — visible, honest, and it opens the teaser sheet on tap.
-    // Swap Character (07.11.2026) is hosted-only like Erase, so it is a teaser
-    // here too.
-    // Scene to Video (3.1.3) too: its local lane is a ComfyUI graph.
-    expect(teasers('local', true)).toEqual(['upscale', 'scene', 'lipsync', 'music', 'extend', 'motion', 'swap_character'])
-  })
-
-  it('every Mac teaser has a cloud endpoint to teased about', () => {
+  it('only Scene and Swap open a cloud teaser when local models are missing', () => {
+    expect(teasers('local', true)).toEqual(['scene', 'swap_character'])
     for (const id of teasers('local', true)) {
       expect(INTENT_MAP[id].cloudOnly, id).toBe(true)
     }
@@ -194,20 +185,20 @@ describe('intent gating on a local MLX Mac (no ComfyUI)', () => {
       expect(isIntentLocked(extend, 'local', true, mlxAnimate), `animate ${mlxAnimate}`).toBe(!mlxAnimate)
       expect(isIntentAvailable('extend', 'local', true, mlxAnimate)).toBe(isIntentAvailable('animate', 'local', true, mlxAnimate))
     }
-    // The other ComfyUI lanes stay teasers whatever is installed.
+    // The other lanes still require their own models.
     for (const id of ['lipsync', 'music', 'motion'] as const) {
       expect(isIntentLocked(INTENTS.find((m) => m.id === id)!, 'local', true, true, true), id).toBe(true)
     }
   })
 
   // 3.0.8: Talking Character runs on LTX-2.3 4-bit (the engine's a2v) while
-  // that model is installed, and is the cloud teaser it was without it.
+  // that model is installed, and offers installation without it.
   it('on a Mac, Talking Character is a local tab exactly while a model that talks is installed', () => {
     const lipsync = INTENT_MAP.lipsync
     for (const mlxTalk of [false, true]) {
       expect(isIntentLocked(lipsync, 'local', true, false, false, false, false, false, mlxTalk), `talk ${mlxTalk}`).toBe(!mlxTalk)
       expect(isIntentAvailable('lipsync', 'local', true, false, false, false, false, false, mlxTalk)).toBe(mlxTalk)
-      expect(visibleIntents('local', true, false, false, false, false, false, false, mlxTalk).includes(lipsync)).toBe(mlxTalk)
+      expect(visibleIntents('local', true, false, false, false, false, false, false, mlxTalk).includes(lipsync)).toBe(true)
     }
     // It frees no other lane, and a ComfyUI host is not touched by it.
     const others = (talk: boolean) => INTENTS.filter((m) => m.id !== 'lipsync' && !isIntentLocked(m, 'local', true, false, false, false, false, false, talk)).map((m) => m.id)
