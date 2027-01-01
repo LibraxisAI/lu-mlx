@@ -39,7 +39,7 @@ test('mac with the music engine: Music is a local tab and a track reaches the ga
 
   const music = page.getByRole('radio', { name: 'Music', exact: true })
   await expect(music).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByRole('radio', { name: 'Music, runs on LU Cloud' })).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Music, install locally' })).toHaveCount(0)
   await music.click()
   await expect(music).toBeChecked()
 
@@ -106,12 +106,10 @@ test('mac with the music engine: a failed track says why', async ({ page }) => {
 
 test('mac Model Manager: the Music rail gets the engine, and Create then has the Music tab', async ({ page }) => {
   await boot(page, MAC)
-  // Without the engine the tab is the teaser it always was.
+  // Without the engine the tab offers the install and leads to its rail.
   await openCreate(page)
-  await expect(page.getByRole('radio', { name: 'Music, runs on LU Cloud' })).toBeVisible({ timeout: 15_000 })
-
-  await page.getByRole('banner').getByRole('button', { name: 'Models', exact: true }).click()
-  await lanes(page).getByRole('button', { name: /^Music/ }).click()
+  await page.getByRole('radio', { name: 'Music, install locally' }).click({ timeout: 15_000 })
+  await page.getByRole('dialog', { name: 'Music' }).getByRole('button', { name: 'Install', exact: true }).click()
   const lane = page.getByTestId('mac-media-music')
   await expect(lane).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Music models' })).toBeVisible()
@@ -129,9 +127,9 @@ test('mac Model Manager: the Music rail gets the engine, and Create then has the
 
   await openCreate(page)
   await expect(page.getByRole('radio', { name: 'Music', exact: true })).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByRole('radio', { name: 'Music, runs on LU Cloud' })).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Music, install locally' })).toHaveCount(0)
 
-  // Remove takes it out again, and the tab is the teaser once more.
+  // Remove takes it out again, and the tab offers the install once more.
   await page.getByRole('banner').getByRole('button', { name: 'Models', exact: true }).click()
   await lanes(page).getByRole('button', { name: /^Music/ }).click()
   await tile(page, 'acestep-v15-turbo').getByRole('button', { name: 'Remove ACE-Step 1.5 Turbo' }).click()
@@ -139,7 +137,7 @@ test('mac Model Manager: the Music rail gets the engine, and Create then has the
   await expect(tile(page, 'acestep-v15-turbo')).toHaveAttribute('data-state', 'idle', { timeout: 15_000 })
   expect((await mlxCalls(page)).filter((c) => c.cmd === 'mlx_music_delete')).toHaveLength(1)
   await openCreate(page)
-  await expect(page.getByRole('radio', { name: 'Music, runs on LU Cloud' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('radio', { name: 'Music, install locally' })).toBeVisible({ timeout: 15_000 })
 })
 
 test('windows keeps its Music lane and has no Music rail of the Mac', async ({ page }) => {

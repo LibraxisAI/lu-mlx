@@ -59,7 +59,7 @@ describe('generate in useCreate', () => {
     const image = generate.indexOf('if ((intent === \'image\' || mlxEdit || macCharacter) && isMlxImageHost() && isMlxImageModel(effImageModel)) {')
     // Extend Video joined the video branch on 14.10.2026 (M1), Motion Control
     // and Talking Character in 3.0.8.
-    const video = generate.indexOf("if ((intent === 'video' || intent === 'animate' || intent === 'extend' || intent === 'motion' || talking) && isMlxImageHost()) {")
+    const video = generate.indexOf("if ((intent === 'video' || intent === 'animate' || intent === 'extend' || intent === 'motion' || talking || macControl) && isMlxImageHost()) {")
     expect(image).toBeGreaterThan(0)
     expect(video).toBeGreaterThan(image)
     expect(macEnd).toBeGreaterThan(video)

@@ -81,41 +81,41 @@ test('mac local: MLX lanes run locally, cloud-only lanes stay visible as teasers
   await expect(page.getByRole('radio', { name: 'Image', exact: true })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('radio', { name: 'Video', exact: true })).toBeVisible()
 
-  // Everything hosted-only keeps its place in the bar as a locked teaser —
-  // The owner's rule: what can't run locally is still shown, not deleted.
+  // A tool this Mac can run once its model is there keeps its place in the
+  // bar and offers the install, not a price.
   // R5-67 renamed the upscale label to "Enhance Image" (parity with web).
   // Enhance Image is locked here because no upscaler is installed; with
   // SeedVR2 it is a local tab (the Enhance walk below).
   // Music is here because this Mac has no music engine: since 14.10.2026 a
   // Mac with ACE-Step 1.5 installed has a local Music tab (mac-music.spec.ts),
-  // one without it keeps the teaser.
-  for (const label of ['Enhance Image', 'Music', 'Extend Video']) {
-    await expect(page.getByRole('radio', { name: `${label}, runs on LU Cloud` })).toBeVisible()
+  // one without it offers the install.
+  for (const label of ['Enhance Image', 'Music', 'Extend Video', 'Scene to Video', 'Edit / Image to Image', 'Animate Image']) {
+    await expect(page.getByRole('radio', { name: `${label}, install locally` })).toBeVisible()
   }
   // In the macOS fork (0a37b227), Erase Object runs locally via MLX LaMa.
   await expect(page.getByRole('radio', { name: 'Erase Object', exact: true })).toBeVisible()
   // The Character area is a local tab: "Use character" (Image) runs the
   // LoRA from the Mac's LoRA folder through MLX. Talk and Motion are its
-  // actions and show their cloud lock there.
+  // actions and offer their install there.
   await expect(page.getByRole('radiogroup', { name: 'Create mode' }).getByRole('radio', { name: 'Character', exact: true })).toBeVisible()
   await openCharacterWhat(page)
-  for (const label of ['Talking Character', 'Motion Control']) {
-    await expect(page.getByRole('radio', { name: `${label}, runs on LU Cloud` })).toBeVisible()
+  for (const label of ['Talking Character', 'Motion Control', 'Swap Character']) {
+    await expect(page.getByRole('radio', { name: `${label}, install locally` })).toBeVisible()
   }
   await expect(page.getByRole('radio', { name: 'Character Studio', exact: true })).toBeVisible()
   await page.getByRole('radio', { name: /^Image$/ }).click()
 
-  // A locked lane opens the teaser instead of switching the lane, and on a
-  // Mac without the music engine the teaser offers no local Music either.
-  await page.getByRole('radio', { name: 'Music, runs on LU Cloud' }).click()
+  // Such a lane opens the install sheet instead of switching the lane.
+  await page.getByRole('radio', { name: 'Music, install locally' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Music' })
+  await expect(sheet).toContainText('ACE-Step 1.5')
+  await expect(sheet).not.toContainText(/€|Subscribe|Buy pack/)
+  await sheet.getByRole('button', { name: 'Close' }).click()
   await expect(page.getByRole('radio', { name: 'Image', exact: true })).toBeChecked()
 
   // Remove Background runs on every Mac through macOS Vision: a plain tab.
   await expect(page.getByRole('radio', { name: 'Remove Background', exact: true })).toBeVisible()
-  // Lanes that need a model this Mac does not have are not offered: a
-  // visible-but-broken button would be the worse outcome.
-  await expect(page.getByRole('radio', { name: /^Edit \/ Image to Image/ })).toHaveCount(0)
-  await expect(page.getByRole('radio', { name: /^Animate Image/ })).toHaveCount(0)
+
 })
 
 test('mac local: Remove Background cuts out through macOS Vision, never through ComfyUI', async ({ page }) => {
@@ -755,11 +755,11 @@ test('mac local: without the enhancer installed the switch is the chat model one
 })
 
 test('mac local: a model that takes no image gets no image field', async ({ page }) => {
-  // Wan 2.1 is text to video. No Animate tab, and nothing on the Video lane
+  // Wan 2.1 is text to video. Animate offers setup, and nothing on the Video lane
   // that takes a picture.
   await bootLocalCreate(page, MAC_OPTS)
   await page.getByRole('radio', { name: 'Video', exact: true }).click()
-  await expect(page.getByRole('radio', { name: /^Animate Image/ })).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Animate Image, install locally' })).toBeVisible()
   await expect(page.getByText('Drop an image to animate')).toHaveCount(0)
   await expect(page.locator('input[type="file"][accept^="image"]')).toHaveCount(0)
   await expect(page.getByTitle('Add a start image first.')).toHaveCount(0)

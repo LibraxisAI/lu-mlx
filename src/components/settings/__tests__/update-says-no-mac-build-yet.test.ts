@@ -62,7 +62,7 @@ describe('Oh My LU updates', () => {
     expect(screen.getByText(/signed macOS DMG/)).toBeTruthy()
     expect(screen.queryByText('You are on the latest version.')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'View Oh My LU releases' }))
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/LibraxisAI/lu-mlx/releases')
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/LibraxisAI/oh-my-lu/releases')
   })
 
   it.each(['idle', 'downloaded', 'error'])('hides stale %s controls and failures', async (downloadStatus) => {

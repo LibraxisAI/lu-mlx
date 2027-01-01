@@ -13,7 +13,10 @@
 _MACOS_APP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_REPO_ROOT="$(cd "$_MACOS_APP_LIB_DIR/../.." && pwd)"
 
-LU_APP_PRODUCT_NAME="${LU_APP_PRODUCT_NAME:-LU}"
+# The installed macOS product follows tauri.macos.conf.json. Keep DMG names
+# and the iCloud _RELEASES/LU shelf stable across the app rename.
+LU_APP_PRODUCT_NAME="Oh my LU"
+LU_DMG_NAME="LU"
 LU_APP_BUNDLE_ID="${LU_APP_BUNDLE_ID:-io.libraxis.oh-my-lu}"
 LU_KEYS_DIR="${LU_KEYS_DIR:-${KEYS_DIR:-$HOME/.keys}}"
 KEYS_DIR="${KEYS_DIR:-$LU_KEYS_DIR}"
@@ -154,16 +157,12 @@ macos_operator_dir() {
 }
 
 macos_app_bundle() {
-    local dir preferred found
-    dir="$(macos_tauri_bundle_root)/macos"
-    preferred="$dir/${LU_APP_PRODUCT_NAME}.app"
-    if [[ -d "$preferred" ]]; then
-        echo "$preferred"
-        return 0
-    fi
-    found="$(find "$dir" -maxdepth 1 -name '*.app' -type d -print -quit 2>/dev/null || true)"
-    [[ -n "$found" ]] || return 1
-    echo "$found"
+    # A previous build may have left LU.app beside the renamed bundle.
+    # Never select an arbitrary .app for signing, packaging or installation.
+    local app
+    app="$(macos_tauri_bundle_root)/macos/${LU_APP_PRODUCT_NAME}.app"
+    [[ -d "$app" && ! -L "$app" ]] || return 1
+    printf '%s\n' "$app"
 }
 
 macos_dmg_file() {
@@ -214,7 +213,7 @@ macos_try_internal_shelf() (
     local shelf="${1:-}"
     local dmg="${2:-}"
     local version="${3:-}"
-    local product="${LU_APP_PRODUCT_NAME:-LU}"
+    local product="$LU_DMG_NAME"
     local internal base canonical stage
     [[ -n "$shelf" && -d "$shelf" && -n "$dmg" && -f "$dmg" && -n "$version" ]] || return 0
     internal="$shelf/$product/$version"
@@ -465,7 +464,7 @@ macos_check_signing() {
         xcrun stapler validate "$app" 2>&1 | tail -3 || warn "no staple ticket on .app yet"
     fi
     dmg="$(macos_dmg_file 2>/dev/null || true)"
-    [[ -f "$dmg" ]] || dmg="$op/${LU_APP_PRODUCT_NAME}.dmg"
+    [[ -f "$dmg" ]] || dmg="$op/${LU_DMG_NAME}.dmg"
     if [[ -f "$dmg" ]]; then
         xcrun stapler validate "$dmg" 2>&1 | tail -3 || warn "no staple ticket on .dmg yet"
     fi

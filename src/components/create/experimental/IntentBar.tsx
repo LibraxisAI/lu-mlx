@@ -1,4 +1,6 @@
-import { Cloud } from 'lucide-react'
+import { mlxSwapEditor } from '../../../lib/mlx-model-name'
+import { macLocalLane } from './macLocalLanes'
+import { Cloud, Download } from 'lucide-react'
 import { useCreateStore } from '../../../stores/createStore'
 import { useUIStore, type CloudTeaserTarget } from '../../../stores/uiStore'
 import { useSettingsStore } from '../../../stores/settingsStore'
@@ -68,7 +70,7 @@ export function IntentBar() {
   const setIntent = useCreateStore((s) => s.setIntent)
   const openCharacterHub = useCreateStore((s) => s.openCharacterHub)
   const setCloudTeaser = useUIStore((s) => s.setCloudTeaser)
-  const { intents, lockedOf } = useIntentLanes()
+  const { intents, lockedOf, mlxHost } = useIntentLanes()
 
   // Image with a photo character is an Edit run inside the Character area.
   const hubPhotoImage = useCreateStore((st) => !!st.hubPhotoImage)
@@ -100,14 +102,17 @@ export function IntentBar() {
           ? intents.filter((m) => HUB_INTENTS.includes(m.id)).every((m) => lockedOf(m))
           : lockedOf(meta)
         const selected = !locked && (hub ? isHubIntent(intent) || hubPhotoImage : intent === meta.id && !hubPhotoImage)
+        const install = locked && macLocalLane(meta.id, mlxHost)
+        const where = install ? ', install locally' : locked ? ', runs on LU Cloud' : ''
+        const Badge = install ? Download : Cloud
         const Icon = meta.icon
         return (
           <button
             key={meta.id}
             role="radio"
             aria-checked={selected}
-            aria-label={locked ? `${meta.label}, runs on LU Cloud` : meta.label}
-            title={locked ? `${meta.label}, runs on LU Cloud` : meta.label}
+            aria-label={meta.label + where}
+            title={meta.label + where}
             onClick={() =>
               locked
                 ? setCloudTeaser({ surface: 'intent', intent: meta.id as TeaserIntent })
@@ -129,8 +134,8 @@ export function IntentBar() {
             {locked && (
               // Brighter, theme-aware cloud tag: violet-300/80 was near
               // invisible on light backgrounds and easy to miss on dark.
-              <Cloud
-                size={8}
+              <Badge
+                size={install ? 11 : 8}
                 className="absolute top-[1.5px] right-[1.5px] text-violet-500 dark:text-violet-200"
                 aria-hidden
               />
@@ -152,23 +157,11 @@ export function IntentBar() {
   )
 }
 
-/** The tabs this host shows and which of them are locked cloud teasers: one
+/** The tabs this host shows and which need installation or Cloud: one
  *  answer for the bar and for step 2 of the Character area. The rules live
  *  in intents.ts (pure, unit tested); this only reads the host. */
-export function useIntentLanes(): { intents: IntentMeta[]; lockedOf: (meta: IntentMeta) => boolean } {
+export function useIntentLanes() {
   const backend = useCreateStore((s) => s.backend)
-  // Every tool that can run or be previewed is in the bar. With "Show Cloud
-  // features in Local mode" off, the hosted-only tools are left out of the
-  // local bar (visibleIntents). The 2.5.8 lanes with hasLocalLane
-  // (lipsync / music / extend / motion) are REAL local tabs, plain selectable
-  // pills with NO cloud glyph (2026-07-19: the top row only carries a
-  // cloud badge for the genuinely hosted-only tools). Enhance Image runs on
-  // local ComfyUI since 3.0.7. Erase is a cloud tab and is not in the local
-  // bar at all (3.1.3): locally an object goes through a mask in Edit.
-  //
-  // On an MLX Mac (no ComfyUI at all) those lanes have no local implementation
-  // either, so they lock there too. Both rules live in intents.ts so they stay
-  // pure + unit tested; this component only renders the verdict.
   const macHost = isMlxImageHost()
   const mlxHost = mlxOnlyCreateHost(macHost, useCreateStore((s) => s.comfyRunning))
   const cloudFeatures = useSettingsStore((s) => s.settings.cloudTeasersEnabled)
@@ -182,10 +175,11 @@ export function useIntentLanes(): { intents: IntentMeta[]; lockedOf: (meta: Inte
   const mlxUpscale = useCreateStore((s) => s.mlxUpscale)
   const mlxMusic = useCreateStore((s) => mlxMakesMusic(s.audioModelList))
   // And Motion Control while an installed LTX-2.3 pack follows a motion video.
+  const mlxSwapEdit = useCreateStore((s) => mlxSwapEditor(s.imageModelList))
   const mlxMotion = useCreateStore((s) => mlxFollowsMotion(s.videoModelList))
   // And Talking Character while a video model that talks is installed.
   const mlxTalk = useCreateStore((s) => mlxTalking(s.videoModelList).tab)
   const intents = visibleIntents(backend, mlxHost, cloudFeatures, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
-  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
-  return { intents, lockedOf }
+  const lockedOf = (meta: IntentMeta) => isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost, mlxSwapEdit)
+  return { intents, lockedOf, mlxHost }
 }

@@ -90,7 +90,7 @@ run:  ## tauri:dev (hot-reload React + live Rust; needs a real sidecar on macOS)
 .PHONY: run-release
 run-release:  ## Build signed .app (no notarize) and launch it
 run-release: release-local
-	@open "$(BUNDLE_REL)/macos/LU.app"
+	@open "$(BUNDLE_REL)/macos/Oh my LU.app"
 
 .PHONY: install-app
 install-app:  ## Build signed .app, then install only when LU is idle
@@ -114,8 +114,8 @@ install-built-app: macos-only
 .PHONY: open
 open:  ## Open the current release .app
 open: macos-only
-	@[[ -d "$(BUNDLE_REL)/macos/LU.app" ]] || { printf "$(C_RED)[fail]$(C_RESET) no $(BUNDLE_REL)/macos/LU.app — make release-local\n"; exit 1; }
-	@open "$(BUNDLE_REL)/macos/LU.app"
+	@[[ -d "$(BUNDLE_REL)/macos/Oh my LU.app" ]] || { printf "$(C_RED)[fail]$(C_RESET) no $(BUNDLE_REL)/macos/Oh my LU.app — make release-local\n"; exit 1; }
+	@open "$(BUNDLE_REL)/macos/Oh my LU.app"
 
 .PHONY: open-dmg
 open-dmg:  ## Open the current DMG in Finder

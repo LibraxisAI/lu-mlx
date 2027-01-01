@@ -2,13 +2,13 @@
 // replace (api/dynamic-workflow.ts buildSwapWorkflow). What the run takes and
 // checks, pure, so the panel, the button and the run say the same.
 //
-// Mac: no ComfyUI and no MLX way to replace a person in a video, so Swap stays
-// a cloud action there ("Runs on LU Cloud", intents.ts runsOnMlx).
+// On Mac, a local editor replaces the person in the first frame.
+// LTX-2.3 Union Control follows the source clip.
 
 import type { ClassifiedModel } from '../../api/comfyui'
 import type { SwapFigure, SwapFrame } from '../../stores/createStore'
 import { SWAP_CONSENT_MISSING } from '../render/swap'
-import { checkPeople, peopleElsewhere, swapCan, SWAP_LOCAL_MODEL } from './people-rule'
+import { MAC_SWAP_MODEL, checkPeople, peopleElsewhere, swapCan, SWAP_LOCAL_MODEL } from './people-rule'
 
 /** The local models Swap can run: the Wan 2.2 Animate files of the motion
  *  list. VACE follows a pose, it cannot keep the scene around a person. */
@@ -24,12 +24,14 @@ export function swapLocalProblem(s: {
   videoInput: unknown | null
   swapFigures: readonly SwapFigure[]
   swapConsent: boolean
-}): string | null {
+}, mac = false): string | null {
   if (!s.videoInput) return 'Add the original video first.'
   const figures = s.swapFigures
   if (!figures.length || !figures[0].image) return 'Pick a character or a photo for the person you replace.'
-  const people = checkPeople(SWAP_LOCAL_MODEL, figures, [SWAP_LOCAL_MODEL])
+  const model = mac ? MAC_SWAP_MODEL : SWAP_LOCAL_MODEL
+  const people = checkPeople(model, figures, [model])
   if (people.blocker) {
+    if (mac) return people.blocker
     const elsewhere = peopleElsewhere(figures, true, [SWAP_LOCAL_MODEL])
     return elsewhere ? `${people.blocker} ${elsewhere}` : people.blocker
   }

@@ -44,6 +44,8 @@ async function openSheet(target: CloudTeaserTarget) {
 /** A lane that also runs locally on both platforms, so the "runs here" sentence shows. */
 const LOCAL_LANE: CloudTeaserTarget = { surface: 'create-model', kind: 'image', modelId: 'does-not-matter' }
 const UPSCALE: CloudTeaserTarget = { surface: 'intent', intent: 'upscale' }
+/** Hosted catalog entries still open the Cloud sheet on a Mac. */
+const HOSTED: CloudTeaserTarget = { surface: 'create-model', kind: 'video', modelId: 'hosted-video' }
 
 beforeEach(() => { platform.mac = true; probe.card = 0; probe.ram = 0; openExternal.mockReset() })
 afterEach(() => cleanup())
@@ -63,7 +65,7 @@ describe('the sentence that says where a tool runs', () => {
 describe('on a Mac', () => {
   it('says how much memory this Mac has, never what its GPU has', async () => {
     probe.ram = 16
-    const text = await openSheet(UPSCALE)
+    const text = await openSheet(HOSTED)
     expect(text).toContain('This Mac has 16 GB of memory.')
     expect(text).not.toContain('Your GPU has')
   })
@@ -71,14 +73,14 @@ describe('on a Mac', () => {
   it('stays that way even if a card size were reported for the chip', async () => {
     probe.card = 16
     probe.ram = 16
-    const text = await openSheet(UPSCALE)
+    const text = await openSheet(HOSTED)
     expect(text).toContain('This Mac has 16 GB of memory.')
     expect(text).not.toContain('Your GPU has')
   })
 
   it('names no PC and no VRAM anywhere on the sheet', async () => {
     probe.ram = 16
-    for (const target of [UPSCALE, LOCAL_LANE]) {
+    for (const target of [UPSCALE, HOSTED, LOCAL_LANE]) {
       const text = await openSheet(target)
       expect(text, JSON.stringify(target)).not.toMatch(/your PC|VRAM|Your GPU/)
       cleanup()
@@ -88,10 +90,18 @@ describe('on a Mac', () => {
   it('does not file the memory of a Mac as a card size in the checkout tag', async () => {
     probe.card = 16
     probe.ram = 16
-    await openSheet(UPSCALE)
+    await openSheet(HOSTED)
     fireEvent.click(screen.getByTestId('buy-sub'))
     expect(openExternal).toHaveBeenCalledTimes(1)
     expect(String(openExternal.mock.calls[0][0])).toContain('src=gpu-unknown')
+  })
+
+  it('offers the install of a tool this Mac can run, with no price beside it', async () => {
+    probe.ram = 512
+    const text = await openSheet(UPSCALE)
+    expect(text).toContain('SeedVR2')
+    expect(text).not.toMatch(/€|Subscribe|Buy pack|LU Cloud/)
+    expect(screen.queryByTestId('buy-sub')).toBeNull()
   })
 })
 

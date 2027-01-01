@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# verify-mac-bundle.sh: is this LU.app the thing the release promises?
+# verify-mac-bundle.sh: is this Oh my LU.app the thing the release promises?
 #
 # It judges the BUILT bundle, not the configuration it was built from, and it
 # asks only questions that need no certificate, so the same script runs on the
@@ -28,8 +28,8 @@
 # need the Developer ID and stay in release.yml.
 #
 # Usage:
-#   scripts/verify-mac-bundle.sh <path/to/LU.app>
-#   scripts/verify-mac-bundle.sh --allow-stub-sidecar <path/to/LU.app>
+#   scripts/verify-mac-bundle.sh "path/to/Oh my LU.app"
+#   scripts/verify-mac-bundle.sh --allow-stub-sidecar "path/to/Oh my LU.app"
 #
 # --allow-stub-sidecar accepts EMPTY sidecars (lu-llama-server and, since
 # 3.0.8, lu-llama-quantize). ci.yml's macos-gate bundles zero-byte
@@ -60,7 +60,7 @@ for arg in "$@"; do
     *) app="$arg" ;;
   esac
 done
-[ -n "$app" ] || { printf 'usage: %s [--allow-stub-sidecar] <path/to/LU.app>\n' "$0" >&2; exit 2; }
+[ -n "$app" ] || { printf 'usage: %s [--allow-stub-sidecar] "path/to/Oh my LU.app"\n' "$0" >&2; exit 2; }
 [ -d "$app/Contents" ] || { printf 'FAIL: %s is not an app bundle\n' "$app" >&2; exit 1; }
 
 conf() {
@@ -191,12 +191,23 @@ else
   fail "CFBundleShortVersionString is '${have_version:-missing}', tauri.conf.json says '${want_version:-nothing}'"
 fi
 
-want_id="$(conf tauri.conf.json identifier)"
+# Tauri merges platform overrides over the base config. The Mac fork keeps
+# its own identifier and display name without renaming other platforms.
+want_name="$(conf tauri.macos.conf.json productName || conf tauri.conf.json productName)"
+if [ -n "$want_name" ] && [ "$(basename "$app")" = "$want_name.app" ] \
+    && [ "$(plist_value CFBundleName)" = "$want_name" ] \
+    && [ "$(plist_value CFBundleDisplayName)" = "$want_name" ]; then
+  ok "macOS bundle and display name match $want_name"
+else
+  fail "expected $want_name.app with matching CFBundleName and CFBundleDisplayName"
+fi
+
+want_id="$(conf tauri.macos.conf.json identifier || conf tauri.conf.json identifier)"
 have_id="$(plist_value CFBundleIdentifier)"
 if [ -n "$want_id" ] && [ "$have_id" = "$want_id" ]; then
   ok "CFBundleIdentifier is $have_id"
 else
-  fail "CFBundleIdentifier is '${have_id:-missing}', tauri.conf.json says '${want_id:-nothing}'"
+  fail "CFBundleIdentifier is '${have_id:-missing}', macOS configuration says '${want_id:-nothing}'"
 fi
 
 for key in $REQUIRED_PLIST_KEYS; do

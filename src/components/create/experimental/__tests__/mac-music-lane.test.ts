@@ -6,7 +6,7 @@
  * and these cases hold what changes with it:
  *
  *   the tab is local on a Mac only while that engine is installed,
- *   without it the tab stays the teaser it was,
+ *   without it the tab offers installation,
  *   the backend switch keeps Music where the Mac can run it,
  *   and the lane counts its one model like any other list.
  *
@@ -36,11 +36,11 @@ describe('the Music tab on a Mac', () => {
     expect(visibleIntents('local', true, false, false, false, false, true).map((m) => m.id)).toContain('music')
   })
 
-  it('stays the locked teaser without it, as before', () => {
+  it('offers installation without the engine', () => {
     expect(isIntentLocked(MUSIC, 'local', true)).toBe(true)
     expect(isIntentAvailable('music', 'local', true)).toBe(false)
-    // With teasers switched off, a locked tab is not shown at all.
-    expect(visibleIntents('local', true, false).map((m) => m.id)).not.toContain('music')
+    // Installable lanes remain visible even with teasers disabled.
+    expect(visibleIntents('local', true, false).map((m) => m.id)).toContain('music')
     expect(visibleIntents('local', true, true).map((m) => m.id)).toContain('music')
   })
 

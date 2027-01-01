@@ -1,3 +1,4 @@
+import { firstVideoFrame } from '../../../lib/video-frames'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ImageIcon, RotateCcw } from 'lucide-react'
 import { useCreateStore, type SwapFigure } from '../../../stores/createStore'
@@ -16,51 +17,6 @@ import { cn } from '../ui/cn'
 // frame with the new people ("Build first frame"), the customer checks it
 // ("Does this look right?") and confirms with Continue. Only then does Create
 // arm for the video.
-
-/** The first frame of a video as a JPEG, drawn in the WebView (<video> at the
- *  start, painted onto a canvas). At most 2048 pixels on the long side. The
- *  desktop's video is a `blob:` URL of the picked file (mediaRef.ts), same
- *  origin, so the canvas stays readable. */
-export function firstVideoFrame(url: string, maxSide = 2048): Promise<{ url: string; width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const video = document.createElement('video')
-    let done = false
-    const fail = () => reject(new Error('Could not read the first frame of your video.'))
-    const finish = (fn: () => void) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      fn()
-      video.removeAttribute('src')
-      video.load()
-    }
-    const timer = setTimeout(() => finish(fail), 15_000)
-    const draw = () => finish(() => {
-      const w = video.videoWidth, h = video.videoHeight
-      if (!w || !h) { fail(); return }
-      const scale = Math.min(1, maxSide / Math.max(w, h))
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.round(w * scale)
-      canvas.height = Math.round(h * scale)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) { fail(); return }
-      try {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-        resolve({ url: canvas.toDataURL('image/jpeg', 0.92), width: canvas.width, height: canvas.height })
-      } catch {
-        fail()
-      }
-    })
-    video.muted = true
-    video.playsInline = true
-    video.preload = 'auto'
-    video.onloadeddata = () => { if (video.currentTime === 0) draw() }
-    video.onseeked = draw
-    video.onloadedmetadata = () => { try { video.currentTime = 0 } catch { /* the first frame comes with loadeddata */ } }
-    video.onerror = () => finish(fail)
-    video.src = url
-  })
-}
 
 /** Draws the first frame as soon as a video is there and puts it in the store. */
 export function useSwapFirstFrame(): void {

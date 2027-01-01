@@ -95,7 +95,7 @@ describe('Oh My LU on macOS', () => {
 
   it('opens only the fork releases', () => {
     useUpdateStore.getState().openReleasePage()
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/LibraxisAI/lu-mlx/releases')
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/LibraxisAI/oh-my-lu/releases')
   })
 })
 

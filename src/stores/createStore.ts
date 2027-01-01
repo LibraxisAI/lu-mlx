@@ -1,3 +1,4 @@
+import { mlxSwapEditor } from '../lib/mlx-model-name'
 import { MAX_LOCAL_FRAMES } from '../lib/video-length'
 import { soundWays } from '../lib/local-speech'
 import { wanSamplingFor, type VideoSpeed } from '../lib/wan-speed'
@@ -74,8 +75,9 @@ import { isMlxImageHost, type MacUpscaleFactor } from '../api/mlx-image'
 import { QWEN21_TURBO_SAMPLING, isQwenImage21Turbo } from '../lib/render/qwen21-turbo'
 import { mlxMakesMusic } from '../lib/mac-music'
 import { MAC_EDIT_DEAD_SIDE, MAC_EDIT_SIDE_INSTEAD, imageLaneModels, mlxTakesEditImage } from '../lib/image-engines'
-import { STUDIO_MODELS } from '../lib/render/studio-contract'
-import { cloudModelsFor } from './cloudCatalogStore'
+import { STUDIO_MODELS, studioOptions } from '../lib/render/studio-contract'
+import { cloudModelById, cloudModelsFor, videoTwin } from './cloudCatalogStore'
+import { laneVideoModel } from '../lib/frame-refs'
 import { createRunModel, studioIntentOf } from '../lib/render/create-studio'
 import { DEFAULT_UPSCALE_FACTOR, normalizeUpscaleFactor, normalizeUpscaleLongSide, type UpscaleFactor } from '../lib/local-upscale'
 import { characterLoraFile, isLocalCharacter, type CharacterRef } from '../lib/character-ref'
@@ -255,7 +257,35 @@ function runModelOf(s: Parameters<typeof deriveIntent>[0] & Pick<CreateState,
  *  resolution must never travel along unseen and be booked on a model the
  *  customer did not set it for. */
 function withOwnStudioOptions(s: CreateState, patch: Partial<CreateState>): Partial<CreateState> {
-  return runModelOf(s) === runModelOf({ ...s, ...patch }) ? patch : { ...patch, cloudStudioOptions: {} }
+  const from = runModelOf(s)
+  const to = runModelOf({ ...s, ...patch })
+  if (from === to) return patch
+  return { ...patch, cloudStudioOptions: twinStudioOptions(from, to, s.cloudStudioOptions) }
+}
+
+/** The settings both endpoints of one model family have (Video and Animate,
+ *  David 22.12.2026). They travel to the twin, on screen in its settings, and
+ *  only with a value the twin's own schema takes. */
+const TWIN_STUDIO_KEYS = ['resolution', 'duration', 'aspect_ratio'] as const
+
+/** What of the studio options goes along when the run moves from one model to
+ *  another: the shared settings where the two are one family's text to video
+ *  and image to video endpoints (videoTwin), nothing otherwise. */
+function twinStudioOptions(from: string, to: string, options: Record<string, unknown>): Record<string, unknown> {
+  if (!STUDIO_MODELS[from] || !STUDIO_MODELS[to] || STUDIO_MODELS[from].kind !== 'video') return {}
+  const toModel = cloudModelById(to)
+  if (!toModel || videoTwin([toModel], from) !== to) return {}
+  const kept: Record<string, unknown> = {}
+  for (const key of TWIN_STUDIO_KEYS) {
+    if (options[key] === undefined) continue
+    try {
+      studioOptions(to, '', { [key]: options[key] }, false)
+      kept[key] = options[key]
+    } catch {
+      // The twin does not take this value (an aspect ratio its schema lacks).
+    }
+  }
+  return kept
 }
 
 /**
@@ -1346,6 +1376,24 @@ function videoModelParams(model: string, list: readonly ClassifiedModel[] | null
   }
 }
 
+/**
+ * Size and length from Video to Animate and back (David, 22.12.2026): the
+ * other tab runs the same model or its twin of the same family, so the size,
+ * the aspect and the length the user set stay. Where the local lane runs
+ * another family, that family's own values come instead. The Mac's clips have
+ * their size and length from their catalogue entry and keep that.
+ */
+function videoLaneCarry(s: CreateState, to: 'video' | 'animate'): Partial<CreateState> {
+  const from = deriveIntent(s)
+  if ((from !== 'video' && from !== 'animate') || from === to) return {}
+  if (s.backend === 'local') {
+    if (isMlxImageHost()) return {}
+    const typeOf = (name: string) => s.videoModelList.find((m) => m.name === name)?.type ?? classifyModel(name)
+    if (typeOf(laneVideoModel(s.videoModelList, s.videoModel, from)) !== typeOf(laneVideoModel(s.videoModelList, s.videoModel, to))) return {}
+  }
+  return { width: s.width, height: s.height, frames: s.frames, fps: s.fps }
+}
+
 /** The tab a video run is on, as the lanes name it. */
 function videoIntentOf(s: Pick<CreateState, 'videoSubMode' | 'cloudOp'>): string {
   return s.cloudOp === 'extend' ? 'extend' : s.videoSubMode === 'i2v' ? 'animate' : 'video'
@@ -1672,6 +1720,11 @@ export const useCreateStore = create<CreateState>()(
           removebg: false, utilityOp: null, cloudOp: null, error: null, ...back,
           ...(changed ? { cloudImageCount: 1 } : {}),
         }
+        if ((intent === 'scene' || intent === 'swap_character') && s.backend === 'local' && isMlxImageHost() && !s.comfyRunning) {
+          const pack = resolveLocalOpPick(s.localOpModel, s.motionModelList)
+          return { ...base, ...dropAll, cloudOp: intent, mode: 'video' as const, videoSubMode: 'i2v' as const,
+            ...videoModelParams(pack, s.motionModelList, 'motion') }
+        }
         switch (intent) {
           // ── 2.5.8 cloud categories. Inputs specific to each (train set,
           // audio, driving video, extend pick) live in their own slots and are
@@ -1758,10 +1811,10 @@ export const useCreateStore = create<CreateState>()(
           case 'eraser':   return { ...base, utilityOp: 'eraser' as const, mode: 'image' as const, imageSubMode: 'img2img' as const }
           case 'video':
             return { ...base, mode: 'video' as const, videoSubMode: 't2v' as const, ...dropAll,
-              ...videoModelParams(s.videoModel, s.videoModelList, 'video', s.videoSpeed) }
+              ...videoModelParams(s.videoModel, s.videoModelList, 'video', s.videoSpeed), ...videoLaneCarry(s, 'video') }
           case 'animate':
             return { ...base, mode: 'video' as const, videoSubMode: 'i2v' as const, mask: null,
-              ...videoModelParams(s.videoModel, s.videoModelList, 'animate', s.videoSpeed) }
+              ...videoModelParams(s.videoModel, s.videoModelList, 'animate', s.videoSpeed), ...videoLaneCarry(s, 'animate') }
         }
         })()
         // Leaving the image lane, its values are put aside under the model
@@ -2089,7 +2142,8 @@ export const useCreateStore = create<CreateState>()(
       setBackend: (backend) => {
         const keepsExtend = get().cloudOp === 'extend' && mlxTakesStartImage(get().videoModelList)
         const macRunsOp = (get().cloudOp === 'music' && mlxMakesMusic(get().audioModelList))
-          || (get().cloudOp === 'motion' && mlxFollowsMotion(get().videoModelList))
+          || ((get().cloudOp === 'motion' || get().cloudOp === 'scene') && mlxFollowsMotion(get().videoModelList))
+          || (get().cloudOp === 'swap_character' && mlxFollowsMotion(get().videoModelList) && mlxSwapEditor(get().imageModelList))
           || (get().cloudOp === 'lipsync' && mlxTalking(get().videoModelList).tab)
           || get().cloudOp === 'character'
           || get().cloudOp === '3d'
@@ -2101,6 +2155,10 @@ export const useCreateStore = create<CreateState>()(
           if (isMobile()) return { backend: 'cloud', ...cleared }
           if (backend !== 'local') return { backend, ...cleared }
           const patch: Partial<CreateState> = { backend, ...cleared }
+          if (mlxOnly && macRunsOp && s.backend !== backend && (s.cloudOp === 'scene' || s.cloudOp === 'swap_character')) {
+            const pack = resolveLocalOpPick(s.localOpModel, s.motionModelList)
+            Object.assign(patch, videoModelParams(pack, s.motionModelList, 'motion'))
+          }
           // Enhance keeps its tab on Windows and Linux (local ComfyUI upscale,
           // 3.0.7), and on a Mac with an upscaler or connected ComfyUI.
           // Erase always closes into Edit, and Enhance closes on an MLX-only
@@ -2114,7 +2172,7 @@ export const useCreateStore = create<CreateState>()(
           // musubi trainer) run locally, so a backend flip keeps them
           // selected; only the genuinely hosted-only ops drop.
           // LOCAL_LANE_OPS is the single source of truth for CloudOp.
-          if (s.cloudOp && !LOCAL_LANE_OPS.has(s.cloudOp)) {
+          if (s.cloudOp && !LOCAL_LANE_OPS.has(s.cloudOp) && !(mlxOnly && s.cloudOp === 'swap_character')) {
             Object.assign(patch, { cloudOp: null, error: null })
           }
           // On a Mac with no ComfyUI connected, close Edit/Animate if no MLX
@@ -2373,6 +2431,9 @@ export const useCreateStore = create<CreateState>()(
       // that no longer shows it, so it falls back to Image, the way Animate
       // falls back to Video below. A ComfyUI list is never touched.
       setImageModelList: (list) => set((s) => {
+        if (s.cloudOp === 'swap_character' && s.backend === 'local' && isMlxImageHost() && !s.comfyRunning && !mlxSwapEditor(list)) {
+          return { imageModelList: list, cloudOp: null, videoSubMode: 't2v', source: null }
+        }
         const strands = isMlxImageHost() && s.backend === 'local' && !s.cloudOp && !s.utilityOp
           && s.mode === 'image' && s.imageSubMode === 'img2img' && !s.removebg && !mlxTakesEditImage(list)
         return strands ? { imageModelList: list, imageSubMode: 'text2img' } : { imageModelList: list }
@@ -2390,7 +2451,7 @@ export const useCreateStore = create<CreateState>()(
         const extendStrands = isMlxImageHost() && s.backend === 'local' && s.cloudOp === 'extend' && !mlxTakesStartImage(list)
         if (extendStrands) return { videoModelList: list, cloudOp: null, extendSource: null, source: null, videoSubMode: 't2v' }
         // Motion Control, when the last model that follows a motion video goes.
-        const motionStrands = isMlxImageHost() && s.backend === 'local' && s.cloudOp === 'motion' && !mlxFollowsMotion(list)
+        const motionStrands = isMlxImageHost() && s.backend === 'local' && (s.cloudOp === 'motion' || (!s.comfyRunning && (s.cloudOp === 'scene' || s.cloudOp === 'swap_character'))) && !mlxFollowsMotion(list)
         if (motionStrands) return { videoModelList: list, cloudOp: null, source: null, videoSubMode: 't2v' }
         return strands ? { videoModelList: list, videoSubMode: 't2v' } : { videoModelList: list }
       }),

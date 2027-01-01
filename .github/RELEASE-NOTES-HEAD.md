@@ -12,7 +12,7 @@ keeps the two the same. Drop the macOS paragraph when the release has no
 
 **Linux:** the `.AppImage` runs on most distributions: make it executable (`chmod +x`) and start it. The `.deb` is for Ubuntu and Debian, the `.rpm` for Fedora.
 
-**macOS (Apple Silicon only, macOS 14 or newer):** the `.dmg`. Open it and drag LU to Applications. The app is signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported.
+**macOS (Apple Silicon only, macOS 14 or newer):** the `.dmg`. Open it and drag Oh my LU to Applications. The app is signed with an Apple Developer ID and notarized by Apple. Intel Macs are not supported.
 
 **Android 7.0 or newer (arm64):** the file ending in `-Android.apk`. Allow installs from your browser or file app when Android asks.
 

@@ -757,4 +757,4 @@ jobs:
       # the release lane runs the same script without it.
       - name: Verify the bundle (architecture, minimum OS, resources, Info.plist)
         shell: bash
-        run: bash scripts/verify-mac-bundle.sh --allow-stub-sidecar src-tauri/target/release/bundle/macos/LU.app
+        run: bash scripts/verify-mac-bundle.sh --allow-stub-sidecar "src-tauri/target/release/bundle/macos/Oh my LU.app"

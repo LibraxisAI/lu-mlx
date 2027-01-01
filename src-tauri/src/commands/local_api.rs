@@ -1538,10 +1538,10 @@ fn lu_doku() -> serde_json::Value {
             { "method": "POST", "path": "/v1/responses",           "note": "OpenAI Responses API. Requires `model` and `input`. Supports text, `input_image`, `input_audio`, and generative `mlx/<model>` turns. `stream: true` streams Responses events as SSE. `previous_response_id` continues an earlier response of this server." },
             { "method": "GET",  "path": "/v1/responses",           "note": "WebSocket upgrade of the Responses API. Send {\"type\":\"response.create\", ...} text frames, one turn at a time; the events come back as text frames. Same key as every other route." },
             { "method": "POST", "path": "/v1/images/generations",  "note": "OpenAI Images API on local MLX (`mlx/<model>`). Requires `prompt`; optional `model`, `size`, `aspect_ratio`, `width`, `height`, `steps`, `guidance`, `seed`, `n`, `negative_prompt`, `loras`." },
-            { "method": "POST", "path": "/v1/images/edits",        "note": "Local MLX image edit, cutout (`mlx/vision-cutout`), object erase (`mlx/lama-erase`), and upscale (`mlx/seedvr2-3b`). Requires `image` (or `images`); optional `mask`, `prompt`, `mode`, `strength`, `scale`, `lora_preset`." },
-            { "method": "GET",  "path": "/v1/images/capabilities", "note": "Local MLX image generation and editing capability manifest (`models`, `cached_models`, `edit_models`, `sizes`)." },
-            { "method": "POST", "path": "/v1/videos/generations",  "note": "Local MLX video generation (`mlx/<model>`). Requires `prompt`; optional `image` (I2V), `audio` (Talking Character a2v), `seconds`, `width`, `height`, `steps`, `seed`, `loras`." },
-            { "method": "GET",  "path": "/v1/videos/capabilities", "note": "Local MLX video capability manifest (`models`, `cached_models`, `durations`)." },
+            { "method": "POST", "path": "/v1/images/edits",        "note": "Set `intent` to `edit` and provide `prompt` plus `image` or `images` (base64) for a local MLX edit. Also supports cutout (`mlx/vision-cutout`), object erase (`mlx/lama-erase`), and upscale (`mlx/seedvr2-3b`). Requires `image` (or `images`); optional `mask`, `prompt`, `mode`, `strength`, `scale`, `lora_preset`." },
+            { "method": "GET",  "path": "/v1/images/capabilities", "note": "Local MLX image generation and editing capability manifest (`models`, `cached_models`, `edit_models`, `prompt_edit_models`, `sizes`)." },
+            { "method": "POST", "path": "/v1/videos/generations",  "note": "Local MLX video generation (`mlx/<model>`). Send `prompt` with optional `image` (I2V), `audio` (Talking Character), `seconds`, `width`, `height`, `steps`, `seed`, `loras`. Set `intent` to `animate` for a required start image, `scene` for a guided clip with optional start image, or `swap_character` for replacement of the main character with source audio. Scene and Swap require `motion_video` (base64 MP4, MOV or WebM, 32 MiB JSON limit). Swap also requires `image` (portrait) and `consent`: true. Its `edit_model` and `prompt` are optional." },
+            { "method": "GET",  "path": "/v1/videos/capabilities", "note": "Local MLX video capability manifest (`models`, `cached_models`, `durations`, `animate_models`, `scene_models`, `swap_character`, `swap_edit_models`). Scene and Swap use the same video packs." },
             { "method": "GET",  "path": "/v1/videos/artifacts/{id}", "note": "Download or delete (`DELETE`) a recently rendered local MLX video clip by id." },
             { "method": "POST", "path": "/v1/audio/speech",        "note": "OpenAI Speech / local MLX audio generation (`mlx/acestep-v15-turbo`). Requires `input` (or `prompt`); returns `audio/wav` bytes or JSON when `response_format` is `b64_json`." },
             { "method": "POST", "path": "/v1/audio/generations",   "note": "Local MLX music generation (`mlx/acestep-v15-turbo`). Requires `prompt`; optional `lyrics`, `seconds`, `seed`." },
@@ -3481,7 +3481,7 @@ mod mlx_lane_tests {
                     kind: MlxArt::Video,
                     modality: "video".into(),
                     modalities: vec!["text".into(), "image".into(), "audio".into(), "video".into()],
-                    capabilities: vec!["video_generation".into(), "responses".into()],
+                    capabilities: vec!["video_generation".into(), "motion_video".into(), "responses".into()],
                     ..MlxModell::default()
                 },
                 MlxModell {
@@ -3524,6 +3524,11 @@ mod mlx_lane_tests {
                     "height": h,
                 }))
             })
+        }
+
+        fn swap_first_frame(&self, clip: &std::path::Path) -> Result<std::path::PathBuf, String> {
+            assert!(clip.is_file());
+            Ok(clip.with_extension("first.png"))
         }
 
         fn video(&self, args: serde_json::Value) -> MlxZukunft<'_> {
@@ -4034,6 +4039,59 @@ mod mlx_lane_tests {
         assert_eq!(up.status(), 200);
         let up_v: serde_json::Value = up.json().await.unwrap();
         assert_eq!(up_v["model"], "mlx/seedvr2-3b");
+    }
+
+    #[tokio::test]
+    async fn local_create_routes_use_staged_inputs_and_require_swap_consent() {
+        use serde_json::{json, Value};
+        let mlx = FalscheMlx::neu();
+        let api = starte_mlx_api(Arc::clone(&mlx)).await;
+        let client = reqwest::Client::new();
+        let post = |path: &str, body: Value| {
+            client.post(format!("http://{api}/v1/{path}")).bearer_auth(T).json(&body).send()
+        };
+        let caps: Value = client.get(format!("http://{api}/v1/videos/capabilities"))
+            .bearer_auth(T).send().await.unwrap().json().await.unwrap();
+        assert_eq!(caps["swap_character"], true);
+        assert_eq!(caps["scene_models"], json!(["ltx-2.3-q4"]));
+        assert_eq!(caps["swap_edit_models"], json!(["qwen-image-2.1"]));
+
+        let route = "videos/generations";
+        let clip = "data:video/mp4;base64,AAAAHGZ0eXBtcDQy";
+        let mut swap = json!({"intent": "swap_character", "motion_video": clip, "image": PNG_1X1});
+        for invalid in [
+            swap.clone(),
+            json!({"intent":"animate", "prompt":"walk"}),
+            json!({"intent":"scene", "prompt":"street", "motion_video":"not a clip"}),
+            json!({"intent":"scene", "prompt":"street"}),
+        ] {
+            assert_eq!(post(route, invalid).await.unwrap().status(), 400);
+        }
+        assert!(mlx.aufrufe.lock().unwrap().is_empty());
+        let edit = json!({"intent":"edit", "image":PNG_1X1, "prompt":"a snowy day"});
+        assert_eq!(post("images/edits", edit).await.unwrap().status(), 200);
+        let animate = json!({"intent":"animate", "image":PNG_1X1, "prompt":"snow falls"});
+        assert_eq!(post(route, animate).await.unwrap().status(), 200);
+        let scene = json!({"intent":"scene", "motion_video":clip, "prompt":"winter forest"});
+        assert_eq!(post(route, scene).await.unwrap().status(), 200);
+        swap["consent"] = json!(true);
+        assert_eq!(post(route, swap).await.unwrap().status(), 200);
+
+        let calls = mlx.aufrufe.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[0].0, "bild:ImageEdit");
+        assert_eq!(calls[1].1["id"], "ltx-2-3-22b-distilled");
+        assert!(calls[1].1["init_image"].is_string());
+        assert_eq!(calls[2].1["id"], "ltx-2.3-q4");
+        assert!(calls[2].1["motion_video"].as_str().unwrap().ends_with(".mp4"));
+        assert!(calls[2].1.get("init_image").is_none());
+        assert_eq!(calls[3].0, "bild:ImageEdit");
+        assert_eq!(calls[3].1["images"].as_array().unwrap().len(), 2);
+        assert!(calls[3].1["images"][0].as_str().unwrap().ends_with(".first.png"));
+        assert_eq!(calls[4].0, "video");
+        assert_eq!(calls[4].1["preserve_source_audio"], true);
+        assert_eq!(calls[4].1["motion_video"], calls[2].1["motion_video"]);
+        assert!(calls[4].1["init_image"].is_string());
     }
 
     #[tokio::test]

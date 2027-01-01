@@ -2,13 +2,15 @@
 # Install an existing LU .app into /Applications without interrupting a live
 # session. Sourceable so the transaction can be tested inside a fixture root
 # (see scripts/test-install-built-app.sh) — those tests never touch the real
-# /Applications/LU.app.
+# /Applications/Oh my LU.app.
 #
 # WHY the idle check: replacing a running bundle on macOS can leave the old
 # Mach-O mapped and the new files half-written. The install lane refuses to
 # quit the app for you. Quit LU yourself after saving.
 
 LU_INSTALL_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/macos-app.sh
+source "$LU_INSTALL_SCRIPT_DIR/lib/macos-app.sh"
 
 lu_install_error() {
     printf 'install: %s\n' "$*" >&2
@@ -16,11 +18,11 @@ lu_install_error() {
 
 lu_install_assert_idle() {
     local pids
-    # Two names: tauri productName is LU; cargo package is locally-uncensored.
+    # Check both product names and the unchanged Cargo executable name.
     # `pgrep; pgrep` cannot be used as the if-condition — the last status would
     # hide a running LU when the second name is idle.
     pids="$(
-        { /usr/bin/pgrep -x LU || true; /usr/bin/pgrep -x locally-uncensored || true; } \
+        { /usr/bin/pgrep -x "$LU_APP_PRODUCT_NAME" || true; /usr/bin/pgrep -x LU || true; /usr/bin/pgrep -x locally-uncensored || true; } \
             | awk 'NF'
     )"
     if [[ -n "$pids" ]]; then
@@ -87,10 +89,10 @@ lu_install_receipt() {
 lu_install_built_app() (
     local source_bundle="$1" destination="$2" parent capsule had_previous=false
     parent="$(dirname "$destination")"
-    [[ "$destination" == "$parent/${LU_APP_PRODUCT_NAME:-LU}.app" && -d "$parent" && ! -L "$parent" \
+    [[ "$destination" == "$parent/${LU_APP_PRODUCT_NAME}.app" && -d "$parent" && ! -L "$parent" \
         && ! -L "$destination" && ! -L "$source_bundle" && -d "$source_bundle" \
         && "$source_bundle" != "$destination" ]] || {
-        lu_install_error "source/destination must be distinct physical app directories named ${LU_APP_PRODUCT_NAME:-LU}.app"
+        lu_install_error "source/destination must be distinct physical app directories named ${LU_APP_PRODUCT_NAME}.app"
         return 1
     }
     [[ ! -e "$destination" || -d "$destination" ]] || {
@@ -110,18 +112,18 @@ lu_install_built_app() (
     fi
     capsule="$(/usr/bin/mktemp -d "$parent/.lu-install.XXXXXX")" || return 1
     printf 'install_transaction: %s\n' "$capsule"
-    lu_install_copy "$source_bundle" "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
-    lu_install_verify "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
-    lu_install_compare "$source_bundle" "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
+    lu_install_copy "$source_bundle" "$capsule/${LU_APP_PRODUCT_NAME}.app" || return 1
+    lu_install_verify "$capsule/${LU_APP_PRODUCT_NAME}.app" || return 1
+    lu_install_compare "$source_bundle" "$capsule/${LU_APP_PRODUCT_NAME}.app" || return 1
     lu_install_assert_idle || return 1
     if [[ -e "$destination" ]]; then
         /bin/mkdir "$capsule/previous" || return 1
-        /bin/mv "$destination" "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" || return 1
+        /bin/mv "$destination" "$capsule/previous/${LU_APP_PRODUCT_NAME}.app" || return 1
         had_previous=true
     fi
-    if ! /bin/mv "$capsule/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination"; then
+    if ! /bin/mv "$capsule/${LU_APP_PRODUCT_NAME}.app" "$destination"; then
         if [[ "$had_previous" == true ]]; then
-            /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination" || return 1
+            /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME}.app" "$destination" || return 1
         fi
         return 1
     fi
@@ -129,16 +131,16 @@ lu_install_built_app() (
         || ! lu_install_compare "$source_bundle" "$destination"; then
         lu_install_error "installed verification failed; candidate and previous bundle retained at $capsule"
         if lu_install_assert_idle; then
-            /bin/mv "$destination" "$capsule/Failed-LU.app" || return 1
+            /bin/mv "$destination" "$capsule/Failed-${LU_APP_PRODUCT_NAME}.app" || return 1
             if [[ "$had_previous" == true ]]; then
-                /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME:-LU}.app" "$destination" || return 1
+                /bin/mv "$capsule/previous/${LU_APP_PRODUCT_NAME}.app" "$destination" || return 1
             fi
         fi
         return 1
     fi
     lu_install_receipt "$destination" || return 1
     if [[ "$had_previous" == true ]]; then
-        printf 'previous_bundle: %s/previous/%s.app\n' "$capsule" "${LU_APP_PRODUCT_NAME:-LU}"
+        printf 'previous_bundle: %s/previous/%s.app\n' "$capsule" "${LU_APP_PRODUCT_NAME}"
     else
         /bin/rmdir "$capsule" || return 1
     fi
@@ -147,8 +149,6 @@ lu_install_built_app() (
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     set -euo pipefail
-    # shellcheck source=scripts/lib/macos-app.sh
-    source "$LU_INSTALL_SCRIPT_DIR/lib/macos-app.sh"
     macos_require_macos
     if [[ "${1:-}" == --check-idle && $# == 1 ]]; then
         lu_install_assert_idle

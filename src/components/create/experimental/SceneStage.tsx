@@ -6,14 +6,20 @@
 // from the prompt on the frame taken from the clip, so the layout stays. An
 // own frame takes the place of the taken one; its X brings the taken one back.
 //
-// Local mode never runs the cloud frame step: the field offers the upload
-// only and says that generating a frame is a cloud step. No silent switch.
+// A Mac with an editor installed can restyle the first frame locally.
+// The result is a picture in the app, just like a user-provided first frame.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Film, ImagePlus, Wand2, X } from 'lucide-react'
-import { useCreateStore } from '../../../stores/createStore'
+import { imageModelParams, useCreateStore } from '../../../stores/createStore'
+import { generateMlxImageDataUrl, isMlxImageHost, mlxModelIdFor } from '../../../api/mlx-image'
+import { mlxVideoMaxFrames, stageStartImage } from '../../../api/mlx-video'
+import { qwenEditResolution } from '../../../api/dynamic-workflow'
+import { editCanvas, macEditCanvas, macEditSide } from '../../../lib/image-engines'
+import { blobFromUrl } from '../../../lib/render/data-url'
+import { checkPromptSafety, SAFETY_BLOCK_MESSAGE } from '../../../lib/render/safety'
 import {
-  SCENE_MAX_SECONDS, sceneFormatProblem, sceneLengthProblem, sceneLocalTrimNote, sceneReadsFrame, sceneSizeProblem,
+  SCENE_MAX_SECONDS, sceneFramePrompt, sceneFormatProblem, sceneLengthProblem, sceneLocalTrimNote, sceneReadsFrame, sceneSizeProblem,
 } from '../../../lib/render/scene'
 import { createRunModel } from '../../../lib/render/create-studio'
 import { modelLabel } from '../../../lib/render/preset-models'
@@ -68,6 +74,9 @@ function OwnFrame({ videoUrl, first, model }: {
   useEffect(() => () => abort.current?.abort(), [])
 
   const cloud = backend === 'cloud'
+  const localMac = useCreateStore((s) => !s.comfyRunning && s.backend === 'local' && isMlxImageHost())
+  const editor = useCreateStore((s) => s.imageModelList.find((m) => m.name === s.imageModel && (m.editImages ?? 0) > 0)
+    ?? s.imageModelList.find((m) => (m.editImages ?? 0) > 0))
   const credits = cloud ? sceneFramePrice(first) : null
   const noPrompt = !prompt.trim()
   const locked = busy || isGenerating
@@ -83,13 +92,31 @@ function OwnFrame({ videoUrl, first, model }: {
   }
 
   const generate = async () => {
-    if (!cloud || !first || noPrompt || locked) return
+    if ((!cloud && !(localMac && editor)) || !first || noPrompt || locked) return
+    if (!cloud && checkPromptSafety(prompt).blocked) { setError(SAFETY_BLOCK_MESSAGE); return }
     setBusy(true)
     setScene({ frameBusy: true })
     setError(null)
     const ac = new AbortController()
     abort.current = ac
     try {
+      if (!cloud) {
+        if (!editor) return
+        setStep('Editing the first frame on this Mac…')
+        const image = await stageStartImage(await blobFromUrl(first.url))
+        ac.signal.throwIfAborted()
+        const budget = Math.min(1024, qwenEditResolution(first.width, first.height))
+        const sampling = imageModelParams({ imageModel: editor.name, imageModelType: editor.type })
+        const result = await generateMlxImageDataUrl({
+          model: mlxModelIdFor(editor.name), prompt: sceneFramePrompt(prompt),
+          images: [image], resolution: macEditSide(budget), ...macEditCanvas(editCanvas(budget, first)),
+          steps: sampling.steps, guidance: sampling.cfgScale,
+        }, { signal: ac.signal })
+        if (!ac.signal.aborted && useCreateStore.getState().videoInput?.url === videoUrl) {
+          setScene({ frame: { kind: 'upload', url: result.dataUrl, width: result.width, height: result.height, videoUrl } })
+        }
+        return
+      }
       const job = await runSceneFrame(
         { first, look: prompt, credits },
         { uploadInput: (file, role) => uploadInput(file, role), submitCloudJob, pollJob, cancelJob, signal: ac.signal, onStep: setStep },
@@ -100,6 +127,10 @@ function OwnFrame({ videoUrl, first, model }: {
         setError(failedJobText(job))
       }
     } catch (err) {
+      if (!cloud) {
+        if (!ac.signal.aborted) setError(err instanceof Error ? err.message : String(err))
+        return
+      }
       const failure = describeSubmitError(err, signalCreditsExhausted)
       if (failure.text && failure.text !== 'Canceled.') setError(failure.text)
     } finally {
@@ -107,7 +138,7 @@ function OwnFrame({ videoUrl, first, model }: {
       setBusy(false)
       setScene({ frameBusy: false })
       setStep('')
-      void refreshQuota()
+      if (cloud) void refreshQuota()
     }
   }
 
@@ -135,7 +166,7 @@ function OwnFrame({ videoUrl, first, model }: {
             className="t-control inline-flex min-h-[32px] items-center gap-1.5 text-gray-300 hover:text-white disabled:opacity-40" data-scene-own-upload>
             <ImagePlus size={14} /> Drop an image or click
           </button>
-          {cloud && (
+          {(cloud || (localMac && editor)) && (
             <>
               <span className="h-4 w-px bg-white/10" aria-hidden />
               <button type="button" disabled={!first || noPrompt || locked} onClick={() => void generate()}
@@ -153,9 +184,9 @@ function OwnFrame({ videoUrl, first, model }: {
             Goes with your scene.
             <button type="button" onClick={() => setScene({ frame: null })} className="underline underline-offset-[5px] hover:text-gray-200" data-scene-own-remove>Remove</button>
           </p>
-        : <p className="t-body text-gray-500" data-scene-own-hint>{cloud ? 'Add your scene to generate one.' : 'Optional. Your PC starts the clip from it.'}</p>)}
-      {!busy && videoUrl && cloud && noPrompt && <p className="t-body text-gray-500" data-scene-own-hint>Write a prompt to generate.</p>}
-      {!cloud && videoUrl && !own && <p className="t-body text-gray-500" data-scene-own-hint>Generating a first frame runs on LU Cloud. Switch to Cloud for it.</p>}
+        : <p className="t-body text-gray-500" data-scene-own-hint>{cloud || (localMac && editor) ? 'Add your scene to generate one.' : localMac ? 'Optional. Your Mac starts the clip from it.' : 'Optional. Your PC starts the clip from it.'}</p>)}
+      {!busy && videoUrl && (cloud || (localMac && editor)) && noPrompt && <p className="t-body text-gray-500" data-scene-own-hint>Write a prompt to generate.</p>}
+      {!cloud && videoUrl && !own && <p className="t-body text-gray-500" data-scene-own-hint>{localMac ? 'Upload an optional first frame, or leave it empty to use the scene video alone.' : 'Generating a first frame runs on LU Cloud. Switch to Cloud for it.'}</p>}
       {own && model && cloud && !sceneReadsFrame(model) && <p className="t-body text-gray-500">{modelLabel(model)} reads no first frame.</p>}
       {error && <p className="t-body text-red-300" role="alert">{error}</p>}
     </div>
@@ -181,11 +212,18 @@ export function SceneStage() {
   const frame = sceneFrameFor(scene, url)
   const ratio = clip ? `${clip.width} / ${clip.height}` : first ? `${first.width} / ${first.height}` : undefined
   const cloud = backend === 'cloud'
+  const macPack = useCreateStore((s) => {
+    if (s.backend !== 'local' || s.comfyRunning) return undefined
+    const models = s.motionModelList.filter((m) => m.mlxVideo?.motion)
+    return (models.find((m) => m.name === s.localOpModel) ?? models[0])?.mlxVideo
+  })
+  const limit = macPack ? mlxVideoMaxFrames(macPack.frameStep) / macPack.fps : null
   const model = cloud ? createRunModel('scene', { image: '', video: '', op: cloudOpModel }) : null
   const problem = readError
     ?? (clip ? sceneLengthProblem(clip.seconds) : null)
     ?? (videoInput && model ? sceneFormatProblem(model, videoInput.name) ?? sceneSizeProblem(model, videoInput.blob.size) : null)
   const note = problem ? null
+    : limit ? (clip && clip.seconds > limit ? `Your Mac renders the first ${limit.toFixed(1)} seconds of this clip.` : null)
     : !cloud ? sceneLocalTrimNote(clip?.seconds)
       : clip && clip.seconds > SCENE_MAX_SECONDS + 0.05 ? `Longer than ${SCENE_MAX_SECONDS} s: the first ${SCENE_MAX_SECONDS} s are used.` : null
 
@@ -222,7 +260,7 @@ export function SceneStage() {
             <Film className="text-lu-accent drop-shadow-[0_0_7px_var(--color-lu-accent-ring)]" size={30} strokeWidth={ICON_STROKE_MARK} />
             <div className="text-center">
               <div className="t-title text-gray-300">Replace any scene with its camera move.</div>
-              <div className="t-body text-gray-500">Drop a video or click · MP4, MOV, WebM · 2 to 10 s</div>
+              <div className="t-body text-gray-500">Drop a video or click · MP4, MOV, WebM · 2 to {limit ? limit.toFixed(1) : 10} s</div>
             </div>
             {input}
           </div>

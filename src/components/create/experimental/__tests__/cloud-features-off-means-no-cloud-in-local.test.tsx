@@ -20,6 +20,9 @@ const mlx = vi.hoisted(() => ({ host: false }))
 vi.mock('../../../../api/mlx-image', () => ({ isMlxImageHost: () => mlx.host }))
 vi.mock('../../../../lib/hardware', () => ({ getMaxVramGb: () => Promise.resolve(12) }))
 
+import { HubActionRow } from '../hub/HubActionRow'
+import { usePageMemoryStore } from '../../../../stores/pageMemoryStore'
+import { useModelStore } from '../../../../stores/modelStore'
 import { IntentBar } from '../IntentBar'
 import { INTENTS, isIntentLocked, visibleIntents } from '../intents'
 import { CloudTeaserModal } from '../../../cloud/CloudTeaserModal'
@@ -34,7 +37,7 @@ const cloudTagged = () => screen.getAllByRole('radio').filter((b) => /runs on LU
 
 beforeEach(() => {
   mlx.host = false
-  useCreateStore.setState({ backend: 'local' })
+  useCreateStore.setState({ backend: 'local', comfyRunning: false })
   useUIStore.setState({ cloudTeaser: null, cloudHiddenNotice: false })
   setFeatures(true)
 })
@@ -56,7 +59,7 @@ describe('the rule', () => {
   })
 
   it('off on a Mac: only what the Mac runs itself', () => {
-    expect(visibleIntents('local', true, false).map((m) => m.id)).toEqual(['image', 'removebg', 'eraser', 'video', 'character', 'sound', '3d'])
+    expect(visibleIntents('local', true, false).map((m) => m.id)).toEqual(['image', 'edit', 'removebg', 'upscale', 'eraser', 'video', 'animate', 'scene', 'character', 'lipsync', 'music', 'sound', 'extend', 'motion', 'swap_character', '3d'])
   })
 
   it('cloud mode shows everything, whatever the switch says', () => {
@@ -96,12 +99,14 @@ describe('the bar', () => {
   })
 
   it('the switch acts on the bar that is on screen', () => {
-    // A Mac without a music engine: Music is a cloud teaser there.
+    // A Mac without a music engine: Music and Scene stay installable.
     mlx.host = true
     render(<IntentBar />)
     expect(pills()).toContain('Music')
+    expect(cloudTagged()).toEqual([])
     act(() => setFeatures(false))
-    expect(pills()).not.toContain('Music')
+    expect(cloudTagged()).toEqual([])
+    expect(pills()).toContain('Music')
     act(() => setFeatures(true))
     expect(pills()).toContain('Music')
   })
@@ -110,7 +115,7 @@ describe('the bar', () => {
 describe('the link on the Cloud sheet is answered', () => {
   const clickLink = async () => {
     mlx.host = true
-    useUIStore.getState().setCloudTeaser({ surface: 'intent', intent: 'music' })
+    useUIStore.getState().setCloudTeaser({ surface: 'create-model', kind: 'video', modelId: 'hosted' })
     await act(async () => { render(<><CloudHiddenNotice /><IntentBar /><CloudTeaserModal /></>) })
     fireEvent.click(screen.getByText("Don't show Cloud features in Local mode"))
   }
@@ -120,7 +125,8 @@ describe('the link on the Cloud sheet is answered', () => {
     await clickLink()
     expect(CLOUD_HIDDEN_NOTICE).toBe('Cloud features are hidden. Turn them back on in Settings, General.')
     expect(screen.getByRole('status').textContent).toContain(CLOUD_HIDDEN_NOTICE)
-    expect(pills()).not.toContain('Music')
+    expect(pills()).toContain('Music')
+    expect(cloudTagged()).toEqual([])
   })
 
   it('closing the sheet any other way says nothing', async () => {
@@ -149,5 +155,38 @@ describe('the link on the Cloud sheet is answered', () => {
     act(() => setFeatures(true))
     expect(screen.queryByText(CLOUD_HIDDEN_NOTICE)).toBeNull()
     expect(useUIStore.getState().cloudHiddenNotice).toBe(false)
+  })
+})
+
+
+describe('local installation on a Mac without ComfyUI', () => {
+  it.each([
+    ['Edit / Image to Image', 'editing', 'image'],
+    ['Animate Image', 'start image', 'video'],
+    ['Scene to Video', 'LTX-2.3', 'video'],
+    ['Swap Character', 'two images', 'video'],
+    ['Enhance Image', 'SeedVR2', 'image'],
+    ['Music', 'ACE-Step', 'music'],
+    ['Extend Video', 'start image', 'video'],
+    ['Motion Control', 'LTX-2.3', 'video'],
+    ['Talking Character', 'talking', 'video'],
+  ])('opens %s without checkout and routes to Models', (label, requirement, rail) => {
+    mlx.host = true
+    setFeatures(false)
+    useCreateStore.setState({ comfyRunning: false, mlxUpscale: false, audioModelList: [], videoModelList: [] })
+    usePageMemoryStore.setState({ modelsExtraRail: 'lora', modelsTab: 'installed', modelsSearch: 'old' })
+    render(<><IntentBar /><HubActionRow /><CloudTeaserModal /></>)
+    fireEvent.click(screen.getByRole('radio', { name: label + ', install locally' }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.textContent).toContain(requirement)
+    expect(dialog.textContent).not.toMatch(/LU Cloud|\$|subscription|credits/i)
+    expect(screen.queryByTestId('buy-sub')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    expect(useUIStore.getState().currentView).toBe('models')
+    expect(usePageMemoryStore.getState()).toMatchObject({
+      modelsTab: 'discover', modelsExtraRail: rail === 'music' ? 'music' : null, modelsSearch: '',
+    })
+    if (rail !== 'music') expect(useModelStore.getState().categoryFilter).toBe(rail)
+    expect(useUIStore.getState().cloudTeaser).toBeNull()
   })
 })

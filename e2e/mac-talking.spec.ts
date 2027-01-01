@@ -53,10 +53,10 @@ async function bootLocalCreate(page: Page, opts: TauriMockOptions) {
   await page.getByRole('button', { name: /^Create$/ }).click()
 }
 
-test('mac local: without LTX-2.3 4-bit Talking Character stays the cloud teaser', async ({ page }) => {
+test('mac local: without LTX-2.3 4-bit Talking Character offers the install', async ({ page }) => {
   await bootLocalCreate(page, { ...MAC_OPTS, mlx: { installedVideos: ['wan21-t2v-1.3b'] } })
   await openCharacterWhat(page)
-  await expect(page.getByRole('radio', { name: 'Talking Character, runs on LU Cloud' })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('radio', { name: 'Talking Character, install locally' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('radio', { name: 'Talking Character', exact: true })).toHaveCount(0)
 })
 

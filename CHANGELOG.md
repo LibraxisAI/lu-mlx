@@ -2,7 +2,15 @@
 
 All notable changes to Locally Uncensored are documented here.
 
-## [3.1.8] - unreleased
+## [3.1.9] - 2026-12-31
+
+- The macOS bundle is now **Oh my LU.app**. The bundle identifier, data directory and existing settings stay the same.
+- Create offers local installation for missing Mac models. Scene, Swap, Edit and Animate also work through the local API. Local Swap requires consent and one subject visible in the first frame.
+- Video and Animate keep compatible model selections. The preview stays aligned with the prompt when the gallery opens.
+- Agent file access excludes Nano and Nault wallet data.
+- The optional cloud catalogue remains unchanged with seventeen video models and eight image models in its open selection.
+
+## [3.1.8] - 2026-12-15
 
 On the computer this is the first release after 3.1.6: 3.1.7 came out only as
 a phone package. 3.1.8 brings everything listed under 3.1.7 below to Windows,

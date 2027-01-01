@@ -1,3 +1,4 @@
+import { macLocalLane } from './macLocalLanes'
 import { soundWays } from '../../../lib/local-speech'
 import {
   Image as ImageIcon, Wand2, Scissors, Video, Film, Maximize2, Eraser,
@@ -128,8 +129,7 @@ export const INTENTS: IntentMeta[] = [
     // timing come from the video, the look from the prompt. Its inputs are
     // its own (SceneStage, SceneControls). Local on Windows and Linux: Wan
     // 2.1 VACE over a depth video of the scene (lib/render/scene.ts), from
-    // the VACE file Motion Control installs; a Mac has no such lane and shows
-    // the locked cloud pill.
+    // the VACE file Motion Control installs. MLX uses LTX-2.3 Union Control.
     id: 'scene', label: SCENE_NAME, short: 'Scene', icon: Clapperboard,
     placeholder: 'Describe the new look…',
     needsSource: false, needsPrompt: true, allowsMask: false, isVideo: true,
@@ -221,7 +221,7 @@ export const INTENTS: IntentMeta[] = [
     // of the customer's photos. Cloud: Studio models (lib/render/swap.ts).
     // The local lane (lib/create/swap-local.ts) stays off in 3.1.3: its real
     // runs on Wan 2.2 Animate came back with black mask bands and wrong
-    // colours, so Swap is a cloud action on every computer for now.
+    // colours. MLX instead edits the first frame and uses LTX-2.3 Union Control.
     id: 'swap_character', label: 'Swap Character', short: 'Swap', icon: Replace,
     placeholder: '',
     needsSource: false, needsPrompt: false, allowsMask: false, isVideo: true,
@@ -280,7 +280,7 @@ export function intentTakesOptionalPrompt(intent: CreateIntent, backend: CreateB
  * Text-to-image and text-to-video always run. Remove Background runs on Vision
  * in macOS. Character Studio runs "Use character" via mflux LoRA and trains via
  * musubi/mflux. 3D runs via TripoSR. Edit / Animate / Extend / Enhance /
- * Music / Motion / Talking run natively when their MLX/second-engine model is
+ * Music / Motion / Talking / Scene / Swap run natively when their MLX/second-engine model is
  * installed. Everything else stays locked as a cloud teaser until the user's
  * own ComfyUI answers (connect-only).
  */
@@ -308,9 +308,10 @@ export function intentNeedsComfyGraph(id: CreateIntent): boolean {
     || id === 'animate' || id === 'extend' || id === 'lipsync' || id === 'music' || id === 'motion'
 }
 
-function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxUpscale: boolean, mlxMusic: boolean, mlxMotion: boolean, mlxTalk: boolean): boolean {
+function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxUpscale: boolean, mlxMusic: boolean, mlxMotion: boolean, mlxTalk: boolean, mlxSwapEdit = mlxEdit): boolean {
   return MLX_LOCAL_INTENTS.has(id) || ((id === 'animate' || id === 'extend') && mlxAnimate) || (id === 'edit' && mlxEdit)
-    || (id === 'upscale' && mlxUpscale) || (id === 'music' && mlxMusic) || (id === 'motion' && mlxMotion) || (id === 'lipsync' && mlxTalk)
+    || (id === 'upscale' && mlxUpscale) || (id === 'music' && mlxMusic) || ((id === 'motion' || id === 'scene') && mlxMotion)
+    || (id === 'swap_character' && mlxMotion && mlxSwapEdit) || (id === 'lipsync' && mlxTalk)
 }
 
 /**
@@ -321,12 +322,8 @@ function runsOnMlx(id: CreateIntent, mlxAnimate: boolean, mlxEdit: boolean, mlxU
  * ComfyUI connected where `mlxHost` is false) shows everything but Erase,
  * which local mode does not have at all (3.1.3): an object goes through a
  * mask in Edit. The other hosted-only tools render as locked cloud teasers
- * rather than disappearing. Local on an MLX Mac hides the intents that have
- * neither a local MLX path nor a hosted teaser sheet (edit while no installed
- * model takes an image, and animate while none starts from one): they need a
- * ComfyUI node or a model that is not there, so leaving them selectable is a
- * dead affordance that either errors on submit or, worse and the MLX case,
- * silently drops the source and returns an unrelated fresh image.
+ * rather than disappearing. Installable Mac tools stay visible and locked
+ * until their model can handle the input.
  *
  * `cloudFeatures` is the setting "Show Cloud features in Local mode". Off, the
  * local bar carries no cloud teaser at all: a tool that cannot run on this
@@ -342,21 +339,15 @@ export function visibleIntents(backend: CreateBackend, mlxHost: boolean, cloudFe
   // Erase runs locally via LaMa on macOS/MLX; elsewhere it has no local lane.
   // A Sound tab with nothing in it is no tab (lib/local-speech soundWays).
   const local = (macHost || mlxHost ? INTENTS : INTENTS.filter((m) => m.id !== 'eraser')).filter((m) => m.id !== 'sound' || soundWays(mlxHost).length > 0)
-  const shown = mlxHost ? local.filter((m) => runsOnMlx(m.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk) || m.cloudOnly === true) : local
-  return cloudFeatures ? shown : shown.filter((m) => !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
+  const shown = mlxHost ? local.filter((m) => macLocalLane(m.id, mlxHost) || runsOnMlx(m.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk) || m.cloudOnly === true) : local
+  return cloudFeatures ? shown : shown.filter((m) => macLocalLane(m.id, mlxHost) || !isIntentLocked(m, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost))
 }
 
-/**
- * Whether an intent renders as a locked cloud teaser instead of a selectable
- * local tab. Cloud never locks. On local ComfyUI hosts only the genuinely
- * hosted-only tools lock (the 2.5.8 lanes with hasLocalLane are real local
- * tabs). On an MLX Mac every non-MLX intent that survives visibleIntents locks
- * — those lanes' "local" implementation is a ComfyUI graph this host does not
- * have, so the honest state is the cloud teaser, not a working-looking pill.
- */
-export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): boolean {
+/** Locked means a click cannot start this lane yet. On an MLX-only Mac
+ *  a missing local model opens installation. Hosted-only tools open Cloud. */
+export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false, mlxSwapEdit = mlxEdit): boolean {
   if (backend === 'cloud') return false
-  if (mlxHost) return !runsOnMlx(meta.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk)
+  if (mlxHost) return !runsOnMlx(meta.id, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, mlxSwapEdit)
   if (meta.localLaneMacOnly) return !macHost && meta.cloudOnly === true
   return meta.cloudOnly === true && !meta.hasLocalLane
 }
@@ -367,10 +358,10 @@ export function isIntentLocked(meta: IntentMeta, backend: CreateBackend, mlxHost
  * result actions that FORCE-switch to an intent — "Edit with mask" on a
  * finished image used to set 'edit' even where that lane cannot run.
  */
-export function isIntentAvailable(id: CreateIntent, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false): boolean {
+export function isIntentAvailable(id: CreateIntent, backend: CreateBackend, mlxHost: boolean, mlxAnimate = false, mlxEdit = false, mlxUpscale = false, mlxMusic = false, mlxMotion = false, mlxTalk = false, macHost = false, mlxSwapEdit = mlxEdit): boolean {
   const meta = INTENT_MAP[id]
   return visibleIntents(backend, mlxHost, true, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost).includes(meta)
-    && !isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost)
+    && !isIntentLocked(meta, backend, mlxHost, mlxAnimate, mlxEdit, mlxUpscale, mlxMusic, mlxMotion, mlxTalk, macHost, mlxSwapEdit)
 }
 
 /**

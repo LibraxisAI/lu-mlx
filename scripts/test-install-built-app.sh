@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Hermetic install-transaction tests: never inspect/stop a real LU process or
-# touch /Applications/LU.app.
+# touch /Applications/Oh my LU.app.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/install-built-app.sh
@@ -40,15 +40,15 @@ setup_case() {
     case_root="$fixture/$1"
     mkdir -p "$case_root/apps"
     write_fake_app "$case_root/source.app"
-    write_fake_app "$case_root/apps/LU.app"
-    printf old > "$case_root/apps/LU.app/Contents/MacOS/LU"
+    write_fake_app "$case_root/apps/Oh my LU.app"
+    printf old > "$case_root/apps/Oh my LU.app/Contents/MacOS/LU"
     printf new > "$case_root/source.app/Contents/MacOS/LU"
     idle_calls=0
     busy_call=0
 }
-assert_old() { [[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == old ]]; }
+assert_old() { [[ "$(cat "$case_root/apps/Oh my LU.app/Contents/MacOS/LU")" == old ]]; }
 reject_install() {
-    if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    if lu_install_built_app "$case_root/source.app" "$case_root/apps/Oh my LU.app"; then
         printf 'FAIL: unsafe installation unexpectedly succeeded\n' >&2
         exit 1
     fi
@@ -72,7 +72,7 @@ reject_install
 
 setup_case upstream_bundle_at_destination
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.purpledoubled.locally-uncensored' \
-    "$case_root/apps/LU.app/Contents/Info.plist"
+    "$case_root/apps/Oh my LU.app/Contents/Info.plist"
 reject_install
 
 setup_case copy_failure
@@ -86,10 +86,17 @@ reject_install
 lu_install_verify_signature() { [[ -f "$1/trusted" ]]; }
 
 setup_case successful_swap
-lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"
-[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == new ]]
+# Even a legacy bundle with the same identifier must stay in place.
+write_fake_app "$case_root/apps/LU.app"
+if lu_install_built_app "$case_root/source.app" "$case_root/apps/LU.app"; then
+    printf 'FAIL: installed over the previous app name\n' >&2
+    exit 1
+fi
+lu_install_built_app "$case_root/source.app" "$case_root/apps/Oh my LU.app"
+[[ "$(cat "$case_root/apps/Oh my LU.app/Contents/MacOS/LU")" == new ]]
 [[ ! -e "$case_root/apps/.lu-install-lock" ]]
-backup="$(find "$case_root/apps" -path '*/previous/LU.app/Contents/MacOS/LU')"
+backup="$(find "$case_root/apps" -path '*/previous/Oh my LU.app/Contents/MacOS/LU')"
 [[ "$(cat "$backup")" == old ]]
+[[ "$(cat "$case_root/apps/LU.app/Contents/MacOS/LU")" == payload ]]
 
 printf 'install-built-app tests passed\n'

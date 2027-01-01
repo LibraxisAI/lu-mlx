@@ -1,11 +1,12 @@
 // Which local model a run will really use, read once for the picker and for
 // the waiting area, so the two cannot disagree about the model on the card.
 import { useCreateStore } from '../../../stores/createStore'
-import { resolveLocalOpPick, sceneLaneModels, videoLaneModels, type ClassifiedModel } from '../../../api/comfyui'
+import { resolveLocalOpPick, videoLaneModels, type ClassifiedModel } from '../../../api/comfyui'
 import { imageLaneModels } from '../../../lib/image-engines'
 import { isMlxImageHost } from '../../../api/mlx-image'
 import { mlxTalkingEntry } from '../../../api/mlx-video'
-import { swapLocalModels } from '../../../lib/create/swap-local'
+import { localControlModels } from '../../../lib/create/local-control'
+import { laneVideoModel } from '../../../lib/frame-refs'
 
 export interface LocalPick {
   isVideo: boolean
@@ -40,10 +41,7 @@ export function useLocalPick(): LocalPick {
     : macTalking ? videoModelList.filter((m) => m.mlxVideo?.talking)
     : intent === 'lipsync' ? lipsyncModelList
     : intent === 'motion' ? motionModelList
-    // Swap on this computer (3.1.3): the Animate models of the motion list.
-    : intent === 'swap_character' ? swapLocalModels(motionModelList)
-    // Scene to Video runs the full Wan 2.1 VACE files of the same folder.
-    : intent === 'scene' ? sceneLaneModels(motionModelList)
+    : intent === 'swap_character' || intent === 'scene' ? localControlModels(intent, motionModelList)
     : null
 
   // Mirror the cloud picker's op-gating (2026-07-17: "only offer models
@@ -62,6 +60,7 @@ export function useLocalPick(): LocalPick {
     ? (mlxTalkingEntry(list, stored)?.name ?? '')
     : laneList
     ? resolveLocalOpPick(stored, list)
+    : isVideo ? laneVideoModel(rawList, stored, intent)
     : list.some((m) => m.name === stored) ? stored : (list[0]?.name ?? stored)
 
   return { isVideo, laneList, list, value }

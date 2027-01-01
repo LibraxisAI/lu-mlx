@@ -42,16 +42,15 @@ describe('der Mac strandet nicht auf einem Werkzeug, das er lokal nicht hat', ()
     useCreateStore.setState({ comfyRunning: false })
   })
 
-  it('zwei Werkzeuge sind lokal auf dem Mac wirklich versteckt', () => {
-    // Ohne diesen Fall koennte der Rest gruen sein, weil gar nichts versteckt
-    // ist. Genau das waere die stille Fassung des Fehlers. Remove Background
-    // (Vision) und Erase (LaMa) laufen lokal auf dem Mac.
-    const alle = new Set(visibleIntents('cloud', true, true).map((m) => m.id))
-    const fehlend = [...alle].filter((id) => !sichtbar().has(id))
-    expect(fehlend.sort()).toEqual(['animate', 'edit'])
+  it('keeps Edit and Animate discoverable even before local models are installed', () => {
+    const local = sichtbar()
+    expect(local.has('edit')).toBe(true)
+    expect(local.has('animate')).toBe(true)
+    const cloud = visibleIntents('cloud', true, true)
+    expect(cloud.filter(({ id }) => !local.has(id))).toEqual([])
   })
 
-  it('keins davon ueberlebt den Wechsel auf lokal', () => {
+  it('selects a visible tool when switching to local', () => {
     for (const versteckt of ['edit', 'removebg', 'animate'] as CreateIntent[]) {
       useCreateStore.setState({ backend: 'cloud' })
       useCreateStore.getState().setIntent(versteckt)

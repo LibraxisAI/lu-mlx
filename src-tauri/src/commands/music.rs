@@ -179,7 +179,21 @@ fn root() -> PathBuf {
 }
 
 fn venv_dir(root: &Path) -> PathBuf {
-    root.join("venv")
+    let own = root.join("venv");
+    #[cfg(target_os = "macos")]
+    if root == self::root() {
+        return crate::os_paths::engine_venv(own, engine_ready_at);
+    }
+    own
+}
+
+fn own_engine_ready(root: &Path) -> bool {
+    let own = root.join("venv");
+    #[cfg(target_os = "macos")]
+    if own.is_symlink() {
+        return false;
+    }
+    engine_ready_at(&own)
 }
 
 fn venv_python(venv: &Path) -> PathBuf {
@@ -453,7 +467,7 @@ fn bytes_to_fetch(root: &Path) -> u64 {
         // What a stopped attempt fetched is not needed a second time.
         WEIGHTS_BYTES.saturating_sub(crate::install_state::dir_size(&dir))
     };
-    weights + if engine_ready_at(&venv_dir(root)) { 0 } else { ENGINE_INSTALL_BYTES }
+    weights + if own_engine_ready(root) { 0 } else { ENGINE_INSTALL_BYTES }
 }
 
 fn install_weights(slot: &InstallSlot, python: &str, root: &Path) -> Result<(), String> {
@@ -563,7 +577,7 @@ pub fn music_install(state: &AppState, _args: &Value) -> CmdResult {
     }
     // Before a byte is fetched: a download that dies hours in with a full
     // disk leaves the Mac unusable and nothing to resume from.
-    let note = if engine_ready_at(&venv_dir(&root)) { "" } else { "incl. the one-time music engine" };
+    let note = if own_engine_ready(&root) { "" } else { "incl. the one-time music engine" };
     // The drive the weights go to: with a models root that is another one.
     crate::commands::system::ensure_free_space(&checkpoints_dir(&root), MODEL_NAME, bytes_to_fetch(&root), note)
         .map_err(bad_request)?;
@@ -575,7 +589,10 @@ pub fn music_install(state: &AppState, _args: &Value) -> CmdResult {
         return Ok(json!({ "ok": true, "status": "installing" }));
     }
     crate::install_state::spawn_install(slot, move |slot| {
-        let python = ensure_engine_at(slot, None, &venv_dir(&root))?;
+        let own = root.join("venv");
+        #[cfg(target_os = "macos")]
+        crate::os_paths::prepare_engine_install(&own)?;
+        let python = ensure_engine_at(slot, None, &own)?;
         install_weights(slot, &python, &root)?;
         if !installed_at(&root) {
             return Err("The download finished, but the model is not complete on disk. Start it again.".to_string());
@@ -1639,6 +1656,35 @@ mod tests {
         assert_ne!(venv_dir(&root), crate::os_paths::data_dir().join("mlx").join("venv"), "never the image engine's venv");
         assert!(outputs_root().starts_with(crate::os_paths::config_root()));
         assert_eq!(outputs_root().parent(), crate::commands::video::outputs_root().parent(), "beside the videos");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_matching_upstream_engine_can_stand_in_for_our_own() {
+        use crate::app_identity::{APP_DIR, UPSTREAM_APP_DIR};
+        use crate::os_paths::{engine_venv, prepare_engine_install};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join(APP_DIR).join("acestep/venv");
+        let old = tmp.path().join(UPSTREAM_APP_DIR).join("acestep/venv");
+        let resolve = || engine_venv(own.clone(), engine_ready_at);
+        assert_eq!(resolve(), own);
+        put(venv_python(&old), 1);
+        std::fs::write(stamp_file(&old), format!("{}\n", stamp())).unwrap();
+        assert_eq!(resolve(), own, "even an extra newline changes the pin");
+        std::fs::write(stamp_file(&old), stamp()).unwrap();
+        assert_eq!(resolve(), old);
+        assert!(!own.exists(), "discovery must not install or link anything");
+
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&old, &own).unwrap();
+        assert_eq!(resolve(), old);
+        prepare_engine_install(&own).unwrap();
+        assert!(!own.is_symlink());
+        assert!(engine_ready_at(&old));
+        put(venv_python(&own), 1);
+        std::fs::write(stamp_file(&own), stamp()).unwrap();
+        assert_eq!(resolve(), own);
     }
 
     #[test]

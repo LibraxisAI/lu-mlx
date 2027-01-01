@@ -58,9 +58,9 @@ beforeEach(() => { io.mac = true })
 afterEach(() => cleanup())
 
 describe('Edit is a local tab on the Mac while a model takes an image', () => {
-  it('shows it with such a model and not without', () => {
+  it('offers installation until the model is ready', () => {
     const ids = (mlxEdit: boolean) => visibleIntents('local', true, true, false, mlxEdit).map((m) => m.id)
-    expect(ids(false)).not.toContain('edit')
+    expect(ids(false)).toContain('edit')
     expect(ids(true)).toContain('edit')
     expect(isIntentLocked(INTENT_MAP.edit, 'local', true, false, true)).toBe(false)
     expect(isIntentLocked(INTENT_MAP.edit, 'local', true, false, false)).toBe(true)

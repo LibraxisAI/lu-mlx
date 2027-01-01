@@ -335,6 +335,10 @@ pub trait MlxHost: Send + Sync {
     }
     /// Run an image generation, edit, upscale, cutout, erase, or prompt enhancer.
     fn bild(&self, art: MlxArt, args: Value) -> MlxZukunft<'_>;
+    /// Extract only from a clip staged by the server, never a caller's path.
+    fn swap_first_frame(&self, video: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        crate::commands::video::first_frame(video)
+    }
     /// Run a video generation (`video_generate`) to completion and return `{ video_base64, ... }`.
     fn video(&self, args: Value) -> MlxZukunft<'_>;
     /// Run a music/audio generation (`music_generate`) to completion and return `{ audio_base64, ... }`.
@@ -803,8 +807,16 @@ pub async fn handle_images_edits(
     }
 
     let mode_hint = map.get("mode").and_then(Value::as_str).unwrap_or("");
+    if let Some(intent) = map.get("intent") {
+        if intent != "edit" || !matches!(mode_hint, "" | "edit") {
+            nutzung.fehler();
+            return invalid_media_input("intent", "Use intent 'edit' for a prompt-guided image edit.");
+        }
+    }
     let model_hint = map.get("model").and_then(Value::as_str);
     let erlaubte_arten: &[MlxArt] = match mode_hint {
+        "edit" => &[MlxArt::ImageEdit],
+        "" if map.contains_key("intent") => &[MlxArt::ImageEdit],
         "cutout" | "remove_background" | "removebg" => &[MlxArt::ImageCutout],
         "erase" | "inpaint" => &[MlxArt::ImageErase, MlxArt::ImageEdit],
         "upscale" | "enhance" => &[MlxArt::ImageUpscale],
@@ -1007,6 +1019,76 @@ pub async fn handle_images_edits(
 // POST /v1/videos/generations & GET/DELETE /v1/videos/artifacts/{id}
 // ---------------------------------------------------------------------------
 
+fn invalid_media_input(param: &str, message: &str) -> Response {
+    fehler_mit(StatusCode::BAD_REQUEST, "invalid_request_error", message, Some(param), Some("invalid_value"))
+}
+
+fn can_animate(model: &MlxModell) -> bool {
+    model.kind == MlxArt::Video && model.modalities.iter().any(|m| m == "image")
+}
+
+fn can_follow_clip(model: &MlxModell) -> bool {
+    model.kind == MlxArt::Video && model.capabilities.iter().any(|c| c == "motion_video")
+}
+
+fn can_edit_pair(model: &MlxModell) -> bool {
+    model.kind == MlxArt::ImageEdit && model.edit_images.unwrap_or(0) >= 2
+}
+
+// An omitted model picks a compatible installed model. An explicit selection
+// must fit the operation too, before any expensive first-frame work begins.
+fn media_model<'a>(
+    installed: &'a [MlxModell],
+    requested: Option<&str>,
+    supports: fn(&MlxModell) -> bool,
+) -> Option<&'a MlxModell> {
+    match requested.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => mlx_modell_finden(installed, id).filter(|m| supports(m)),
+        None => installed.iter().find(|m| supports(m)),
+    }
+}
+
+async fn stage_control_clip(raw: String) -> Result<std::path::PathBuf, String> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(strip_data_url_prefix(&raw))
+            .map_err(|_| "motion_video must contain base64 video data.".to_string())?;
+        let dir = crate::commands::video::outputs_root().join("motion-videos");
+        crate::commands::media_cmds::stage_motion_video_in(&dir, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Could not stage the source video: {e}"))?
+}
+
+async fn swap_start_image(
+    host: Arc<dyn MlxHost>,
+    editor: &MlxModell,
+    video: std::path::PathBuf,
+    portrait: &str,
+    seed: Option<i64>,
+) -> Result<String, String> {
+    let extract = Arc::clone(&host);
+    let frame = tokio::task::spawn_blocking(move || extract.swap_first_frame(&video))
+        .await
+        .map_err(|e| format!("Could not extract the first frame: {e}"))??;
+    let mut args = json!({
+        "model": editor.id,
+        "images": [frame, portrait],
+        "prompt": "Replace the main person in image 1 with the character in image 2. Keep the pose, framing, lighting, background and all other people from image 1 unchanged.",
+    });
+    if let Some(seed) = seed {
+        args["seed"] = json!(seed);
+    }
+    // This frame is a private temporary file produced for this request.
+    // Caller-supplied, content-addressed images are shared and stay staged.
+    let result = host.bild(MlxArt::ImageEdit, args).await;
+    let _ = std::fs::remove_file(frame);
+    let edited = result?;
+    let image = edited.get("image_base64").or_else(|| edited.get("b64_json"))
+        .and_then(Value::as_str).ok_or("The local editor returned no swap frame.")?;
+    stage_bild_wert(image)
+}
+
 pub async fn handle_videos_generations(
     AxumState(state): AxumState<LocalApiState>,
     body: Koerper,
@@ -1019,26 +1101,69 @@ pub async fn handle_videos_generations(
     let nutzung = Arc::clone(&state.nutzung);
     let _waechter = nutzung.beginn(if angefragt.is_empty() { "mlx" } else { &angefragt });
 
+    let invalid = |field: &str, message: &str| {
+        nutzung.fehler();
+        invalid_media_input(field, message)
+    };
+    let intent = match map.get("intent") {
+        None => "video",
+        Some(Value::String(value)) if matches!(value.as_str(), "video" | "animate" | "scene" | "swap_character" | "swap") => value.as_str(),
+        _ => return invalid("intent", "Use video, animate, scene or swap_character."),
+    };
+    let swap = matches!(intent, "swap_character" | "swap");
+    let controlled = intent == "scene" || swap;
+    if swap && map.get("consent").and_then(Value::as_bool) != Some(true) {
+        return invalid("consent", "Character replacement requires explicit consent: true.");
+    }
+    if intent != "video" && (map.contains_key("audio") || map.contains_key("input_audio")) {
+        return invalid("audio", "Talking Character audio cannot be combined with this intent.");
+    }
+    if !controlled && map.contains_key("motion_video") {
+        return invalid("motion_video", "Use scene or swap_character with a source video.");
+    }
     let prompt = match pflicht_text(&map, "prompt") {
         Ok(p) => p.to_string(),
+        Err(_) if swap => "Keep the new character consistent and follow the original motion and camera.".to_string(),
         Err(r) => {
             nutzung.fehler();
             return *r;
         }
     };
-    let (host, modell) = match mlx_modell_aufloesen(
-        &state,
-        map.get("model").and_then(Value::as_str),
-        &[MlxArt::Video],
-        "/v1/videos/generations",
-    )
-    .await
-    {
-        Ok(x) => x,
-        Err(r) => {
-            nutzung.fehler();
-            return *r;
+    // Keep the generic endpoint's alias resolution and error semantics.
+    // Named intents instead choose a model with the requested input capabilities.
+    let (host, modell, editor) = if intent == "video" {
+        match mlx_modell_aufloesen(&state, Some(&angefragt), &[MlxArt::Video], "/v1/videos/generations").await {
+            Ok((host, model)) => (host, model, None),
+            Err(r) => {
+                nutzung.fehler();
+                return *r;
+            }
         }
+    } else {
+        let installed = mlx_modelle(&state).await;
+        let Some(host) = state.mlx.clone() else {
+            nutzung.fehler();
+            return fehler_mit(StatusCode::NOT_FOUND, "invalid_request_error",
+                "The local MLX lane is unavailable.", Some("model"), Some("lane_unavailable"));
+        };
+        let supports: fn(&MlxModell) -> bool = if controlled { can_follow_clip } else { can_animate };
+        let Some(model) = media_model(&installed, Some(&angefragt), supports) else {
+            let reason = if controlled {
+                "Scene and Swap need an installed LTX-2.3 pack with Motion Control."
+            } else {
+                "Animate requires a local video model that accepts a start image."
+            };
+            return invalid("model", reason);
+        };
+        let editor = if swap {
+            let Some(editor) = media_model(&installed, map.get("edit_model").and_then(Value::as_str), can_edit_pair) else {
+                return invalid("edit_model", "Swap requires a local editor that accepts two images, such as Qwen-Image 2.1.");
+            };
+            Some(editor.clone())
+        } else {
+            None
+        };
+        (host, model.clone(), editor)
     };
 
     let qualifiziert = qualified_id(Lane::Mlx, &modell.id);
@@ -1049,7 +1174,7 @@ pub async fn handle_videos_generations(
         map.get("aspect_ratio").or_else(|| map.get("aspectRatio")).and_then(Value::as_str),
     );
 
-    let init_image = match map
+    let mut init_image = match map
         .get("image")
         .or_else(|| map.get("init_image"))
         .or_else(|| map.get("image_url"))
@@ -1069,6 +1194,36 @@ pub async fn handle_videos_generations(
             }
         },
         None => None,
+    };
+
+    if intent == "animate" && init_image.is_none() {
+        return invalid("image", "Provide a start image for Animate.");
+    }
+    let motion_video = if controlled {
+        let Some(raw) = map.get("motion_video").and_then(bild_text_aus_json) else {
+            return invalid("motion_video", "Provide the source clip as base64 MP4, MOV or WebM.");
+        };
+        let path = match stage_control_clip(raw).await {
+            Ok(path) => path,
+            Err(e) => return invalid("motion_video", &e),
+        };
+        if let Some(editor) = editor {
+            let Some(portrait) = init_image.as_deref() else {
+                return invalid("image", "Provide a replacement portrait.");
+            };
+            match swap_start_image(
+                Arc::clone(&host), &editor, path.clone(), portrait, map.get("seed").and_then(Value::as_i64),
+            ).await {
+                Ok(edited) => init_image = Some(edited),
+                Err(e) => {
+                    nutzung.fehler();
+                    return laufzeit_fehler(&e);
+                }
+            }
+        }
+        Some(path)
+    } else {
+        None
     };
 
     let staged_audio = match map
@@ -1105,6 +1260,10 @@ pub async fn handle_videos_generations(
     }
     if let Some(fps) = map.get("fps").and_then(Value::as_u64) {
         args["fps"] = json!(fps);
+    }
+    if let Some(path) = motion_video {
+        args["motion_video"] = json!(path);
+        args["preserve_source_audio"] = json!(swap);
     }
     if let Some(img) = init_image {
         args["init_image"] = json!(img);
@@ -1290,6 +1449,7 @@ pub async fn handle_images_capabilities(AxumState(state): AxumState<LocalApiStat
         "backend": "lu-mlx",
         "generation": available,
         "edit": !edit_models.is_empty(),
+        "prompt_edit_models": installiert.iter().filter(|m| m.kind == MlxArt::ImageEdit).map(|m| &m.id).collect::<Vec<_>>(),
         "sizes": ["256x256", "512x512", "1024x1024", "1280x720", "720x1280", "1792x1024", "1024x1792", "768x512", "512x768"],
         "models": models,
         "cached_models": cached_models,
@@ -1324,6 +1484,10 @@ pub async fn handle_videos_capabilities(AxumState(state): AxumState<LocalApiStat
         cached_models.push("prince-canuma/LTX-2.3-distilled".to_string());
     }
 
+    let animate_models: Vec<_> = installiert.iter().filter(|m| can_animate(m)).map(|m| &m.id).collect();
+    let scene_models: Vec<_> = installiert.iter().filter(|m| can_follow_clip(m)).map(|m| &m.id).collect();
+    let swap_edit_models: Vec<_> = installiert.iter().filter(|m| can_edit_pair(m)).map(|m| &m.id).collect();
+    let swap_ready = !scene_models.is_empty() && !swap_edit_models.is_empty();
     let available = !cached_models.is_empty();
     let reason = if available {
         Value::Null
@@ -1335,10 +1499,16 @@ pub async fn handle_videos_capabilities(AxumState(state): AxumState<LocalApiStat
         "available": available,
         "backend": "lu-mlx",
         "generation": available,
-        "image_to_video": available,
+        "image_to_video": !animate_models.is_empty(),
+        "animate": !animate_models.is_empty(),
+        "animate_models": animate_models,
+        "scene": !scene_models.is_empty(),
+        "scene_models": scene_models,
+        "swap_character": swap_ready,
+        "swap_edit_models": swap_edit_models,
         "audio_to_video": available,
         "end_frame": true,
-        "video_edit": false,
+        "video_edit": !scene_models.is_empty(),
         "durations": [5, 6, 10, 15],
         "models": models,
         "cached_models": cached_models,
@@ -2444,12 +2614,23 @@ impl MlxHost for AppMlx {
                     modalities.push("audio".to_string());
                 }
                 modalities.push("video".to_string());
+                let mut capabilities = vec!["video_generation".to_string(), "responses".to_string()];
+                if accepts_image {
+                    capabilities.push("animate".to_string());
+                }
+                if item["motion"] == true && item["motionInstalled"] == true {
+                    capabilities.push("motion_video".to_string());
+                    capabilities.push("scene".to_string());
+                    if raus.iter().any(can_edit_pair) {
+                        capabilities.push("swap_character".to_string());
+                    }
+                }
                 raus.push(MlxModell {
                     id,
                     kind: MlxArt::Video,
                     modality: "video".to_string(),
                     modalities,
-                    capabilities: vec!["video_generation".to_string(), "responses".to_string()],
+                    capabilities,
                     label: item["name"].as_str().map(str::to_string),
                     supports_strength: Some(false),
                     supports_mask: Some(false),
@@ -2701,5 +2882,16 @@ impl MlxHost for AppMlx {
             res["mesh_base64"] = json!(b64);
             Ok(res)
         })
+    }
+}
+
+#[cfg(test)]
+mod local_creative_contract {
+    #[test]
+    fn local_video_route_documents_all_modes() {
+        let docs = include_str!("local_api.rs");
+        for name in ["animate", "scene", "swap_character", "motion_video", "consent"] {
+            assert!(docs.contains(name), "missing local video field {name}");
+        }
     }
 }
